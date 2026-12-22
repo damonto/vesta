@@ -1,5 +1,7 @@
 # Standards and test Profiles
 
+The local archive includes [GSMA specifications](references/gsma/README.md), [supporting standards](references/supporting/README.md) and [TS.48 test Profiles](references/ts48/README.md).
+
 ## Consumer eUICC
 
 | Edition | Use | Publisher |

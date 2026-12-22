@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TEXTE>
+<ID>JORFTEXT000024668816</ID>
+<ANCIEN_ID/>
+<ORIGINE>JORF</ORIGINE>
+<NATURE>AVIS</NATURE>
+
+<NUM/>
+<NUM_PARUTION>0241</NUM_PARUTION>
+<NUM_SEQUENCE>30</NUM_SEQUENCE>
+<NOR>PRMD1123151V</NOR>
+<DATE_PUBLI>2011-10-16</DATE_PUBLI>
+<DATE_TEXTE>2999-01-01</DATE_TEXTE>
+<ORIGINE_PUBLI id="JORFCONT000024668643">JORF n°0241 du 16 octobre 2011</ORIGINE_PUBLI>
+<PAGE_DEB_PUBLI>17533</PAGE_DEB_PUBLI>
+<PAGE_FIN_PUBLI>17533</PAGE_FIN_PUBLI>
+<TITRE>Avis du </TITRE>
+<TITREFULL>Avis relatif aux paramètres de courbes elliptiques définis par l'Etat français</TITREFULL>
+<AUTORITE/>
+<MINISTERE>Premier ministre</MINISTERE>
+<MCS_TEXT/>
+<LIENS/>
+
+<NOTICE>
+<CONTENU/>
+</NOTICE>
+<VISAS>
+<CONTENU/>
+</VISAS>
+<ABRO>
+<CONTENU/>
+</ABRO>
+<RECT>
+<CONTENU/>
+</RECT>
+<SM>
+<CONTENU/>
+</SM>
+<TP>
+<CONTENU/>
+</TP>
+<STRUCT>
+<ARTICLE>
+<ID>JORFARTI000024668817</ID>
+<ANCIEN_ID/>
+
+<NUM/>
+<MCS_ART/>
+<DATE_DEBUT>2999-01-01</DATE_DEBUT>
+<DATE_FIN>2999-01-01</DATE_FIN>
+
+<SM>
+<CONTENU/>
+</SM>
+<BLOC_TEXTUEL>
+<CONTENU>
+<p>
+<br/>Conformément à l'article 6 du décret n° 2009-834 du 7 juillet 2009 portant sa création, l'Agence nationale de la sécurité des systèmes d'information (ANSSI) favorise la prise en compte de la sécurité dans le développement des technologies de l'information et de la communication, et contribue à la promotion des technologies et des savoir-faire nationaux en matière de sécurité des systèmes d'information.<br/>Pour promouvoir l'utilisation de courbes elliptiques, l'ANSSI a validé les paramètres cryptographiques publiés ci-après en notation hexadécimale. Ces paramètres peuvent librement être intégrés dans tous produits de sécurité, notamment ceux à destination de l'administration, sans que cela ne revête de caractère obligatoire. Ils définissent la courbe elliptique désignée "FRP256v1" :<br/>
+<br/>
+</p>
+<div align="center">
+
+<table border="1">
+<tbody>
+<tr>
+<th>NOM<br/>
+</th>
+<th>FRP256v1<br/>
+</th>
+</tr>
+<tr>
+<td align="center">p<br/>
+</td>
+<td align="center">F1FD178C0B3AD58F10126DE8CE42435B3961ADBCABC8CA6DE8FCF353D86E9C03<br/>
+</td>
+</tr>
+<tr>
+<td align="center">A<br/>
+</td>
+<td align="center">F1FD178C0B3AD58F10126DE8CE42435B3961ADBCABC8CA6DE8FCF353D86E9C00<br/>
+</td>
+</tr>
+<tr>
+<td align="center">B<br/>
+</td>
+<td align="center">EE353FCA5428A9300D4ABA754A44C00FDFEC0C9AE4B1A1803075ED967B7BB73F<br/>
+</td>
+</tr>
+<tr>
+<td align="center">x(P0)<br/>
+</td>
+<td align="center">B6B3D4C356C139EB31183D4749D423958C27D2DCAF98B70164C97A2DD98F5CFF<br/>
+</td>
+</tr>
+<tr>
+<td align="center">y(P0)<br/>
+</td>
+<td align="center">6142E0F7C8B204911F9271F0F3ECEF8C2701C307E8E4C9E183115A1554062CFB<br/>
+</td>
+</tr>
+<tr>
+<td align="center">q<br/>
+</td>
+<td align="center">F1FD178C0B3AD58F10126DE8CE42435B53DC67E140D2BF941FFDD459C6D655E1<br/>
+</td>
+</tr>
+<tr>
+<td align="center">i<br/>
+</td>
+<td align="center">1<br/>
+</td>
+</tr>
+</tbody>
+</table>
+
+</div>
+<br/>où :<br/>― l'identifiant FRP256v1 permet de désigner la courbe E(FP) ;<br/>― p est le nombre premier spécifiant le corps de base ;<br/>― A et B sont les coefficients de l'équation y² = x³ + A*x + B mod, p définissant la courbe elliptique E(Fp) ;<br/>― P0 est le point de base, c'est-à-dire un point de la courbe d'ordre premier ; x(P0) et y(P0) sont respectivement l'abscisse et l'ordonnée du point de base ;<br/>― q est l'ordre, premier, du groupe généré par P0 ;<br/>― i est le cofacteur de q, c'est-à-dire q*i est le nombre de points de la courbe.<br/>De plus, l'identifiant d'objet 1.2.250.1.223.101.256.1 est utilisé pour représenter la courbe FRP256v1.<br/>Afin de faciliter leur intégration, ces paramètres de courbes sont téléchargeables sur le site internet de l'ANSSI ( http://www.ssi.gouv.fr/). <br/>La vérification de l'intégrité du fichier de paramètres peut être faite en comparant son empreinte numérique avec les valeurs suivantes :<br/>
+<div align="center">
+
+<table border="1">
+<tbody>
+<tr>
+<td align="center">Empreinte numérique obtenue avec l'algorithme SHA256<br/>
+</td>
+<td align="center">62 96 E4 F1 CD 5B DA 7A 33 16 57 32 4D 63 F2 C6 D2 0A 5E 24 21 1D 44 4F 27 26 8A 4C C9 14 35 9D<br/>
+</td>
+</tr>
+<tr>
+<td align="center">Empreinte numérique obtenue avec l'algorithme SHA-1<br/>
+</td>
+<td align="center">9D 50 4A FF 21 41 BD 80 BD 1E E8 6B E8 03 8C D5 E6 86 4C 16<br/>
+</td>
+</tr>
+</tbody>
+</table>
+
+</div>
+</CONTENU>
+</BLOC_TEXTUEL>
+<LIENS/>
+</ARTICLE>
+<SIGNATAIRES>
+<CONTENU/>
+</SIGNATAIRES>
+</STRUCT>
+<ENTREPRISE texte_entreprise="non">
+<DATES_EFFET/>
+<DOMAINES/>
+</ENTREPRISE>
+</TEXTE>
