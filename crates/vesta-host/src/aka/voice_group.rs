@@ -130,7 +130,7 @@ pub(crate) fn provision(
     service: &str,
     group: &str,
     slot: &str,
-    input: &str,
+    key_file: Option<&Path>,
 ) -> std::result::Result<(), Error> {
     let iccid = parse_iccid(digits)?;
     let aid = parse_hex_octets(aid)?;
@@ -160,12 +160,7 @@ pub(crate) fn provision(
         .find(|p| p.wire_iccid() == iccid)
         .ok_or("unknown ICCID")?;
     let tx = host.db.transaction()?;
-    if input == "--remove" {
-        if tx.execute("DELETE FROM usim_group_cmac WHERE iccid=? AND aid=? AND list_fid=? AND group_id=? AND slot=?",
-            params![iccid, aid, service.file(), encoded, slot])? == 0 {
-            return Err("group key slot is empty".into());
-        }
-    } else {
+    if let Some(file) = key_file {
         if !service
             .groups(profile, &aid)
             .map_err(|_| "USIM group service or EF unavailable")?
@@ -174,7 +169,7 @@ pub(crate) fn provision(
             return Err("group ID is absent from the USIM subscription list".into());
         }
         let mut key = Zeroizing::new([0; 16]);
-        let mut file = File::open(input)?;
+        let mut file = File::open(file)?;
         file.read_exact(key.as_mut_slice())?;
         if file.read(&mut [0])? != 0 {
             return Err("expected one 16-byte master group key".into());
@@ -184,6 +179,11 @@ pub(crate) fn provision(
             ON CONFLICT(iccid,aid,list_fid,group_id,slot) DO UPDATE SET key=excluded.key",
             params![iccid, aid, service.file(), encoded, slot, key.as_slice()],
         )?;
+    } else {
+        if tx.execute("DELETE FROM usim_group_cmac WHERE iccid=? AND aid=? AND list_fid=? AND group_id=? AND slot=?",
+            params![iccid, aid, service.file(), encoded, slot])? == 0 {
+            return Err("group key slot is empty".into());
+        }
     }
     tx.commit()?;
     Ok(())

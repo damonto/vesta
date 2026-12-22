@@ -5,7 +5,7 @@ The host program exports a single, permanently inserted card over full-speed USB
 On a Linux test host with a matching `vhci_hcd` kernel module, start Vesta with the database created by the host CLI.
 
 ```sh
-vesta serve card.db 127.0.0.1:3240
+vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
 From another terminal, attach the device and inspect its descriptors.

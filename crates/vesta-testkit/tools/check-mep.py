@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as temp:
     second.write_bytes(contents.replace(power, bytes.fromhex("83053c14000000")))
     subprocess.run([args.vesta, "init", db, linux["EID"], "--mep-b-ports", "2", "--factory-umpc", "1e1e010000",
                     "--factory-test-profile", first, "--factory-test-profile", second], check=True)
-    serve = [args.vesta, "serve", db, f"127.0.0.1:{args.port}"]
+    serve = [args.vesta, "serve", db, "--listen-address", f"127.0.0.1:{args.port}"]
     # A fresh challenge binds a session to its port. Only the challenge value is random.
     challenge = "81E2910003BF2E0000"
     cancel = "81E2910009BF410680010181011000"
@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory() as temp:
     a2_db = root / "a2.db"
     subprocess.run([args.vesta, "init", a2_db, linux["EID"], "--mep-a2-ports", "3",
                     "--factory-test-profile", first, "--factory-test-profile", second], check=True)
-    serve = [args.vesta, "serve", a2_db, f"127.0.0.1:{args.port}"]
+    serve = [args.vesta, "serve", a2_db, "--listen-address", f"127.0.0.1:{args.port}"]
     a2_config = ("807C04000980010290010291010200", "800102900202029101029000")
 
     def a2_change(iccid, enable, result, refresh=False):
@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory() as temp:
     owner = first.with_name("VESTA-DOMAIN-OWNER.der")
     subprocess.run([args.vesta, "init", metadata_db, linux["EID"], "--mep-a2-ports", "2",
                     "--factory-test-profile", owner, "--factory-test-profile", second], check=True)
-    with linux["mounted_exporter"](args.port, [args.vesta, "serve", metadata_db, f"127.0.0.1:{args.port}"]):
+    with linux["mounted_exporter"](args.port, [args.vesta, "serve", metadata_db, "--listen-address", f"127.0.0.1:{args.port}"]):
         subprocess.run([sys.executable, linux["PCSC"], sys.executable,
                         linux["TOOLS"] / "check-security-domain.py", "--a2-metadata"], check=True)
     print("MEP-A2 Profile metadata update, dedicated-port REFRESH and ICCID passed")
@@ -191,7 +191,7 @@ with tempfile.TemporaryDirectory() as temp:
     a1_db = root / "a1.db"
     subprocess.run([args.vesta, "init", a1_db, linux["EID"], "--mep-a1-ports", "3",
                     "--factory-test-profile", first, "--factory-test-profile", second], check=True)
-    serve = [args.vesta, "serve", a1_db, f"127.0.0.1:{args.port}"]
+    serve = [args.vesta, "serve", a1_db, "--listen-address", f"127.0.0.1:{args.port}"]
     a1_config = ("807C04000980010290010191010200", "800102900201019101029000")
     management = ("807C0000", "9000")
     target = ("807C0002", "9000")

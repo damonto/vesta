@@ -103,7 +103,9 @@ def imported_reader(controller, port):
 
 @contextmanager
 def mounted(args, db, identity, server):
-    command = [args.vesta, 'serve', db, f'{HOST}:{args.port}', identity, server]
+    command = [args.vesta, 'serve', db, '--listen-address', f'{HOST}:{args.port}',
+               '--identity-dir', identity]
+    command.extend(['--trusted-ci'] if server is None else ['--smdp-address', server])
     if token := getattr(args, 'pkcs11', None):
         command.extend(['--pkcs11', *token])
     with mounted_exporter(args.port, command):
@@ -514,7 +516,7 @@ def main():
                     client_keys.write_bytes(os.urandom(48))
                     run(args.vesta, 'ara-client-import', db, iccid, 'F056455354CE',
                         policy.with_name('ara-client-policy.ber'), '--security-domain', 'F056455354D0')
-                    run(args.vesta, 'ara-keys', db, iccid, 'F056455354CE', client_keys)
+                    run(args.vesta, 'ara-keys', db, iccid, client_keys, '--client-aid', 'F056455354CE')
                 else:
                     with mounted(args, db, identity, server):
                         checks['check_ota_rfm']('ara-delete-absent')
@@ -561,7 +563,7 @@ def main():
                     policy.with_name('ara-client-policy.ber'))
                 client_keys = state / 'ara-client-keys.bin'
                 client_keys.write_bytes(os.urandom(48))
-                run(args.vesta, 'ara-keys', db, ORDERS[order][2], 'F056455354CE', client_keys)
+                run(args.vesta, 'ara-keys', db, ORDERS[order][2], client_keys, '--client-aid', 'F056455354CE')
                 for operation in ('register', 'verify'):
                     with mounted(args, db, identity, server):
                         run(sys.executable, PCSC, sys.executable, TOOLS / 'check-ara-management.py',

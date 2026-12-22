@@ -12,10 +12,12 @@ On a Linux host with Rust, a C compiler, pkg-config, and the OpenSSL development
 cargo build --locked --workspace
 cargo test --locked --workspace
 target/debug/vesta init card.db 89049032123451234512345678901235
-target/debug/vesta serve card.db 127.0.0.1:3240
+target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
-Supply a 32-digit EID when creating a card. For download tests, the EID must match the eUICC certificate. Append the identity directory and expected SM-DP+ address to the `serve` command. Bind the USB/IP export to loopback. The SQLite database contains decrypted test profiles and should be protected like the other test credentials. [Linux USB/IP attachment and PC/SC setup](crates/vesta-ccid/README.md)
+Use `vesta --help` for a list of commands by purpose. Use `vesta init --help` for factory options or `vesta serve --help` for reader and identity options.
+
+Supply a 32-digit EID when creating a card. For download tests, the EID must match the eUICC certificate. Pass the identity directory with `--identity-dir` and the expected server address with `--smdp-address`. See the [GSMA test identity example](docs/references/gsma/README.md#ccid-test-identity). Bind the USB/IP export to loopback. The SQLite database contains decrypted test profiles and should be protected like the other test credentials. [Linux USB/IP attachment and PC/SC setup](crates/vesta-ccid/README.md)
 
 The host accepts only the current database format. To create a card after a format change, keep the original file and run `vesta init` with a new path. [Database format version](crates/vesta-host/src/schema.rs)
 
@@ -29,11 +31,11 @@ If the SM-DP+ uses a different root, supply `server-ci.der`. The SM-DS uses the 
 
 Place each SM-DP+ server's `dpauth.der` and `dppb.der` under `smdp/<address>/` and each SM-DS server's `dsauth.der` under `smds/<address>/`. To enable certificate rotation, place `dp-oid.der` or `ds-oid.der` in the corresponding service directory. Each file holds one complete DER-encoded ASN.1 OBJECT IDENTIFIER. Each directory may include a role-specific root and intermediate certificates. The default root is the primary SM-DP+ root. Authentication selects the server by role and address. Addresses must be unique within each role. A lab SM-DP+ address may include an HTTPS port. [Profile download and authentication](docs/design/profile-download.md)
 
-To trust new SM-DP+ and SM-DS services by certificate issuer (CI), start Vesta with `vesta serve DB 127.0.0.1:3240 IDENTITY_DIR --trusted-ci`. Use a dedicated identity directory containing the card signing credentials and a root certificate at `rsp-roots/<name>/ci.der` for each authorized CI. The card verifies certificate usage, the path in issuer order as supplied in the request, and the service signature. It retains the service OID and issuer path for the session. [Interoperability tests](docs/design/interoperability.md)
+To trust new SM-DP+ and SM-DS services by certificate issuer (CI), start Vesta with `vesta serve DB --listen-address 127.0.0.1:3240 --identity-dir IDENTITY_DIR --trusted-ci`. Use a dedicated identity directory containing the card signing credentials and a root certificate at `rsp-roots/<name>/ci.der` for each authorized CI. The card verifies certificate usage, the path in issuer order as supplied in the request, and the service signature. It retains the service OID and issuer path for the session. [Interoperability tests](docs/design/interoperability.md)
 
 ### Use a token or multiple signing credentials
 
-On Linux, append `--pkcs11 MODULE SERIAL KEY_ID PIN_FILE` after the identity directory and SM-DP+ address to sign with a token. Supply the absolute path to a trusted PKCS#11 module, the token serial number, and the hexadecimal CKA_ID. Restrict the PIN file to the service account. Its contents are the raw PIN bytes, including any trailing newline. The host opens a read-only session, locates a unique sensitive, non-extractable EC signing key by ID, and checks its signature on a random challenge against the eUICC certificate. The identity directory then needs only certificates and configuration. [PKCS#11 implementation](crates/vesta-host/src/identity/token.rs)
+On Linux, add `--pkcs11 MODULE SERIAL KEY_ID PIN_FILE` to the `serve` identity options to sign with a token. Supply the absolute path to a trusted PKCS#11 module, the token serial number, and the hexadecimal CKA_ID. Restrict the PIN file to the service account. Its contents are the raw PIN bytes, including any trailing newline. The host opens a read-only session, locates a unique sensitive, non-extractable EC signing key by ID, and checks its signature on a random challenge against the eUICC certificate. The identity directory then needs only certificates and configuration. [PKCS#11 implementation](crates/vesta-host/src/identity/token.rs)
 
 To use several sets of signing credentials for one EID, keep the preferred credentials at the top level. Place additional sets under `signing/<name>/`, each with `euicc.der`, `eum.der`, `ci.der`, and any intermediate certificates required by the chain. For PEM keys, each directory supplies its own `euicc-key.pem`. For PKCS#11, the command-line KEY_ID selects the preferred key and each additional directory's `pkcs11-key-id` contains the hexadecimal CKA_ID of its key on the same token. Management notifications for a downloaded profile use the credentials selected at installation. [Credential selection and restart behavior](docs/design/profile-download.md)
 

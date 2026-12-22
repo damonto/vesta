@@ -19,7 +19,7 @@ fn group_key_rotation_subscription_checks_and_profile_deletion() {
     assert_eq!(send(&mut host, GROUP), [0x6a, 0x88]);
     drop(host);
     std::fs::write(&input, (0..16).collect::<Vec<u8>>()).unwrap();
-    let file = input.to_str().unwrap();
+    let file = Some(input.as_path());
     assert!(slot("vgcs", "54321", file).is_err());
     slot("vgcs", "12", file).unwrap();
 
@@ -67,7 +67,7 @@ fn group_key_rotation_subscription_checks_and_profile_deletion() {
     drop(host);
     slot("vgcs", "12", file).unwrap();
     slot("vbs", "12", file).unwrap();
-    slot("vbs", "12", "--remove").unwrap();
+    slot("vbs", "12", None).unwrap();
     let mut host = Host::open(&path, None).unwrap();
     select(&mut host);
     assert_eq!(

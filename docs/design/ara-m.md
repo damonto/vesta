@@ -9,7 +9,7 @@ Stop the host that owns the database before importing a binary FF40 object. This
 ```sh
 target/debug/vesta init card.db 89049032123451234512345678901235
 target/debug/vesta ara-card-import card.db crates/vesta-testkit/fixtures/ara-omapi-policy.ber
-target/debug/vesta serve card.db 127.0.0.1:3240
+target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
 The [OMAPI example](../../crates/vesta-testkit/fixtures/ara-omapi-policy.ber) contains one rule. Its reference (E1) pairs the [Echo applet](java-card.md) AID `F0564553540101` (4F) with an illustrative 32-byte application signing certificate digest, `00 01 … 1F` (C1). Its access rule (E3) permits APDU access (D0 = 01). For an actual application, use the target applet's AID and the SHA-256 digest of the APK signing certificate. The device's access control enforcer reads the policy and checks access. The [carrier privilege example](../../crates/vesta-testkit/fixtures/ara-policy.ber) uses DB for Android carrier permissions. [Android OMAPI access rules](https://android.googlesource.com/platform/system/secure_element/+/refs/heads/android17-qpr2-release/omapi/README.md)

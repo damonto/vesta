@@ -8,6 +8,7 @@ name = "vesta"
 path = "src/main.rs"
 
 [dependencies]
+clap = { workspace = true, features = ["std", "derive", "help", "usage", "error-context"] }
 vesta-card.workspace = true
 vesta-profile = { workspace = true, features = ["std"] }
 vesta-ccid.workspace = true

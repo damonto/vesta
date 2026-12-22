@@ -26,3 +26,17 @@ SGP.23-1 Annex H references the separate archive `SGP.23_AnnexH_Icons.zip`. Test
 The SGP.26 companion archive supplies public test identities. Vesta generates its lab CRLs separately. Record the certificate variant, validity dates, test clock and fixture digest when reproducing a run. [SGP.26 companion archive](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.26_v3.0.2-2026_files_v2.zip) · [TS.48 Profiles](../ts48/README.md)
 
 Use the publisher's source to check ASN.1, field ordering, figures and applicability tables. [SGP.22 Word edition](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.docx) · [Normative references](../supporting/sgp22-normative-references.md)
+
+### CCID test identity
+
+The [Variant O NIST test identity](sgp26-test-identity/) contains the eUICC, EUM and CI certificates, the public laboratory signing key for the eUICC, and both SM-DP+ certificate pins from the SGP.26 companion archive. Use these credentials only with a test server configured for the matching GSMA test certificates.
+
+From the repository root, create a new test card with the EID from the eUICC certificate. Replace `localhost:18443` with the address of your test SM-DP+.
+
+```sh
+target/debug/vesta init sgp26-card.db 89049032123451234512345678901235
+target/debug/vesta serve sgp26-card.db \
+  --listen-address 127.0.0.1:3240 \
+  --identity-dir docs/references/gsma/sgp26-test-identity \
+  --smdp-address localhost:18443
+```

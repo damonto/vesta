@@ -264,7 +264,7 @@ def main():
             for name in ('ci.der', 'eum.der', 'euicc.der', 'euicc-key.pem'):
                 shutil.copyfile(lab / 'identity' / name, identity / name)
             shutil.copyfile(lab / 'identity/ci.der', anchor / 'ci.der')
-            authorization = '--trusted-ci'
+            authorization = None
         else:
             shutil.copytree(lab / 'identity', identity)
             (identity / 'ds-address').write_text(ROOT_DS)

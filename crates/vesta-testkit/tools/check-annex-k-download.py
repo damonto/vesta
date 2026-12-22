@@ -105,7 +105,8 @@ def free_port():
 @contextmanager
 def card_reader(vesta, db, lab, linux, address='localhost'):
     port = free_port()
-    with subprocess.Popen([vesta, 'serve', db, f'{LOOPBACK}:{port}', lab / 'identity', address],
+    with subprocess.Popen([vesta, 'serve', db, '--listen-address', f'{LOOPBACK}:{port}',
+                           '--identity-dir', lab / 'identity', '--smdp-address', address],
                           stdout=subprocess.DEVNULL) as proc:
         try:
             linux['wait_for_listener'](proc, port, 15, 'software card')

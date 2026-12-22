@@ -7,6 +7,7 @@ use vesta_card::{
     lsi::MepMode, Card, CardProfile, ProfileDetails, RulesAuthorisationTable, TreInfo,
 };
 
+#[cfg(test)]
 pub(crate) fn init(path: &Path, eid: [u8; 16]) -> Result<(), Error> {
     personalise(path, eid, Personalisation::default())
 }

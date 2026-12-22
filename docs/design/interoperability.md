@@ -26,7 +26,8 @@ In another terminal, create a card and export the reader.
 ```sh
 lab=/tmp/vesta-lab
 target/debug/vesta init "$lab/card.db" 89049032123451234512345678901235
-target/debug/vesta serve "$lab/card.db" 127.0.0.1:3240 "$lab/identity" 127.0.0.1:18443
+target/debug/vesta serve "$lab/card.db" --listen-address 127.0.0.1:3240 \
+  --identity-dir "$lab/identity" --smdp-address 127.0.0.1:18443
 ```
 
 Attach the exported reader, then run the following from the repository root. The wrapper starts the client with an isolated PC/SC instance. [Linux reader setup](../../crates/vesta-ccid/README.md)
@@ -51,7 +52,8 @@ cp "$certs/DPauth/CERT_S_SM_DPauth_ECDSA_NIST.der" "$lab/sysmocom-identity/dpaut
 cp "$certs/DPpb/CERT_S_SM_DPpb_ECDSA_NIST.der" "$lab/sysmocom-identity/dppb.der"
 openssl x509 -inform DER -in "$lab/identity/ci.der" -out "$lab/ci.pem"
 target/debug/vesta init "$lab/public.db" 89049032123451234512345678901235
-target/debug/vesta serve "$lab/public.db" 127.0.0.1:3240 "$lab/sysmocom-identity" smdpp.test.rsp.sysmocom.de
+target/debug/vesta serve "$lab/public.db" --listen-address 127.0.0.1:3240 \
+  --identity-dir "$lab/sysmocom-identity" --smdp-address smdpp.test.rsp.sysmocom.de
 ```
 
 After attachment, download with lpac. Read the notification list on this card to obtain the sequence numbers for delivery.

@@ -275,7 +275,7 @@ def main():
             if args.server_variants or args.v3_server_cases:
                 identity = Path(directory) / variant
                 trusted_identity(args.lab, variant, identity, ('O', 'A') if args.server_variants else (variant,))
-                server = '--trusted-ci'
+                server = None
                 if args.server_variants:
                     lab, flags = args.lab, ['--server-variants']
                 else:

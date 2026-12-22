@@ -119,7 +119,7 @@ def main():
         rat.write_bytes(asn1_v3.encode('GetRatResponse', default_rat()))
         subprocess.run([args.vesta, 'init', card, linux['EID'], '--rat', rat, '--integrated-tre-remote-memory',
                         PLATFORM], check=True)
-        with linux['mounted'](args, card, args.identity, '--trusted-ci'):
+        with linux['mounted'](args, card, args.identity, server=None):
             subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--client'], check=True)
 
 

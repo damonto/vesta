@@ -87,7 +87,7 @@ def main():
             if seq <= 2:
                 cases.insert(0, [initial])
             for arguments in cases:
-                with linux['mounted'](args, card, args.identity, '--trusted-ci'):
+                with linux['mounted'](args, card, args.identity, server=None):
                     subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__,
                                     '--client', *arguments], check=True)
             if seq <= 2:
@@ -98,7 +98,7 @@ def main():
         card = Path(directory) / 'card.db'
         subprocess.run([args.vesta, 'init', card, linux['EID'], '--root-ds', *ROOTS], check=True)
         for phase in ('set', 'clear', 'cleared'):
-            with linux['mounted'](args, card, args.identity, '--trusted-ci'):
+            with linux['mounted'](args, card, args.identity, server=None):
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__,
                                 '--ci-client', phase], check=True)
         print('Verified three ordered SM-DS roots, SM-DP+ CI selection, unsupported CI and cold readback.', flush=True)

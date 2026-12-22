@@ -30,8 +30,12 @@ mod ussd_submit;
 
 type Error = Box<dyn std::error::Error>;
 
-fn main() -> Result<(), Error> {
-    cli::run()
+fn main() -> std::process::ExitCode {
+    if let Err(error) = cli::run() {
+        eprintln!("{error}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]

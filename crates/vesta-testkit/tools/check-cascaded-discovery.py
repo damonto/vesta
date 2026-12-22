@@ -355,7 +355,7 @@ def main():
                 def client(phase):
                     return checks['client']([sys.executable, __file__, '--client', phase, '--lab', work,
                                              '--ds-ports', str(root_port), str(alt_port)]).strip()
-                with linux['mounted'](args, db, identity, '--trusted-ci'):
+                with linux['mounted'](args, db, identity, server=None):
                     assert checks['lpac'](args, 'chip', 'info')['EuiccConfiguredAddresses']['rootDsAddress'] == ROOT
                     events = json.loads(client('retrieve'))
                     assert events['Second order']['eventId'] == second['eventId']
@@ -369,7 +369,7 @@ def main():
                 assert dp.call('deleteEvent', deletion) == UNKNOWN
                 root.expired.add(root.ecid)
                 root.ecid = None
-                with linux['mounted'](args, db, identity, '--trusted-ci'):
+                with linux['mounted'](args, db, identity, server=None):
                     remaining = json.loads(client('expired-root'))
                     assert remaining['Second order']['eventId'] == second['eventId']
                     print('Cold retrieval preserved exactly the second order after cascading deletion of the first.')

@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='vesta-ccid-interface-') as directory:
     linux['run']('cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                  tools / 'ccid-interface.c', '-o', probe)
     linux['run'](args.vesta, 'init', db, linux['EID'])
-    with linux['mounted_exporter'](args.port, [args.vesta, 'serve', db,
+    with linux['mounted_exporter'](args.port, [args.vesta, 'serve', db, '--listen-address',
                                              f'127.0.0.1:{args.port}']) as node:
         linux['run'](probe, node)
         linux['run'](sys.executable, linux['PCSC'], 'pcsc_scan', '-r')
