@@ -582,7 +582,11 @@ impl Card {
                 !self.isdr_selected_elsewhere(channel),
             )
         });
-        let platform = isdr.into_iter().chain([(super::ECASD.as_slice(), true)]);
+        let card_master = self.card_ara.as_ref().map(|_| (super::ARA_M_AID, true));
+        let platform = isdr
+            .into_iter()
+            .chain([(super::ECASD.as_slice(), true)])
+            .chain(card_master);
         let current = ch.and_then(|ch| match ch.platform {
             Some(super::PlatformDomain::Isdr) => Some(super::ISDR.as_slice()),
             Some(super::PlatformDomain::Ecasd) => Some(super::ECASD.as_slice()),
@@ -594,7 +598,8 @@ impl Card {
         let mut candidates = Vec::new();
         let entries = profile
             .into_iter()
-            .flat_map(|profile| profile.registry_entries(session));
+            .flat_map(|profile| profile.registry_entries(session))
+            .filter(|(aid, _)| card_master.is_none() || *aid != super::ARA_M_AID);
         for (aid, selectable) in platform.chain(entries) {
             if searching && aid.starts_with(c.data) {
                 if selectable || current == Some(aid) {
@@ -1065,13 +1070,9 @@ impl Card {
                 return Ok(());
             }
             content::DeleteTarget::AraMaster => {
-                if self
-                    .port
-                    .channels
-                    .iter()
-                    .flatten()
-                    .any(|ch| ch.aid == crate::ARA_M_AID)
-                {
+                if self.port.channels.iter().flatten().any(|ch| {
+                    ch.aid == crate::ARA_M_AID && ch.ara.as_ref().is_some_and(|ara| !ara.card_wide)
+                }) {
                     return Err(Sw::CONDITIONS);
                 }
                 let previous = profile.image.profile_memory_charge().volatile;
@@ -1084,7 +1085,7 @@ impl Card {
                 rules.remove_master();
                 self.port.ara_device_configs.clear();
                 for ch in self.port.channels.iter_mut().flatten() {
-                    if let Some(client) = ch.ara.as_mut() {
+                    if let Some(client) = ch.ara.as_mut().filter(|ara| !ara.card_wide) {
                         client.invalidate_rules();
                     }
                     if let Some(domain) = ch.domain.as_mut() {

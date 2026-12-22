@@ -8,6 +8,7 @@ The recorded Linux runs used an independent LPA through USB/IP, the kernel `vhci
 | Public sysmocom TS48v2_SAIP2.1_NoBERTLV | The directory and EF.ICCID both reported `89000123456789012358`. EF.AD contained `80000002` and EF.IMSI initially contained `080910101032540636`. Installation and enable notifications were delivered and removed. |
 | Google SAIP2.1_NoBERTLV | InitiateAuthentication rejected the proposed Variant O NIST CI before receiving a Matching ID. The service returned `Failed / 8.8.2 / 3.1`. |
 | Reader transport | The Linux stack negotiated T=0 and T=1. Recorded low-level probes covered endpoint halt and clear, CCID ABORT sequencing, slot status and subsequent transfer. |
+| Card-wide ARA-M on an empty card | Through USB/IP and PC/SC T=1, scriptor negotiated SEAC 1.1 and read the 55-byte OMAPI rule in five pages. The bytes matched the imported FF40 file and two DF20 reads returned the same refresh tag. [Reproduce this check](ara-m.md#configure-a-card-wide-omapi-policy) |
 | Other hosts and certification | Native reader enumeration on Windows and macOS, physical SE acceptance and complete SGP.23 conformance require separate runs. |
 
 ## Controlled download

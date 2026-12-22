@@ -1,10 +1,10 @@
-//! Offline personalization and recovery of a Profile's ARA-M rule set.
+//! Offline personalization and recovery of card and Profile ARA policies.
 use super::{der, schema::expect_one, Error};
 use crate::cli::parse_iccid;
 use crate::host::Host;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{io::Read, path::Path};
-use vesta_profile::ara::RuleSet;
+use vesta_profile::ara::{validate_records, CardPolicy, RuleSet};
 
 pub const KEY_SCHEMA: &str = "CREATE TABLE ara_keys(
     iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
@@ -13,7 +13,12 @@ pub const KEY_SCHEMA: &str = "CREATE TABLE ara_keys(
 
 pub fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS ara_policy(
+        "CREATE TABLE card_ara_policy(
+        slot INTEGER PRIMARY KEY CHECK(slot=1),
+        records BLOB NOT NULL CHECK(length(records)<=65535),
+        refresh BLOB NOT NULL CHECK(length(refresh)=8)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS ara_policy(
         iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
         records BLOB NOT NULL, refresh BLOB NOT NULL CHECK(length(refresh)=8)
     ) WITHOUT ROWID;
@@ -242,8 +247,46 @@ fn read_policy(input: &Path) -> Result<Vec<u8>, Error> {
     if records.len() > 65535 || bytes.len() > 65540 {
         return Err("ARA-M policy too large".into());
     }
-    RuleSet::parse(records, [0; 8]).map_err(|e| format!("invalid ARA-M policy: {e:?}"))?;
+    validate_records(records).map_err(|e| format!("invalid ARA-M policy: {e:?}"))?;
     Ok(records.into())
+}
+
+pub(super) fn load_card(db: &Connection) -> Result<Option<CardPolicy>, Error> {
+    let policy: Option<(Vec<u8>, [u8; 8])> = db
+        .query_row(
+            "SELECT records,refresh FROM card_ara_policy WHERE slot=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    policy
+        .map(|(records, refresh)| {
+            CardPolicy::parse(&records, refresh)
+                .map_err(|e| format!("invalid stored card ARA policy: {e:?}").into())
+        })
+        .transpose()
+}
+
+pub(super) fn provision_card(db: &Path, input: Option<&Path>) -> Result<(), Error> {
+    let records = input.map(read_policy).transpose()?;
+    let mut host = Host::open(db, None)?;
+    let old = host.card.card_ara();
+    if old.map(CardPolicy::records) == records.as_deref() {
+        return Ok(());
+    }
+    let tx = host.db.transaction()?;
+    if let Some(records) = records {
+        let refresh = refresh_tag(old.map(|policy| policy.refresh))?;
+        expect_one(tx.execute(
+            "INSERT INTO card_ara_policy(slot,records,refresh) VALUES(1,?,?)
+             ON CONFLICT(slot) DO UPDATE SET records=excluded.records,refresh=excluded.refresh",
+            params![records, refresh],
+        )?)?;
+    } else {
+        expect_one(tx.execute("DELETE FROM card_ara_policy WHERE slot=1", [])?)?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 pub fn provision(db: &Path, digits: &str, input: &Path) -> Result<(), Error> {

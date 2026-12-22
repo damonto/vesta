@@ -1,6 +1,7 @@
 //! Validated GlobalPlatform access rules, including Android carrier privilege objects.
 use super::{required, take, Error, Result};
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     vec,
     vec::Vec,
@@ -60,6 +61,30 @@ pub(super) fn personalisation(mut commands: &[u8]) -> Result<RuleSet> {
 enum ClientRules {
     Registered(core::ops::Range<usize>),
     Unregistered(Vec<u8>),
+}
+
+/// The read-only policy of a card-wide ARA-M, shared by all ports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardPolicy {
+    records: Box<[u8]>,
+    /// The eight-byte value returned by GET DATA (DF20).
+    pub refresh: [u8; 8],
+}
+
+impl CardPolicy {
+    /// Parse the E2 records inside an FF40 object and associate its DF20 refresh tag.
+    pub fn parse(records: &[u8], refresh: [u8; 8]) -> Result<Self> {
+        validate_records(records)?;
+        Ok(Self {
+            records: records.into(),
+            refresh,
+        })
+    }
+
+    /// The encoded E2 records returned as the value of FF40.
+    pub fn records(&self) -> &[u8] {
+        &self.records
+    }
 }
 
 #[derive(Clone, Default)]
@@ -136,7 +161,15 @@ fn access(mut fields: &[u8], carrier_only: bool) -> Result<()> {
     Ok(())
 }
 
+/// Validate the complete E2 record sequence in an FF40 policy.
+pub fn validate_records(records: &[u8]) -> Result<()> {
+    validate(records, &mut BTreeSet::new())
+}
+
 fn validate<'a>(mut rest: &'a [u8], targets: &mut BTreeSet<&'a [u8]>) -> Result<()> {
+    if rest.len() > u16::MAX as usize {
+        return Err(Error::Limit);
+    }
     while !rest.is_empty() {
         let mut record = required(&mut rest, 0xe2)?;
         let target = required(&mut record, 0xe1)?;
@@ -248,9 +281,6 @@ impl RuleSet {
     ) -> Result<Self> {
         let mut targets = BTreeSet::new();
         let mut size = master.len();
-        if size > 65535 {
-            return Err(Error::Limit);
-        }
         validate(master, &mut targets)?;
         let mut rules = Self {
             encoded: master.into(),

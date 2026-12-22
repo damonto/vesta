@@ -657,6 +657,7 @@ impl Card {
                 if (proprietary, c.ins) != (true, 0xca) {
                     ara.interrupted();
                     match (proprietary, c.ins) {
+                        (true, 0x50 | 0x82 | 0xe2) if ara.card_wide => return Err(Sw(0x6d00)),
                         _ if cat_poll => (),
                         (false, 0x70 | 0xa4) => (),
                         (true, 0xaa | 0x10 | 0x12 | 0x14 | 0xc2) if i == 0 => (),

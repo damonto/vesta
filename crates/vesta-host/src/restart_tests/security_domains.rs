@@ -260,6 +260,85 @@ fn ara_clients_registration_conflicts_and_restart() {
 }
 
 #[test]
+fn offline_card_ara_import_is_atomic_and_survives_reopen() {
+    let path = std::env::temp_dir().join(format!("vesta-card-ara-{}.db", std::process::id()));
+    let input = path.with_extension("ber");
+    init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
+    let policy = include_bytes!("../../../vesta-testkit/fixtures/ara-omapi-policy.ber");
+    let read = |expected: &[u8]| {
+        let mut host = open_ota_terminal(&path, None);
+        assert_eq!(
+            host.transmit(&hex("00a4040c09a00000015141434c00")),
+            hex("9000")
+        );
+        assert_eq!(
+            host.transmit(&hex("80caff4000")),
+            [expected, &[0x90, 0]].concat(),
+        );
+        let tag = host.transmit(&hex("80cadf2000"));
+        assert_eq!(tag.len(), 13);
+        assert_eq!(&tag[..3], &hex("df2008"));
+        assert_eq!(&tag[11..], &hex("9000"));
+        tag
+    };
+
+    std::fs::write(&input, policy).unwrap();
+    ara::provision_card(&path, Some(&input)).unwrap();
+    let first_tag = read(policy);
+    ara::provision_card(&path, Some(&input)).unwrap();
+    assert_eq!(first_tag, read(policy));
+    std::fs::write(&input, hex("ff4001ff")).unwrap();
+    assert!(ara::provision_card(&path, Some(&input)).is_err());
+    assert_eq!(first_tag, read(policy));
+
+    let empty = hex("ff4000");
+    std::fs::write(&input, &empty).unwrap();
+    // Force a commit-time failure after SQLite has replaced both records and tag.
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE abort_ara_commit(slot INTEGER REFERENCES card_ara_policy(slot)
+             DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER abort_ara_update AFTER UPDATE ON card_ara_policy
+             BEGIN INSERT INTO abort_ara_commit VALUES(2); END;",
+    )
+    .unwrap();
+    assert!(ara::provision_card(&path, Some(&input)).is_err());
+    assert_eq!(first_tag, read(policy));
+    db.execute_batch("DROP TRIGGER abort_ara_update").unwrap();
+    ara::provision_card(&path, Some(&input)).unwrap();
+    assert_ne!(first_tag, read(&empty));
+
+    db.execute_batch(
+        "CREATE TRIGGER ignore_ara_delete BEFORE DELETE ON card_ara_policy
+             BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    assert!(ara::provision_card(&path, None).is_err());
+    read(&empty);
+    db.execute_batch("DROP TRIGGER ignore_ara_delete").unwrap();
+    drop(db);
+    ara::provision_card(&path, None).unwrap();
+    ara::provision_card(&path, None).unwrap();
+    let mut host = open_ota_terminal(&path, None);
+    assert_eq!(
+        host.transmit(&hex("00a4040c09a00000015141434c00")),
+        hex("6a82")
+    );
+    host.db
+        .execute(
+            "INSERT INTO card_ara_policy VALUES(1,x'ff',zeroblob(8))",
+            [],
+        )
+        .unwrap();
+    drop(host);
+    assert!(
+        matches!(Host::open(&path, None), Err(e) if e.to_string().contains("invalid stored card ARA policy"))
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(input).unwrap();
+}
+
+#[test]
 #[ignore = "requires the generated VESTA-ARA UPP"]
 fn factory_ara_refresh_survives_reopen_and_identical_offline_import() {
     let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
@@ -947,9 +1026,20 @@ fn ara_master_deletion_preserves_providers_and_releases_pe_channels() {
         let rules = host.card.profiles()[0].details.ara.as_ref().unwrap();
         assert_eq!(rules.client(&app), Some(&provider[3..]));
         assert_eq!(rules.master(), &master[3..]);
+        // Deleting the shadowed Profile master must leave a card-wide reader's page intact.
+        let card_policy = include_bytes!("../../../vesta-testkit/fixtures/ara-omapi-policy.ber");
+        host.card.set_card_ara(Some(
+            vesta_card::CardAraPolicy::parse(&card_policy[3..], [5; 8]).unwrap(),
+        ));
+        assert_eq!(host.transmit(&select), hex("9000"));
+        assert_eq!(host.transmit(&hex("80caff4002")), hex("ff409000"));
         assert_eq!(
             run_ram_content(&mut host, &delete).unwrap(),
             hex("02900000")
+        );
+        assert_eq!(
+            host.transmit(&hex("80caff6000")),
+            [&card_policy[2..], &[0x90, 0]].concat()
         );
         drop(host);
         let mut host = open();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the enabled Profile's ARA-M from a mounted Linux Vesta reader and compare its policy."""
+"""Read ARA-M from a mounted Linux Vesta reader and compare its effective policy."""
 import argparse
 from pathlib import Path
 import re
@@ -11,7 +11,7 @@ PCSC = Path(__file__).resolve().parents[2] / "vesta-ccid/tools/pcsc-client.py"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("policy", type=Path, help="binary FF40 file used with vesta ara-import")
+    parser.add_argument("policy", type=Path, help="expected binary FF40 policy")
     parser.add_argument("--page-size", type=int, default=256,
                         help="bytes requested per GET DATA command (1 through 256)")
     args = parser.parse_args()

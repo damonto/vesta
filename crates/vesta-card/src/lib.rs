@@ -72,7 +72,7 @@ pub use rfm::{
 pub use rpm::RpmConfiguration;
 pub use rpm_switch::{RpmPackageState, RpmSwitch};
 pub use secure_channel::{EstablishedConnection, GbaConnection};
-pub use vesta_profile::ara::RuleSet as AraRules;
+pub use vesta_profile::ara::{CardPolicy as CardAraPolicy, RuleSet as AraRules};
 pub use vesta_profile::ApduTransport;
 pub use wire::{put_der_uint, skip_der_object, validate_oid};
 
@@ -672,6 +672,7 @@ pub struct Card {
     rpm_events: Vec<([u8; 10], u8)>,
     eid: [u8; 16],
     profiles: Vec<CardProfile>,
+    card_ara: Option<CardAraPolicy>,
     pin_sets: Vec<pin::PinSet>,
     /// CSIMs barred from OTA programming until physical power-off (C.S0016-D §3.4).
     barred_csim: Vec<([u8; 10], Vec<u8>)>,
@@ -722,6 +723,7 @@ impl Card {
             highest_negotiated_port: 0,
             rpm_events: Vec::new(),
             profiles: Vec::new(),
+            card_ara: None,
             pin_sets: Vec::new(),
             barred_csim: Vec::new(),
             powered: false,

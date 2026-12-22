@@ -74,7 +74,7 @@ Other controlled orders exercise OwnerPIN retry counts, ArrayLogic repacking and
 
 ## ARA-M access rules
 
-The `VESTA-ARA` order installs access rules with a profile. Select ARA-M to query the rules and update them using SCP03-authenticated STORE DATA. For an existing profile, use `vesta ara-import DB ICCID RULES.ber` and verify the imported rules over the same CCID reader. [ARA-M configuration and tests](docs/design/ara-m.md)
+Use `vesta ara-card-import DB RULES.ber` to serve one ARA-M policy on every port, including on a card with no profiles. The terminal reads these rules over the CCID reader. For profile-specific rules, use the `VESTA-ARA` order or `vesta ara-import DB ICCID RULES.ber`. [ARA-M configuration, OMAPI example and Linux checks](docs/design/ara-m.md)
 
 ## Run all tests with public fixtures
 

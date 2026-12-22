@@ -634,3 +634,91 @@ fn cold_resume_preserves_completed_usim_pairing() {
     drop(host);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn card_ara_pages_resume_only_for_the_saved_policy_source() {
+    let path = database("card-ara-source");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/fixtures");
+    let first = fixtures.join("ara-omapi-policy.ber");
+    let replacement = fixtures.join("ara-policy.ber");
+    ara::provision_card(&path, Some(&first)).unwrap();
+
+    let mut host = open_ota_terminal(&path, None);
+    exchange(&mut host, "0070000001", "019000");
+    exchange(&mut host, "01a4040c09a00000015141434c00", "9000");
+    exchange(
+        &mut host,
+        "81cadf2107e405e60301010000",
+        "df2107e505e6030101009000",
+    );
+    exchange(&mut host, "81caff4002", "ff409000");
+    let resume = suspend(&mut host);
+    drop(host);
+
+    let mut host = open_ota_terminal(&path, None);
+    assert_eq!(host.transmit(&resume), hex("9000"));
+    let policy = std::fs::read(first).unwrap();
+    assert_eq!(
+        host.transmit(&hex("81caff6002")),
+        [&policy[2..4], &[0x90, 0]].concat()
+    );
+    let resume = suspend(&mut host);
+    drop(host);
+
+    ara::provision_card(&path, Some(&replacement)).unwrap();
+    let mut host = open_ota_terminal(&path, None);
+    assert_eq!(host.transmit(&resume), hex("9000"));
+    exchange(&mut host, "81caff6000", "6984");
+    exchange(&mut host, "81caff4002", "ff409000");
+    let resume = suspend(&mut host);
+    drop(host);
+
+    ara::provision_card(&path, None).unwrap();
+    let mut host = open_ota_terminal(&path, None);
+    assert_eq!(host.transmit(&resume), hex("6985"));
+    exchange(&mut host, "81caff6000", "6881");
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn card_ara_resume_rejects_an_identical_profile_policy() {
+    let path = database("card-ara-profile");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../vesta-testkit/fixtures/ara-omapi-policy.ber");
+    ara::provision_card(&path, Some(&input)).unwrap();
+    let db = Connection::open(&path).unwrap();
+    insert_profile(
+        &db,
+        OPERATIONAL_PROFILE_1,
+        2,
+        true,
+        &vesta_card::FIRST_ISDP_AID,
+    );
+    // Identical rule bytes and refresh tags leave only ownership to distinguish these policies.
+    db.execute(
+        "INSERT OR REPLACE INTO ara_policy(iccid,records,refresh)
+         SELECT p.iccid,a.records,a.refresh FROM profiles p CROSS JOIN card_ara_policy a",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let mut host = open_ota_terminal(&path, None);
+    exchange(&mut host, "0070000001", "019000");
+    exchange(&mut host, "01a4040c09a00000015141434c00", "9000");
+    exchange(&mut host, "81caff4002", "ff409000");
+    let resume = suspend(&mut host);
+    drop(host);
+    ara::provision_card(&path, None).unwrap();
+    let mut host = open_ota_terminal(&path, None);
+    assert_eq!(host.transmit(&resume), hex("6985"));
+    exchange(&mut host, "81caff6000", "6881");
+    exchange(&mut host, "00a4040c09a00000015141434c00", "9000");
+    assert_eq!(
+        host.transmit(&hex("80caff4000")),
+        [std::fs::read(input).unwrap(), hex("9000")].concat()
+    );
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}

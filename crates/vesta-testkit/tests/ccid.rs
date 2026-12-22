@@ -67,6 +67,39 @@ fn ccid_can_read_card_identity_after_reset() {
 }
 
 #[test]
+fn empty_card_serves_omapi_rules_over_t0_and_t1() {
+    let policy = include_bytes!("../fixtures/ara-omapi-policy.ber");
+    for (protocol, parameters) in [
+        (0, &[0x96, 0, 0, 10, 3][..]),
+        (1, &[0x96, 0x10, 0, 0x45, 3, 32, 0][..]),
+    ] {
+        let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+        let rules = vesta_card::CardAraPolicy::parse(&policy[3..], [0x42; 8]).unwrap();
+        card.set_card_ara(Some(rules));
+        let mut reader = Reader::new(Slot(card));
+        assert_eq!(ccid_exchange(&mut reader, 0x62, 1, 0, &[], [0x80, 0]), ATR);
+        assert_eq!(
+            ccid_exchange(&mut reader, 0x61, 2, protocol, parameters, [0x82, protocol]),
+            parameters
+        );
+        let mut exchange =
+            |seq, data: &[u8]| ccid_exchange(&mut reader, 0x6f, seq, 0, data, [0x80, 0]);
+        assert_eq!(exchange(3, &[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+        let mut select = vec![1, 0xa4, 4, 0x0c, 9];
+        select.extend(vesta_card::ARA_M_AID);
+        assert_eq!(exchange(4, &select), [0x90, 0]);
+        for (index, page) in policy.chunks(12).enumerate() {
+            let tag = if index == 0 { 0x40 } else { 0x60 };
+            let seq = 5 + u8::try_from(index).unwrap();
+            assert_eq!(
+                exchange(seq, &[0x81, 0xca, 0xff, tag, 12]),
+                [page, &[0x90, 0]].concat()
+            );
+        }
+    }
+}
+
+#[test]
 fn usim_status_after_ccid_speed_negotiation() {
     let order = include_bytes!("../fixtures/tca/iot-5gs.der");
     for (protocol, parameters) in [

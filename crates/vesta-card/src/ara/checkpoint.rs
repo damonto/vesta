@@ -32,7 +32,8 @@ impl AraChannel {
         let pages = &self.device;
         let flags = u8::from(self.fresh)
             | (u8::from(self.reports_stale_rules) << 1)
-            | (u8::from(pages.stale) << 2);
+            | (u8::from(pages.stale) << 2)
+            | (u8::from(self.card_wide) << 3);
         let mut out = vec![flags];
         if !pages.response.is_empty() {
             let offset = u32::try_from(pages.offset).map_err(|_| Sw::DATA)?;
@@ -46,15 +47,28 @@ impl AraChannel {
         Ok(out)
     }
 
-    pub(crate) fn from_checkpoint(saved: &[u8], profile: &CardProfile, aid: &[u8]) -> Result<Self> {
-        profile.require_selectable_ara(aid)?;
+    pub(crate) fn from_checkpoint(
+        saved: &[u8],
+        card_policy: Option<&CardAraPolicy>,
+        profile: Option<&CardProfile>,
+        aid: &[u8],
+    ) -> Result<Self> {
         let (&flags, mut saved) = saved.split_first().ok_or(Sw::DATA)?;
+        let card_wide = flags & 8 != 0;
+        if card_wide != card_policy.is_some() {
+            return Err(Sw::CONDITIONS);
+        }
+        if !card_wide {
+            profile.ok_or(Sw::CONDITIONS)?.require_selectable_ara(aid)?;
+        }
+        let flags = flags & !8;
         if !matches!(flags, 0 | 1 | 2 | 4 | 6)
             || aid != ARA_M_AID && (flags > 1 || !saved.is_empty())
         {
             return Err(Sw::DATA);
         }
         let mut channel = Self {
+            card_wide,
             fresh: flags & 1 != 0,
             reports_stale_rules: flags & 2 != 0,
             ..Default::default()
@@ -86,11 +100,11 @@ impl AraChannel {
         if !saved.is_empty() || !(1..65540).contains(&offset) {
             return Err(Sw::DATA);
         }
-        let rules = profile.details.ara.as_ref().ok_or(Sw::CONDITIONS)?;
-        let mut pages = Pages::for_device(rules, &profile.details.ara_client_registry, reference)?;
+        let policy = DevicePolicy::selected(card_policy, profile)?;
+        let mut pages = policy.pages(reference)?;
         // Operator imports and lifecycle changes can occur while the reader is off.
         // Deliver SEAC's usual stale-page status after a change in visible rules.
-        if refresh != &rules.refresh || digest[..] != Sha256::digest(&pages.response)[..] {
+        if refresh != &policy.refresh() || digest[..] != Sha256::digest(&pages.response)[..] {
             channel.device.stale = true;
         } else {
             if offset >= pages.response.len() {

@@ -70,6 +70,7 @@ impl AraClientRegistry {
 
 #[derive(Default)]
 pub(super) struct AraChannel {
+    pub(super) card_wide: bool,
     pub(super) secure: Option<AraSession>,
     aborted: bool,
     device: Pages<DeviceQuery>,
@@ -138,13 +139,35 @@ struct DeviceQuery {
     refresh: [u8; 8],
 }
 
-impl Pages<DeviceQuery> {
-    fn for_device(
-        rules: &AraRules,
-        registry: &AraClientRegistry,
-        reference: Option<&[u8]>,
-    ) -> Result<Self> {
-        let visible = rules.visible(|aid| registry.is_locked(aid));
+enum DevicePolicy<'a> {
+    Card(&'a CardAraPolicy),
+    Profile(&'a AraRules, &'a AraClientRegistry),
+}
+
+impl<'a> DevicePolicy<'a> {
+    fn selected(card: Option<&'a CardAraPolicy>, profile: Option<&'a CardProfile>) -> Result<Self> {
+        if let Some(policy) = card {
+            return Ok(Self::Card(policy));
+        }
+        let details = &profile.ok_or(Sw::CONDITIONS)?.details;
+        Ok(Self::Profile(
+            details.ara.as_ref().ok_or(Sw::CONDITIONS)?,
+            &details.ara_client_registry,
+        ))
+    }
+
+    fn refresh(&self) -> [u8; 8] {
+        match self {
+            Self::Card(policy) => policy.refresh,
+            Self::Profile(rules, _) => rules.refresh,
+        }
+    }
+
+    fn pages(&self, reference: Option<&[u8]>) -> Result<Pages<DeviceQuery>> {
+        let visible = match self {
+            Self::Card(policy) => policy.records().into(),
+            Self::Profile(rules, registry) => rules.visible(|aid| registry.is_locked(aid)),
+        };
         let response = match reference {
             Some(reference) => tlv(
                 0xff50,
@@ -152,11 +175,11 @@ impl Pages<DeviceQuery> {
             ),
             None => tlv(0xff40, &visible),
         };
-        Ok(Self {
+        Ok(Pages {
             response,
             query: DeviceQuery {
                 reference: reference.map(<[u8]>::to_vec),
-                refresh: rules.refresh,
+                refresh: self.refresh(),
             },
             ..Default::default()
         })
@@ -239,6 +262,43 @@ impl CardProfile {
 }
 
 impl Card {
+    /// The read-only ARA-M policy shared by all ports.
+    pub fn card_ara(&self) -> Option<&CardAraPolicy> {
+        self.card_ara.as_ref()
+    }
+
+    /// Replace the card-wide policy. Readers of a changed policy must restart pagination.
+    /// Adding or removing the override ends existing ARA-M selections on all ports.
+    pub fn set_card_ara(&mut self, policy: Option<CardAraPolicy>) {
+        if self.card_ara == policy {
+            return;
+        }
+        for port in core::iter::once(&mut self.port).chain(&mut self.other_ports) {
+            for channel in port.channels.iter_mut().flatten() {
+                if channel.aid != ARA_M_AID {
+                    continue;
+                }
+                let Some(ara) = &mut channel.ara else {
+                    continue;
+                };
+                if ara.card_wide && policy.is_some() {
+                    ara.device.invalidate();
+                    if !channel.pending.is_empty() {
+                        channel.pending.clear();
+                        channel.response_lost = true;
+                    }
+                } else {
+                    *channel = Channel::default();
+                }
+            }
+        }
+        self.card_ara = policy;
+    }
+
+    pub(super) fn card_ara_for(&self, aid: &[u8]) -> Option<&CardAraPolicy> {
+        self.card_ara.as_ref().filter(|_| aid == ARA_M_AID)
+    }
+
     pub(super) fn ara_aid(&self, aid: &[u8]) -> bool {
         aid == ARA_M_AID
             || self
@@ -248,27 +308,26 @@ impl Card {
     }
 
     pub(super) fn activate_ara(&mut self, i: usize, aid: &[u8]) -> Result<()> {
-        let profile = self
-            .profiles
-            .iter()
-            .find(|p| p.enabled_on(self.port.number) && p.details.ara.is_some())
-            .ok_or(Sw::NOT_FOUND)?;
-        if !profile.has_ara_provider(aid) {
-            return Err(Sw::NOT_FOUND);
-        }
-        if profile.ara_target_locked(aid) {
-            // GP §6.4: attempting to reselect a locked application ends its session.
-            if self.port.channels[i]
-                .as_ref()
-                .is_some_and(|ch| ch.aid == aid)
-            {
-                self.port.channels[i] = Some(Channel::default());
+        let card_wide = self.card_ara_for(aid).is_some();
+        if !card_wide {
+            let profile = self
+                .active_profile()
+                .filter(|p| p.has_ara_provider(aid))
+                .ok_or(Sw::NOT_FOUND)?;
+            if profile.ara_target_locked(aid) {
+                if self.port.channels[i]
+                    .as_ref()
+                    .is_some_and(|ch| ch.aid == aid)
+                {
+                    self.port.channels[i] = Some(Channel::default());
+                }
+                return Err(Sw::CONDITIONS);
             }
-            return Err(Sw::CONDITIONS);
         }
         self.port.channels[i] = Some(Channel {
             aid: aid.into(),
             ara: Some(AraChannel {
+                card_wide,
                 fresh: true,
                 ..Default::default()
             }),
@@ -287,57 +346,44 @@ impl Card {
     }
 
     pub(super) fn ara_get(&mut self, i: usize, c: &Command) -> Result<Vec<u8>> {
-        let profile = crate::CardProfile::active_on(&self.profiles, self.port.number)
-            .ok_or(Sw::CONDITIONS)?;
-        let registry = &profile.details.ara_client_registry;
-        let rules = profile.details.ara.as_ref().ok_or(Sw::CONDITIONS)?;
         let ch = self.port.channels[i]
             .as_mut()
             .and_then(|c| c.ara.as_mut())
             .ok_or(Sw::CONDITIONS)?;
+        let profile = CardProfile::active_on(&self.profiles, self.port.number);
+        let policy = DevicePolicy::selected(self.card_ara.as_ref(), profile)?;
         let first_command = core::mem::take(&mut ch.fresh);
         let cmd = u16::from_be_bytes([c.p1, c.p2]);
         if cmd != 0xff60 {
             ch.device = Default::default();
         }
-        let legacy = [0xe4, 5, 0xe6, 3, 1, 0, 0];
-        if first_command
-            && cmd != 0xdf21
-            && self.port.ara_device_configs.len() < 5
-            && !self
-                .port
-                .ara_device_configs
-                .iter()
-                .any(|item| item == &legacy)
-        {
-            self.port.ara_device_configs.push(legacy.into());
+        let mut record_config = |config: &[u8]| {
+            let configs = &mut self.port.ara_device_configs;
+            if !ch.card_wide && configs.len() < 5 && !configs.iter().any(|entry| entry == config) {
+                configs.push(config.into());
+            }
+        };
+        if first_command && cmd != 0xdf21 {
+            record_config(&[0xe4, 5, 0xe6, 3, 1, 0, 0]);
         }
         let limit = c.le.unwrap_or(256).min(256);
         match cmd {
             0xff40 | 0xff60 | 0xdf20 if !c.data.is_empty() => return Err(Sw::LENGTH),
-            0xdf20 => return Ok(tlv(0xdf20, &rules.refresh)),
+            0xdf20 => return Ok(tlv(0xdf20, &policy.refresh())),
             0xdf21 if !first_command => return Err(Sw::CONDITIONS),
             0xdf21 => {
                 let version = device_version(c.data)?;
-                if self.port.ara_device_configs.len() < 5
-                    && !self
-                        .port
-                        .ara_device_configs
-                        .iter()
-                        .any(|item| item == c.data)
-                {
-                    self.port.ara_device_configs.push(c.data.into());
-                }
+                record_config(c.data);
                 ch.reports_stale_rules = version >= [1, 1, 0].as_slice();
                 return Ok(tlv(0xdf21, &tlv(0xe5, &tlv(0xe6, &[1, 1, 0]))));
             }
-            0xff40 => ch.device = Pages::for_device(rules, registry, None)?,
+            0xff40 => ch.device = policy.pages(None)?,
             0xff50 => {
                 let (tag, data) = wire::single(c.data)?;
                 if tag != 0xe1 {
                     return Err(Sw::DATA);
                 }
-                ch.device = Pages::for_device(rules, registry, Some(data))?;
+                ch.device = policy.pages(Some(data))?;
             }
             0xff60 => (),
             _ => return Err(Sw::PARAM),
@@ -698,7 +744,7 @@ impl super::security_domain::DomainChannel {
 impl super::rfm::ChannelSlots {
     pub(super) fn invalidate_ara_readers(&mut self) {
         for channel in self.iter_mut().flatten() {
-            if let Some(reader) = &mut channel.ara {
+            if let Some(reader) = channel.ara.as_mut().filter(|ara| !ara.card_wide) {
                 reader.invalidate_rules();
             }
             if let Some(sd) = &mut channel.domain {

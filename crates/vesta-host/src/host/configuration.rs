@@ -30,6 +30,7 @@ pub(crate) fn load(
         .transpose()
         .map_err(|_| "invalid stored TRE configuration")?;
     let mut card = Card::new_with_tre(card_eid, tre);
+    card.set_card_ara(crate::ara::load_card(db)?);
     if let Some(number) = db
         .query_row("SELECT number FROM factory_sas WHERE slot=1", [], |r| {
             r.get::<_, String>(0)

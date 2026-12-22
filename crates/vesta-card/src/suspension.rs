@@ -346,7 +346,7 @@ impl Card {
         }
         for (index, ch) in p.channels.iter().enumerate() {
             if let Some(ch) = ch {
-                if ch.ara.is_some() {
+                if ch.ara.as_ref().is_some_and(|ara| !ara.card_wide) {
                     profile
                         .ok_or(Sw::CONDITIONS)?
                         .require_selectable_ara(&ch.aid)?;
@@ -620,7 +620,8 @@ impl Card {
             [5, fields @ ..] if directory.is_empty() => {
                 ch.ara = Some(crate::ara::AraChannel::from_checkpoint(
                     fields,
-                    profile.ok_or(Sw::DATA)?,
+                    self.card_ara_for(aid),
+                    profile,
                     aid,
                 )?);
             }
