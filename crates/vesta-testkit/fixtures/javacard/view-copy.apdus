@@ -1,0 +1,29 @@
+# Copy six bytes of the full list. The destination starts at offset one.
+8143000009 55810280FF010200079000
+# The current TLV is still the second one. Copy one value byte at offset one.
+8143010004 550100029000
+# First occurrence selects 80 FF; reading the current value now yields FF.
+8143020005 5580FF00039000
+8143010004 55FF00029000
+# Search by CR-set tag for occurrence two, copy to a persistent destination.
+8143030005 557F0100039000
+8143010004 550100029000
+# Zero length exactly at end succeeds. A failed plain copy preserves selection.
+8143040002 00009000
+8143070002 6E08
+8143010004 550100029000
+# A failed combined search/copy clears the current element.
+8143050002 6E08
+8143010002 6E03
+8143030005 557F0100039000
+8143060002 6E03
+8143010002 6E03
+8143030005 557F0100039000
+8143080002 6E0E
+8143010002 6E03
+8143030005 557F0100039000
+8143090002 6D01
+8143010002 6E03
+8143030005 557F0100039000
+81430A0002 6D02
+8143010002 6E03

@@ -1,0 +1,47 @@
+01A4040C07F0564553540101 9000
+81411000 9000
+81411100 9000
+# Only user activity supported. Reject the command; no event becomes active.
+80100000050000000021 910E
+801200000D 6C0E
+801200000E D00C8103010500820281829901049000
+801400000C810301050082028281830130 9000
+80C2000009D60799010482028281 6985
+# Idle screen becomes available as well.
+80100000050000000061 910F
+801200000F D00D810301050082028182990204059000
+801400000C810301050082028281830100 9000
+# Idle screen must be reported by the display.
+80C2000009D60799010582028281 6A80
+80C2000009D60799010582020281 9000
+8140000002 00119000
+8143000002 02819000
+81440000 6F02
+# Applet deregistered idle screen in the callback. Repeated download is refused.
+80C2000009D60799010582020281 6985
+# User activity is rearmed, since the applet kept its subscription.
+80C2000009D60799010482028281 910E
+801200000E D00C8103010500820281829901049000
+801400000C810301050082028281830100 9000
+8140000002 11109000
+8143000002 82819000
+# Preserve the location status registration across removal and reattachment.
+81410F00 9000
+# Register both upper-word events and roll back a change before restart.
+81460000 9000
+81470000 9000
+# Keep the internal application termination subscription across host restart.
+81417E00 9000
+# Keep the contactless request subscription across host restart.
+81412300 9000
+81411E00 9000
+81417700 9000
+81417800 9000
+# Persist the network rejection subscription.
+81411F00 9000
+# Persist the CSG cell selection subscription.
+81412100 9000
+# Persist the CAG selection subscription.
+81417600 9000
+# Data connection status change survives reset.
+81412500 9000

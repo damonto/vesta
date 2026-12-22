@@ -1,0 +1,74 @@
+// Assemble with Java Card 3.0.5 capgen. Import token 1 denotes java.lang here; the provider uses token 0.
+
+.package vesta/bridge {
+	.aid 0xF0:0x56:0x45:0x53:0xC2;
+	.version 1.0;
+
+	.imports {
+		0xF0:0x56:0x45:0x53:0xC1 1.0;		//vesta/base
+		0xA0:0x0:0x0:0x0:0x62:0x0:0x1 1.0;		//java/lang
+	}
+
+	.constantPool {
+		// 0
+		staticMethodRef 1.0.0()V;		// java/lang/Object.<init>()V
+		// 1
+		staticMethodRef 0.0.0(Ljava/lang/Object;)Ljava/lang/Object;;		// vesta/base/Objects.echo(Ljava/lang/Object;)Ljava/lang/Object;
+			.descriptor	Ljava/lang/Object;	1.0;
+			.descriptor	Ljava/lang/Object;	1.0;
+
+		// 2
+		staticMethodRef 0.0.1([Ljava/lang/Object;Ljava/lang/Object;)[Ljava/lang/Object;;		// vesta/base/Objects.put([Ljava/lang/Object;Ljava/lang/Object;)[Ljava/lang/Object;
+			.descriptor	Ljava/lang/Object;	1.0;
+			.descriptor	Ljava/lang/Object;	1.0;
+			.descriptor	Ljava/lang/Object;	1.0;
+
+	}
+
+	.class public final Relay 0 extends 1.0 {		// extends java/lang/Object
+
+		.publicMethodTable 1 {
+			equals(Ljava/lang/Object;)Z;
+		}
+
+		.packageMethodTable 0 {
+		}
+
+		.method private <init>()V {
+			.stack 1;
+			.locals 0;
+
+				L0:	aload_0;
+					invokespecial 0;		// java/lang/Object.<init>()V
+					return;
+		}
+
+		.method public static echo(Ljava/lang/Object;)Ljava/lang/Object; 0 {
+			.stack 1;
+			.locals 0;
+
+			.descriptor	Ljava/lang/Object;	1.0;
+			.descriptor	Ljava/lang/Object;	1.0;
+
+				L0:	aload_0;
+					invokestatic 1;		// vesta/base/Objects.echo(Ljava/lang/Object;)Ljava/lang/Object;
+					areturn;
+		}
+
+		.method public static put([Ljava/lang/Object;Ljava/lang/Object;)[Ljava/lang/Object; 1 {
+			.stack 2;
+			.locals 0;
+
+			.descriptor	Ljava/lang/Object;	1.0;
+			.descriptor	Ljava/lang/Object;	1.0;
+			.descriptor	Ljava/lang/Object;	1.0;
+
+				L0:	aload_0;
+					aload_1;
+					invokestatic 2;		// vesta/base/Objects.put([Ljava/lang/Object;Ljava/lang/Object;)[Ljava/lang/Object;
+					areturn;
+		}
+
+	}
+
+}

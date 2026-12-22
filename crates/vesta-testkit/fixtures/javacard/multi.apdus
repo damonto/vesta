@@ -1,0 +1,81 @@
+# APDU and expected response. INS 10 returns callback type, last deselection
+# type, origin, assigned channel, SELECT forwarded to process, transient byte.
+# Normalize the persistent deselect markers so this trace also runs after restart.
+01A4040C07F0564553540102 9000
+01A4040C07F0564553540101 9000
+01A4040C07F0564553540101 9000
+8110000006 0101010101009000
+8115000004 010101009000
+8113000001 019000
+8113010001 009000
+# Direct invokeinterface is an ordinary call, even with one channel active.
+8114000001 019000
+8114010001 039000
+8114000101 049000
+8114010101 049000
+01A4040C07F0564553540101 9000
+8111A500 9000
+# A denied SELECT leaves channel 2 open with no applet and keeps A on channel 1.
+81120100 9000
+02A4040C07F0564553540101 6999
+8210000006 6D00
+00708002 9000
+81120000 9000
+# A denied OPEN leaves channel 2 available for the next allocation.
+81120100 9000
+0170000001 6999
+# CLOSE confirms that OPEN released channel 2 immediately.
+00708002 6200
+81120000 9000
+0170000001 029000
+8210000006 0301010200A59000
+00708002 9000
+8110000006 0303010200A59000
+# SELECT on another channel calls select(true) and forwards SELECT.
+02A4040C07F0564553540101 9000
+8210000006 0303020201A59000
+# A was already active on channel 1, but this is a new selection on channel 2.
+8215000004 000000009000
+# Peer replaces the second activation of A, then leaves while A is active.
+02A4040C07F0564553540102 9000
+8210000006 0201020201009000
+8215000004 000000009000
+82115A00 9000
+00708002 9000
+02A4040C07F0564553540102 9000
+8210000006 02020202015A9000
+# Closing A's only channel keeps its transient data alive in the same context.
+00708001 9000
+01A4040C07F0564553540101 9000
+8110000006 0202010101A59000
+00708001 9000
+00708002 9000
+# The package is inactive. B got ordinary deselect and both arrays were cleared.
+02A4040C07F0564553540102 9000
+8210000006 0101020201009000
+01A4040C07F0564553540101 9000
+8110000006 0202010101009000
+00708001 9000
+00708002 9000
+# The applet accepts selection, then reports a warning from process(SELECT).
+01A4040007F0564553540101 6281
+8110000006 0102010101559000
+00708001 9000
+# FIRST keeps A selected after its process(SELECT) warning. NEXT selects B
+# with the original P2=02, which B accepts without the P2=00 warning.
+01A4040006F05645535401 6281
+# With no registry match, FIRST reaches A's ordinary process method. NEXT
+# returns file-not-found and leaves A selected for the subsequent NEXT.
+01A4040005F0564553FF 6D00
+01A4040205F0564553FF 6A82
+01A4040206F05645535401 9000
+01A4040206F05645535401 6A82
+00708001 9000
+# A now refuses its selection callback. FIRST must try B on channel 2.
+01A4040C07F0564553540101 9000
+81120100 9000
+02A4040006F05645535401 6281
+02A4040206F05645535401 6A82
+81120000 9000
+00708002 9000
+00708001 9000

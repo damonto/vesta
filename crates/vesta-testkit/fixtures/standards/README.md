@@ -1,0 +1,13 @@
+# Standards fixtures
+
+These inputs let the tests build a local lab and compare Vesta with published Profile, RSP and Java Card data. Run `sha256sum -c SHA256SUMS` from this directory to verify their contents.
+
+| Input | Consumer | Source |
+| --- | --- | --- |
+| TS.48 v2.0 Profile Package | Card and Profile tests extract the published SAIP packages. Lab preparation uses the same archive. | [GSMA pinned package](https://github.com/GSMATerminals/Generic-eUICC-Test-Profile-for-Device-Testing-Public/blob/78fed8b5f2d8c3e097e692d9e6effd47e906c5ea/GSMA_TS48_eSIM_GTP_Profile_Package%20v2.0.zip) |
+| SGP.26 v3.0.2 companion archive, 2026 v2 | Host tests, lab preparation and independent clients use the public test identities. | [GSMA companion archive](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.26_v3.0.2-2026_files_v2.zip) |
+| SGP.23-1 v3.1.3, Markdown transcription | The applicability checker reads Tables 5 and 6. | [GSMA specification](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.23-1-eUICC-v3.1.3.pdf) |
+| TCA v3.3.1.2 test specification and two ASN.1 modules | The fixture checker reconstructs the v2 and v3 Annex K orders and validates their DER encodings. | [Test package](https://trustedconnectivityalliance.org/wp-content/uploads/2025/01/eUICC-Interop-Profile-Test-Specification-v3.3.1.2.zip) · [v2.3.1 module source](https://trustedconnectivityalliance.org/wp-content/uploads/2020/06/SIMalliance-eUICC-Profile-Package-Interoperable-Format-Technical-Specification-v2.3.1-and-ASN-Module.zip) · [v3.3.1 module source](https://trustedconnectivityalliance.org/wp-content/uploads/2023/04/eUICC-Technical-Specification-v3.3.1.zip) |
+| Java Card Classic 3.0.5 specification archive, build 33 | The API coverage checker reads the Javadoc for the Java Card packages. Supply the matching SDK export directory separately. | [Oracle Classic 3.0.5 API](https://docs.oracle.com/cd/E59935_01/api/overview-summary.html) |
+| ETSI TS 102 241 v9.2.0 and TS 131 130 v9.4.0 annexes | The API checker reads the UICC and USIM Javadoc and export files. | [TS 102 241 annexes](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/09.02.00_60/ts_102241v090200p0.zip) · [TS 131 130 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/09.04.00_60/ts_131130v090400p0.zip) |
+| GlobalPlatform Card API 1.6 JAR | The API checker inspects the class declarations and the matching export file. | [GlobalPlatform catalogue](https://globalplatform.org/specs-library/globalplatform-card-api-org-globalplatform/) · [Pinned release mirror](https://github.com/OpenJavaCard/globalplatform-exports/tree/13284a6afc8f6ed6905059172645c1e0e175953a/org.globalplatform-1.6) |

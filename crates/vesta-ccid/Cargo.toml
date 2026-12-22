@@ -1,0 +1,5 @@
+[package]
+name = "vesta-ccid"
+version.workspace = true
+edition.workspace = true
+publish = false

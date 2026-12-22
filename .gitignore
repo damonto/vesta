@@ -1,0 +1,10 @@
+/target/
+*.log
+__pycache__/
+*.pyc
+
+# Local card databases and SQLite sidecars
+*.db
+*.db-journal
+*.db-shm
+*.db-wal

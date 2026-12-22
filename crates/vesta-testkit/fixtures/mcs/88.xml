@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MgmtTree>
+  <VerDTD>1.2</VerDTD>
+  <Node>
+    <NodeName>VideoUE</NodeName>
+    <RTProperties><Format><node/></Format><Type><DDFName>urn:oma:mo:ext-3gpp-MCVideo-UE-configuration:1.0</DDFName></Type></RTProperties>
+    <Node><NodeName>Name</NodeName><RTProperties><Format><chr/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>Lab video UE configuration</Value></Node>
+  </Node>
+</MgmtTree>

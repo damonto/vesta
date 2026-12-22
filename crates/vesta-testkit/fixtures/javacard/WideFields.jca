@@ -1,0 +1,697 @@
+// capgen -o wide.cap WideFields.jca
+// Padding fields place the four instance-field references at indices 256 through 259.
+.package vesta/widefields {
+	.aid 0xF0:0x56:0x45:0x53:0xD8;
+	.version 1.0;
+
+	.imports {
+		0xA0:0x0:0x0:0x0:0x62:0x1:0x1 1.6;		//javacard/framework
+		0xA0:0x0:0x0:0x0:0x62:0x0:0x1 1.0;		//java/lang
+	}
+
+	.applet {
+		0xF0:0x56:0x45:0x53:0xD8:0x1 WideFields;
+	}
+
+	.constantPool {
+		staticFieldRef short WideFields/pad0;
+         staticFieldRef short WideFields/pad1;
+         staticFieldRef short WideFields/pad2;
+         staticFieldRef short WideFields/pad3;
+         // 4
+		virtualMethodRef 0.3.3()Z;		// selectingApplet()Z
+		// 5
+		virtualMethodRef 0.10.1()[B;		// getBuffer()[B
+		// 6
+		staticMethodRef 0.16.4([BS)S;		// javacard/framework/Util.getShort([BS)S
+		// 7
+		staticMethodRef WideFields/write(Lvesta/widefields/WideFields;BS)V;
+		// 8
+		staticMethodRef WideFields/read(Lvesta/widefields/WideFields;[B)V;
+		// 9
+		virtualMethodRef 0.10.8(SS)V;		// setOutgoingAndSend(SS)V
+		// 10
+		staticMethodRef 0.3.0()V;		// javacard/framework/Applet.<init>()V
+		// 11
+		.classRef WideFields;
+		// 12
+		staticMethodRef WideFields/<init>()V;
+		// 13
+		virtualMethodRef 0.3.2([BSB)V;		// register([BSB)V
+		// 14
+		staticMethodRef 0.16.6([BSS)S;		// javacard/framework/Util.setShort([BSS)S
+        staticFieldRef short WideFields/pad4;
+        staticFieldRef short WideFields/pad5;
+        staticFieldRef short WideFields/pad6;
+        staticFieldRef short WideFields/pad7;
+        staticFieldRef short WideFields/pad8;
+        staticFieldRef short WideFields/pad9;
+        staticFieldRef short WideFields/pad10;
+        staticFieldRef short WideFields/pad11;
+        staticFieldRef short WideFields/pad12;
+        staticFieldRef short WideFields/pad13;
+        staticFieldRef short WideFields/pad14;
+        staticFieldRef short WideFields/pad15;
+        staticFieldRef short WideFields/pad16;
+        staticFieldRef short WideFields/pad17;
+        staticFieldRef short WideFields/pad18;
+        staticFieldRef short WideFields/pad19;
+        staticFieldRef short WideFields/pad20;
+        staticFieldRef short WideFields/pad21;
+        staticFieldRef short WideFields/pad22;
+        staticFieldRef short WideFields/pad23;
+        staticFieldRef short WideFields/pad24;
+        staticFieldRef short WideFields/pad25;
+        staticFieldRef short WideFields/pad26;
+        staticFieldRef short WideFields/pad27;
+        staticFieldRef short WideFields/pad28;
+        staticFieldRef short WideFields/pad29;
+        staticFieldRef short WideFields/pad30;
+        staticFieldRef short WideFields/pad31;
+        staticFieldRef short WideFields/pad32;
+        staticFieldRef short WideFields/pad33;
+        staticFieldRef short WideFields/pad34;
+        staticFieldRef short WideFields/pad35;
+        staticFieldRef short WideFields/pad36;
+        staticFieldRef short WideFields/pad37;
+        staticFieldRef short WideFields/pad38;
+        staticFieldRef short WideFields/pad39;
+        staticFieldRef short WideFields/pad40;
+        staticFieldRef short WideFields/pad41;
+        staticFieldRef short WideFields/pad42;
+        staticFieldRef short WideFields/pad43;
+        staticFieldRef short WideFields/pad44;
+        staticFieldRef short WideFields/pad45;
+        staticFieldRef short WideFields/pad46;
+        staticFieldRef short WideFields/pad47;
+        staticFieldRef short WideFields/pad48;
+        staticFieldRef short WideFields/pad49;
+        staticFieldRef short WideFields/pad50;
+        staticFieldRef short WideFields/pad51;
+        staticFieldRef short WideFields/pad52;
+        staticFieldRef short WideFields/pad53;
+        staticFieldRef short WideFields/pad54;
+        staticFieldRef short WideFields/pad55;
+        staticFieldRef short WideFields/pad56;
+        staticFieldRef short WideFields/pad57;
+        staticFieldRef short WideFields/pad58;
+        staticFieldRef short WideFields/pad59;
+        staticFieldRef short WideFields/pad60;
+        staticFieldRef short WideFields/pad61;
+        staticFieldRef short WideFields/pad62;
+        staticFieldRef short WideFields/pad63;
+        staticFieldRef short WideFields/pad64;
+        staticFieldRef short WideFields/pad65;
+        staticFieldRef short WideFields/pad66;
+        staticFieldRef short WideFields/pad67;
+        staticFieldRef short WideFields/pad68;
+        staticFieldRef short WideFields/pad69;
+        staticFieldRef short WideFields/pad70;
+        staticFieldRef short WideFields/pad71;
+        staticFieldRef short WideFields/pad72;
+        staticFieldRef short WideFields/pad73;
+        staticFieldRef short WideFields/pad74;
+        staticFieldRef short WideFields/pad75;
+        staticFieldRef short WideFields/pad76;
+        staticFieldRef short WideFields/pad77;
+        staticFieldRef short WideFields/pad78;
+        staticFieldRef short WideFields/pad79;
+        staticFieldRef short WideFields/pad80;
+        staticFieldRef short WideFields/pad81;
+        staticFieldRef short WideFields/pad82;
+        staticFieldRef short WideFields/pad83;
+        staticFieldRef short WideFields/pad84;
+        staticFieldRef short WideFields/pad85;
+        staticFieldRef short WideFields/pad86;
+        staticFieldRef short WideFields/pad87;
+        staticFieldRef short WideFields/pad88;
+        staticFieldRef short WideFields/pad89;
+        staticFieldRef short WideFields/pad90;
+        staticFieldRef short WideFields/pad91;
+        staticFieldRef short WideFields/pad92;
+        staticFieldRef short WideFields/pad93;
+        staticFieldRef short WideFields/pad94;
+        staticFieldRef short WideFields/pad95;
+        staticFieldRef short WideFields/pad96;
+        staticFieldRef short WideFields/pad97;
+        staticFieldRef short WideFields/pad98;
+        staticFieldRef short WideFields/pad99;
+        staticFieldRef short WideFields/pad100;
+        staticFieldRef short WideFields/pad101;
+        staticFieldRef short WideFields/pad102;
+        staticFieldRef short WideFields/pad103;
+        staticFieldRef short WideFields/pad104;
+        staticFieldRef short WideFields/pad105;
+        staticFieldRef short WideFields/pad106;
+        staticFieldRef short WideFields/pad107;
+        staticFieldRef short WideFields/pad108;
+        staticFieldRef short WideFields/pad109;
+        staticFieldRef short WideFields/pad110;
+        staticFieldRef short WideFields/pad111;
+        staticFieldRef short WideFields/pad112;
+        staticFieldRef short WideFields/pad113;
+        staticFieldRef short WideFields/pad114;
+        staticFieldRef short WideFields/pad115;
+        staticFieldRef short WideFields/pad116;
+        staticFieldRef short WideFields/pad117;
+        staticFieldRef short WideFields/pad118;
+        staticFieldRef short WideFields/pad119;
+        staticFieldRef short WideFields/pad120;
+        staticFieldRef short WideFields/pad121;
+        staticFieldRef short WideFields/pad122;
+        staticFieldRef short WideFields/pad123;
+        staticFieldRef short WideFields/pad124;
+        staticFieldRef short WideFields/pad125;
+        staticFieldRef short WideFields/pad126;
+        staticFieldRef short WideFields/pad127;
+        staticFieldRef short WideFields/pad128;
+        staticFieldRef short WideFields/pad129;
+        staticFieldRef short WideFields/pad130;
+        staticFieldRef short WideFields/pad131;
+        staticFieldRef short WideFields/pad132;
+        staticFieldRef short WideFields/pad133;
+        staticFieldRef short WideFields/pad134;
+        staticFieldRef short WideFields/pad135;
+        staticFieldRef short WideFields/pad136;
+        staticFieldRef short WideFields/pad137;
+        staticFieldRef short WideFields/pad138;
+        staticFieldRef short WideFields/pad139;
+        staticFieldRef short WideFields/pad140;
+        staticFieldRef short WideFields/pad141;
+        staticFieldRef short WideFields/pad142;
+        staticFieldRef short WideFields/pad143;
+        staticFieldRef short WideFields/pad144;
+        staticFieldRef short WideFields/pad145;
+        staticFieldRef short WideFields/pad146;
+        staticFieldRef short WideFields/pad147;
+        staticFieldRef short WideFields/pad148;
+        staticFieldRef short WideFields/pad149;
+        staticFieldRef short WideFields/pad150;
+        staticFieldRef short WideFields/pad151;
+        staticFieldRef short WideFields/pad152;
+        staticFieldRef short WideFields/pad153;
+        staticFieldRef short WideFields/pad154;
+        staticFieldRef short WideFields/pad155;
+        staticFieldRef short WideFields/pad156;
+        staticFieldRef short WideFields/pad157;
+        staticFieldRef short WideFields/pad158;
+        staticFieldRef short WideFields/pad159;
+        staticFieldRef short WideFields/pad160;
+        staticFieldRef short WideFields/pad161;
+        staticFieldRef short WideFields/pad162;
+        staticFieldRef short WideFields/pad163;
+        staticFieldRef short WideFields/pad164;
+        staticFieldRef short WideFields/pad165;
+        staticFieldRef short WideFields/pad166;
+        staticFieldRef short WideFields/pad167;
+        staticFieldRef short WideFields/pad168;
+        staticFieldRef short WideFields/pad169;
+        staticFieldRef short WideFields/pad170;
+        staticFieldRef short WideFields/pad171;
+        staticFieldRef short WideFields/pad172;
+        staticFieldRef short WideFields/pad173;
+        staticFieldRef short WideFields/pad174;
+        staticFieldRef short WideFields/pad175;
+        staticFieldRef short WideFields/pad176;
+        staticFieldRef short WideFields/pad177;
+        staticFieldRef short WideFields/pad178;
+        staticFieldRef short WideFields/pad179;
+        staticFieldRef short WideFields/pad180;
+        staticFieldRef short WideFields/pad181;
+        staticFieldRef short WideFields/pad182;
+        staticFieldRef short WideFields/pad183;
+        staticFieldRef short WideFields/pad184;
+        staticFieldRef short WideFields/pad185;
+        staticFieldRef short WideFields/pad186;
+        staticFieldRef short WideFields/pad187;
+        staticFieldRef short WideFields/pad188;
+        staticFieldRef short WideFields/pad189;
+        staticFieldRef short WideFields/pad190;
+        staticFieldRef short WideFields/pad191;
+        staticFieldRef short WideFields/pad192;
+        staticFieldRef short WideFields/pad193;
+        staticFieldRef short WideFields/pad194;
+        staticFieldRef short WideFields/pad195;
+        staticFieldRef short WideFields/pad196;
+        staticFieldRef short WideFields/pad197;
+        staticFieldRef short WideFields/pad198;
+        staticFieldRef short WideFields/pad199;
+        staticFieldRef short WideFields/pad200;
+        staticFieldRef short WideFields/pad201;
+        staticFieldRef short WideFields/pad202;
+        staticFieldRef short WideFields/pad203;
+        staticFieldRef short WideFields/pad204;
+        staticFieldRef short WideFields/pad205;
+        staticFieldRef short WideFields/pad206;
+        staticFieldRef short WideFields/pad207;
+        staticFieldRef short WideFields/pad208;
+        staticFieldRef short WideFields/pad209;
+        staticFieldRef short WideFields/pad210;
+        staticFieldRef short WideFields/pad211;
+        staticFieldRef short WideFields/pad212;
+        staticFieldRef short WideFields/pad213;
+        staticFieldRef short WideFields/pad214;
+        staticFieldRef short WideFields/pad215;
+        staticFieldRef short WideFields/pad216;
+        staticFieldRef short WideFields/pad217;
+        staticFieldRef short WideFields/pad218;
+        staticFieldRef short WideFields/pad219;
+        staticFieldRef short WideFields/pad220;
+        staticFieldRef short WideFields/pad221;
+        staticFieldRef short WideFields/pad222;
+        staticFieldRef short WideFields/pad223;
+        staticFieldRef short WideFields/pad224;
+        staticFieldRef short WideFields/pad225;
+        staticFieldRef short WideFields/pad226;
+        staticFieldRef short WideFields/pad227;
+        staticFieldRef short WideFields/pad228;
+        staticFieldRef short WideFields/pad229;
+        staticFieldRef short WideFields/pad230;
+        staticFieldRef short WideFields/pad231;
+        staticFieldRef short WideFields/pad232;
+        staticFieldRef short WideFields/pad233;
+        staticFieldRef short WideFields/pad234;
+        staticFieldRef short WideFields/pad235;
+        staticFieldRef short WideFields/pad236;
+        staticFieldRef short WideFields/pad237;
+        staticFieldRef short WideFields/pad238;
+        staticFieldRef short WideFields/pad239;
+        staticFieldRef short WideFields/pad240;
+        staticFieldRef short WideFields/pad241;
+        staticFieldRef short WideFields/pad242;
+        staticFieldRef short WideFields/pad243;
+        staticFieldRef short WideFields/pad244;
+// 0
+		instanceFieldRef byte[] WideFields/ref;
+		// 1
+		instanceFieldRef byte WideFields/octet;
+		// 2
+		instanceFieldRef short WideFields/half;
+		// 3
+		instanceFieldRef int WideFields/full;
+		
+	}
+
+	.class public final WideFields 0 extends 0.3 {		// extends javacard/framework/Applet
+
+		.fields {
+            private static short pad0;
+            private static short pad1;
+            private static short pad2;
+            private static short pad3;
+            private static short pad4;
+            private static short pad5;
+            private static short pad6;
+            private static short pad7;
+            private static short pad8;
+            private static short pad9;
+            private static short pad10;
+            private static short pad11;
+            private static short pad12;
+            private static short pad13;
+            private static short pad14;
+            private static short pad15;
+            private static short pad16;
+            private static short pad17;
+            private static short pad18;
+            private static short pad19;
+            private static short pad20;
+            private static short pad21;
+            private static short pad22;
+            private static short pad23;
+            private static short pad24;
+            private static short pad25;
+            private static short pad26;
+            private static short pad27;
+            private static short pad28;
+            private static short pad29;
+            private static short pad30;
+            private static short pad31;
+            private static short pad32;
+            private static short pad33;
+            private static short pad34;
+            private static short pad35;
+            private static short pad36;
+            private static short pad37;
+            private static short pad38;
+            private static short pad39;
+            private static short pad40;
+            private static short pad41;
+            private static short pad42;
+            private static short pad43;
+            private static short pad44;
+            private static short pad45;
+            private static short pad46;
+            private static short pad47;
+            private static short pad48;
+            private static short pad49;
+            private static short pad50;
+            private static short pad51;
+            private static short pad52;
+            private static short pad53;
+            private static short pad54;
+            private static short pad55;
+            private static short pad56;
+            private static short pad57;
+            private static short pad58;
+            private static short pad59;
+            private static short pad60;
+            private static short pad61;
+            private static short pad62;
+            private static short pad63;
+            private static short pad64;
+            private static short pad65;
+            private static short pad66;
+            private static short pad67;
+            private static short pad68;
+            private static short pad69;
+            private static short pad70;
+            private static short pad71;
+            private static short pad72;
+            private static short pad73;
+            private static short pad74;
+            private static short pad75;
+            private static short pad76;
+            private static short pad77;
+            private static short pad78;
+            private static short pad79;
+            private static short pad80;
+            private static short pad81;
+            private static short pad82;
+            private static short pad83;
+            private static short pad84;
+            private static short pad85;
+            private static short pad86;
+            private static short pad87;
+            private static short pad88;
+            private static short pad89;
+            private static short pad90;
+            private static short pad91;
+            private static short pad92;
+            private static short pad93;
+            private static short pad94;
+            private static short pad95;
+            private static short pad96;
+            private static short pad97;
+            private static short pad98;
+            private static short pad99;
+            private static short pad100;
+            private static short pad101;
+            private static short pad102;
+            private static short pad103;
+            private static short pad104;
+            private static short pad105;
+            private static short pad106;
+            private static short pad107;
+            private static short pad108;
+            private static short pad109;
+            private static short pad110;
+            private static short pad111;
+            private static short pad112;
+            private static short pad113;
+            private static short pad114;
+            private static short pad115;
+            private static short pad116;
+            private static short pad117;
+            private static short pad118;
+            private static short pad119;
+            private static short pad120;
+            private static short pad121;
+            private static short pad122;
+            private static short pad123;
+            private static short pad124;
+            private static short pad125;
+            private static short pad126;
+            private static short pad127;
+            private static short pad128;
+            private static short pad129;
+            private static short pad130;
+            private static short pad131;
+            private static short pad132;
+            private static short pad133;
+            private static short pad134;
+            private static short pad135;
+            private static short pad136;
+            private static short pad137;
+            private static short pad138;
+            private static short pad139;
+            private static short pad140;
+            private static short pad141;
+            private static short pad142;
+            private static short pad143;
+            private static short pad144;
+            private static short pad145;
+            private static short pad146;
+            private static short pad147;
+            private static short pad148;
+            private static short pad149;
+            private static short pad150;
+            private static short pad151;
+            private static short pad152;
+            private static short pad153;
+            private static short pad154;
+            private static short pad155;
+            private static short pad156;
+            private static short pad157;
+            private static short pad158;
+            private static short pad159;
+            private static short pad160;
+            private static short pad161;
+            private static short pad162;
+            private static short pad163;
+            private static short pad164;
+            private static short pad165;
+            private static short pad166;
+            private static short pad167;
+            private static short pad168;
+            private static short pad169;
+            private static short pad170;
+            private static short pad171;
+            private static short pad172;
+            private static short pad173;
+            private static short pad174;
+            private static short pad175;
+            private static short pad176;
+            private static short pad177;
+            private static short pad178;
+            private static short pad179;
+            private static short pad180;
+            private static short pad181;
+            private static short pad182;
+            private static short pad183;
+            private static short pad184;
+            private static short pad185;
+            private static short pad186;
+            private static short pad187;
+            private static short pad188;
+            private static short pad189;
+            private static short pad190;
+            private static short pad191;
+            private static short pad192;
+            private static short pad193;
+            private static short pad194;
+            private static short pad195;
+            private static short pad196;
+            private static short pad197;
+            private static short pad198;
+            private static short pad199;
+            private static short pad200;
+            private static short pad201;
+            private static short pad202;
+            private static short pad203;
+            private static short pad204;
+            private static short pad205;
+            private static short pad206;
+            private static short pad207;
+            private static short pad208;
+            private static short pad209;
+            private static short pad210;
+            private static short pad211;
+            private static short pad212;
+            private static short pad213;
+            private static short pad214;
+            private static short pad215;
+            private static short pad216;
+            private static short pad217;
+            private static short pad218;
+            private static short pad219;
+            private static short pad220;
+            private static short pad221;
+            private static short pad222;
+            private static short pad223;
+            private static short pad224;
+            private static short pad225;
+            private static short pad226;
+            private static short pad227;
+            private static short pad228;
+            private static short pad229;
+            private static short pad230;
+            private static short pad231;
+            private static short pad232;
+            private static short pad233;
+            private static short pad234;
+            private static short pad235;
+            private static short pad236;
+            private static short pad237;
+            private static short pad238;
+            private static short pad239;
+            private static short pad240;
+            private static short pad241;
+            private static short pad242;
+            private static short pad243;
+            private static short pad244;
+			 byte[] ref 0;		// [B
+			 byte octet 1;		// B
+			 short half 2;		// S
+			 int full 3;		// I
+		}
+
+		.publicMethodTable 7 {
+			equals(Ljava/lang/Object;)Z;
+			register()V;
+			register([BSB)V;
+			selectingApplet()Z;
+			deselect()V;
+			getShareableInterfaceObject(Ljavacard/framework/AID;B)Ljavacard/framework/Shareable;;
+			select()Z;
+			process(Ljavacard/framework/APDU;)V;
+		}
+
+		.packageMethodTable 0 {
+		}
+
+		.method public <init>()V 0 {
+			.stack 1;
+			.locals 0;
+
+				L0:	aload_0;
+					invokespecial 10;		// javacard/framework/Applet.<init>()V
+					return;
+		}
+
+		.method public static install([BSB)V 1 {
+			.stack 5;
+			.locals 0;
+
+				L0:	new 11;		// vesta/widefields/WideFields
+					dup;
+					invokespecial 12;		// vesta/widefields/WideFields.<init>()V
+					aload_0;
+					sload_1;
+					sconst_1;
+					sadd;
+					aload_0;
+					sload_1;
+					baload;
+					invokevirtual 13;        // register([BSB)V
+					return;
+		}
+
+		.method public process(Ljavacard/framework/APDU;)V 7 {
+			.stack 4;
+			.locals 1;
+
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
+				L0:	aload_0;
+					invokevirtual 4;		// selectingApplet()Z
+					ifeq L2;
+				L1:	return;
+				L2:	aload_1;
+					invokevirtual 5;		// getBuffer()[B
+					astore_2;
+					aload_0;
+					aload_2;
+					sconst_2;
+					baload;
+					aload_2;
+					sconst_2;
+					invokestatic 6;		// javacard/framework/Util.getShort([BS)S
+					invokestatic 7;		// vesta/widefields/WideFields.write(Lvesta/widefields/WideFields;BS)V
+					aload_0;
+					aload_2;
+					invokestatic 8;		// vesta/widefields/WideFields.read(Lvesta/widefields/WideFields;[B)V
+					aload_1;
+					sconst_0;
+					bspush 8;
+					invokevirtual 9;		// setOutgoingAndSend(SS)V
+					return;
+		}
+
+		.method private static write(Lvesta/widefields/WideFields;BS)V {
+			.stack 7;
+			.locals 0;
+
+				L0:	aload_0;
+					sconst_1;
+					newarray 11;
+					putfield_a_w 256;		// reference vesta/widefields/WideFields.ref
+					aload_0;
+					getfield_a_w 256;		// reference vesta/widefields/WideFields.ref
+					sconst_0;
+					sload_1;
+					sconst_1;
+					sadd;
+					s2b;
+					bastore;
+					aload_0;
+					sload_1;
+					putfield_b_w 257;		// byte vesta/widefields/WideFields.octet
+					aload_0;
+					sload_2;
+					putfield_s_w 258;		// short vesta/widefields/WideFields.half
+					aload_0;
+					iipush 1966145536;
+					sload_2;
+					s2i;
+					iipush 65535;
+					iand;
+					ior;
+					putfield_i_w 259;		// int vesta/widefields/WideFields.full
+					return;
+		}
+
+		.method private static read(Lvesta/widefields/WideFields;[B)V {
+			.stack 6;
+			.locals 0;
+
+				L0:	aload_1;
+					sconst_0;
+					aload_0;
+					getfield_a_w 256;		// reference vesta/widefields/WideFields.ref
+					sconst_0;
+					baload;
+					bastore;
+					aload_1;
+					sconst_1;
+					aload_0;
+					getfield_b_w 257;		// byte vesta/widefields/WideFields.octet
+					bastore;
+					aload_1;
+					sconst_2;
+					aload_0;
+					getfield_s_w 258;		// short vesta/widefields/WideFields.half
+					invokestatic 14;		// javacard/framework/Util.setShort([BSS)S
+					pop;
+					aload_1;
+					sconst_4;
+					aload_0;
+					getfield_i_w 259;		// int vesta/widefields/WideFields.full
+					bipush 16;
+					iushr;
+					i2s;
+					invokestatic 14;		// javacard/framework/Util.setShort([BSS)S
+					pop;
+					aload_1;
+					bspush 6;
+					aload_0;
+					getfield_i_w 259;		// int vesta/widefields/WideFields.full
+					i2s;
+					invokestatic 14;		// javacard/framework/Util.setShort([BSS)S
+					pop;
+					return;
+		}
+
+	}
+
+}

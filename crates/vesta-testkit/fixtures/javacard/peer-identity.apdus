@@ -1,0 +1,37 @@
+# Select IdentityClient; pass both IdentityServer instance AIDs.
+00A4040C07F0564553680101 9000
+80400000 9000
+# A sibling instance reads the shared static image while its caller holds the package lock.
+00A4040C07F0564553680102 9000
+8042000007F0564553680101 9000
+00A4040C07F0564553690101 9000
+# Verify returned identities, including isTransient in both contexts.
+804000000EF0564553680101F0564553680102 9000
+# Compare transport settings and query the server-owned arrays, BigNumber and TimeDuration.
+804008000EF0564553680101F0564553680102 9000
+# Read the assigned and origin channel numbers from the remote method.
+804006000EF0564553680101F056455368010200 00009000
+# A virtual override needing peer allocation is rejected before the preceding field write.
+804001000EF0564553680101F0564553680102 6F00
+# Abort a transaction across a method call, then check the identities again.
+804002000EF0564553680101F0564553680102 9000
+804000000EF0564553680102F0564553680101 9000
+# Both service instances share package scalars across abort and commit.
+804009000EF0564553680101F0564553680102 9000
+80400A000EF0564553680101F056455368010200 12349000
+# Exact client AID accepted; an additional matching-RID requirement is declined.
+804003000EF0564553680101F0564553680102 9000
+# The SIO sees the same SensitiveResult identity in its own context and can reset it.
+804005000EF0564553680101F0564553680102 9000
+# A different instance of the same client CAP has the same RID and a different AID.
+00A4040C07F0564553690102 9000
+804004000EF0564553680101F0564553680102 9000
+# Move the first client to channel one and read both numbers through the same service.
+00A4000C023F00 9000
+0070000001 019000
+01A4040C07F0564553690101 9000
+814006000EF0564553680101F056455368010200 01019000
+00708001 9000
+# CLOSE arrived on channel zero and deselected the client assigned to channel one.
+00A4040C07F0564553690101 9000
+804007000EF0564553680101F056455368010200 01009000

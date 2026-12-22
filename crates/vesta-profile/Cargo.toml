@@ -1,0 +1,21 @@
+[package]
+name = "vesta-profile"
+version.workspace = true
+edition.workspace = true
+
+[features]
+std = []
+
+[dependencies]
+sha2 = { workspace = true, features = ["compress"] }
+sha1.workspace = true
+md-5 = { version = "0.10", default-features = false }
+ripemd = { version = "0.1", default-features = false }
+sha3 = { version = "0.10", default-features = false }
+sm3 = { version = "0.4", default-features = false }
+subtle.workspace = true
+aes.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
+des = { version = "0.8.1", default-features = false, features = ["zeroize"] }
+hmac = { version = "0.12.1", default-features = false, features = ["reset"] }
+cmac = { version = "0.7.2", default-features = false, features = ["zeroize"] }

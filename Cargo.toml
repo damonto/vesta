@@ -1,0 +1,18 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+aes = { version = "0.8.4", default-features = false, features = ["zeroize"] }
+iri-string = { version = "0.7", default-features = false }
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10.9", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+zeroize = { version = "1", default-features = false }
+vesta-card = { path = "crates/vesta-card" }
+vesta-ccid = { path = "crates/vesta-ccid" }
+vesta-profile = { path = "crates/vesta-profile" }

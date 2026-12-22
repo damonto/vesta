@@ -1,0 +1,92 @@
+# Linux interoperability
+
+The recorded Linux runs used an independent LPA through USB/IP, the kernel `vhci_hcd` driver, libccid and pcsc-lite. Start with a fresh database for each order. Record the client versions, EID, ICCID, notification sequence numbers and Profile state before and after reopening the same database.
+
+| Scenario | Recorded result |
+| --- | --- |
+| Controlled osmo-smdpp | lpac downloaded and installed the BPP, delivered the installation result and enabled the Profile. After the host restarted and the reader reattached, euicc-go reported the same enabled ICCID. EF.ICCID, EF.AD and EF.ECC were readable. |
+| Public sysmocom TS48v2_SAIP2.1_NoBERTLV | The directory and EF.ICCID both reported `89000123456789012358`. EF.AD contained `80000002` and EF.IMSI initially contained `080910101032540636`. Installation and enable notifications were delivered and removed. |
+| Google SAIP2.1_NoBERTLV | InitiateAuthentication rejected the proposed Variant O NIST CI before receiving a Matching ID. The service returned `Failed / 8.8.2 / 3.1`. |
+| Reader transport | The Linux stack negotiated T=0 and T=1. Recorded low-level probes covered endpoint halt and clear, CCID ABORT sequencing, slot status and subsequent transfer. |
+| Other hosts and certification | Native reader enumeration on Windows and macOS, physical SE acceptance and complete SGP.23 conformance require separate runs. |
+
+## Controlled download
+
+Build the host as described in the [workspace README](../../README.md). Choose an unused lab path for fixture preparation and use the same path throughout the examples. Use pySim with its osmo-smdpp dependencies and a version supporting `--smdp-address`. Run the server in the lab directory so it can find `smdpp-data`.
+
+```sh
+lab=/tmp/vesta-lab
+python3 crates/vesta-testkit/tools/prepare-lab.py "$lab"
+(cd "$lab" && python /path/to/osmo-smdpp.py -H 127.0.0.1 -p 18443 --smdp-address 127.0.0.1:18443)
+```
+
+In another terminal, create a card and export the reader.
+
+```sh
+lab=/tmp/vesta-lab
+target/debug/vesta init "$lab/card.db" 89049032123451234512345678901235
+target/debug/vesta serve "$lab/card.db" 127.0.0.1:3240 "$lab/identity" 127.0.0.1:18443
+```
+
+Attach the exported reader, then run the following from the repository root. The wrapper starts the client with an isolated PC/SC instance. [Linux reader setup](../../crates/vesta-ccid/README.md)
+
+```sh
+python3 crates/vesta-ccid/tools/pcsc-client.py python3 crates/vesta-testkit/tools/lpac-https.py \
+  --ca /tmp/vesta-lab/smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem \
+  --server 127.0.0.1:18443 -- lpac profile download -s 127.0.0.1:18443 -m VESTA
+```
+
+Use the controlled-order checker for installation, delivery and cold-reopen checks. For a policy test, create a separate database with the TS.48 PPR2 RAT, install the controlled PPR2 order, reopen it and verify that deletion returns `disallowedByPolicy(3)`. Running the same order on a fresh card with an empty RAT should leave the directory empty and produce a signed `pprNotAllowed` installation result. [Order checker](../../crates/vesta-testkit/tools/check-controlled.py) · [PPR2 server](../../crates/vesta-testkit/tools/smdpp-ppr2.py)
+
+## Public sysmocom order
+
+The recorded order used a public SGP.26 Variant O test identity and the NIST server certificates from pySim. Set `PYSIM` to the local pySim source directory. Start with an unused database and identity destination.
+
+```sh
+lab=/tmp/vesta-lab
+certs="$PYSIM/smdpp-data/certs"
+cp -R "$lab/identity" "$lab/sysmocom-identity"
+cp "$certs/DPauth/CERT_S_SM_DPauth_ECDSA_NIST.der" "$lab/sysmocom-identity/dpauth.der"
+cp "$certs/DPpb/CERT_S_SM_DPpb_ECDSA_NIST.der" "$lab/sysmocom-identity/dppb.der"
+openssl x509 -inform DER -in "$lab/identity/ci.der" -out "$lab/ci.pem"
+target/debug/vesta init "$lab/public.db" 89049032123451234512345678901235
+target/debug/vesta serve "$lab/public.db" 127.0.0.1:3240 "$lab/sysmocom-identity" smdpp.test.rsp.sysmocom.de
+```
+
+After attachment, download with lpac. Read the notification list on this card to obtain the sequence numbers for delivery.
+
+```sh
+server=smdpp.test.rsp.sysmocom.de
+pcsc() { python3 crates/vesta-ccid/tools/pcsc-client.py "$@"; }
+lpa_https() { pcsc python3 crates/vesta-testkit/tools/lpac-https.py --ca /tmp/vesta-lab/ci.pem --server "$server" -- lpac "$@"; }
+lpa_https profile download -s "$server" -m TS48v2_SAIP2.1_NoBERTLV
+pcsc lpac notification list
+```
+
+Deliver the installation notification, enable the ICCID, then deliver the enable notification. Stop the host, serve the same database again and reattach the reader. Check the EID, enabled ICCID, empty notification list and file values with a second client. Public orders and the offline TS.48 package assign different ICCIDs. [TS.48 test Profiles](../standards.md#ts48-test-profiles)
+
+## Repeat installation and cold reattachment
+
+The Linux harness creates a private run directory, provisions a fresh database per order, attaches the exported reader, runs lpac, restarts the host and checks the same card with euicc-go. Run it as the test user with sudo access for USB/IP and per-device ACLs. The harness prints the directory containing the resulting databases. [Harness](../../crates/vesta-testkit/tools/check-linux.py)
+
+To include the PPR2 policy order, start the test server wrapper from the prepared lab with a Python environment containing pySim. Run this command from the repository root in its own terminal.
+
+~~~sh
+repo="$PWD"
+lab=/tmp/vesta-lab
+(cd "$lab" && python "$repo/crates/vesta-testkit/tools/smdpp-ppr2.py" /path/to/osmo-smdpp.py)
+~~~
+
+In a second terminal, point the harness at the release binary, the prepared lab and the independent reader client. The public identity and CA below come from the sysmocom setup above.
+
+~~~sh
+cargo build --locked --release -p vesta-host
+lab=/tmp/vesta-lab
+python3 crates/vesta-testkit/tools/check-linux.py \
+  --vesta "$PWD/target/release/vesta" --lab "$lab" --lpac lpac \
+  --euicc-go-reader "$PWD/target/euicc-go-reader" \
+  --public-identity "$lab/sysmocom-identity" --public-ca "$lab/ci.pem" \
+  --deny-ppr2 controlled-gp-state controlled-array-logic controlled-ppr2 sysmocom
+~~~
+
+Use the single order selector `local` for all controlled orders. Use distinct export ports for concurrent harness processes. To check notification delivery against server-side session closure, capture the wrapper's output and pass the file with `--peer-log`. Supply `--signing-identity` to validate the signing certificate as well. [Controlled order checks](../../crates/vesta-testkit/tools/check-controlled.py)

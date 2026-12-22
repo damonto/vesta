@@ -1,0 +1,10 @@
+# Default constructor delegates twice.
+01A4040C07F0564553540101 9000
+8140000003 1357079000
+# One signed byte is widened before calling the short constructor.
+01A4040C07F0564553540102 9000
+8140000003 FFFE039000
+# Reference and short parameters select a different two-argument constructor.
+01A4040C07F0564553540103 9000
+8140000003 2468089000
+8141000002 00049000

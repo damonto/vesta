@@ -1,0 +1,9 @@
+case	fixture	upp_sha256	expected_installation	verified_result_der	pe_statuses
+8.2.2.4-v2-constructed	TCA-8.2.2.4-v2-constructed.der	60465f657455e304f5ceb7eeb8db9deec0a43cf9a8c306a5f9be506a3e5ff6ec	reject	a11680010581010c820e300ca008300680010583012d8100	[{"status":5,"offset":45}]
+8.2.2.4-v2-private	TCA-8.2.2.4-v2-private.der	13e2be47b1e68ccace94aaae6c8a4f98c3c9463777e23f0cfbc2bab90db5eed6	reject	a11680010581010c820e300ca008300680010683012d8100	[{"status":6,"offset":45}]
+8.2.2.4-v2-multos	TCA-8.2.2.4-v2-multos.der	ca7e8d60ff56d4d18b050d0f93bc0d2f2acb7d3a1b624257ece8aaeeea725a5a	reject	a11680010581010c820e300ca008300680010783012d8100	[{"status":7,"offset":45}]
+8.2.2.4-v2-eap	TCA-8.2.2.4-v2-eap.der	a15a142cd94f751a490fd1e04e024883289e63c981fad4e7f167e212acaf1f6a	reject	a11680010581010c820e300ca008300680010a83012d8100	[{"status":10,"offset":45}]
+8.2.2.4-v3-constructed	TCA-8.2.2.4-v3-constructed.der	49081c25b3c08f7b50b26728b25d123cbbdd3bbce4e6bf0e19551a854b093ca2	reject	a11680010581010c820e300ca008300680010583012d8100	[{"status":5,"offset":45}]
+8.2.2.4-v3-private	TCA-8.2.2.4-v3-private.der	d6ed5f21fdee2f7e8642856cae6e253989fa99c4c5ec6932d03f3c38ce00e691	reject	a11680010581010c820e300ca008300680010683012d8100	[{"status":6,"offset":45}]
+8.2.2.4-v3-multos	TCA-8.2.2.4-v3-multos.der	a1c89e24680eed22458d658ff8c0330d6b8a89bb0dbb684a4f0cec6e88eb17cc	reject	a11680010581010c820e300ca008300680010783012d8100	[{"status":7,"offset":45}]
+8.2.2.4-v3-eap	TCA-8.2.2.4-v3-eap.der	9f22f8d33eeb29714224c9c58c31007439d107326bb70c5b43152a3adc1bc3ab	reject	a11680010581010c820e300ca008300680010a83012d8100	[{"status":10,"offset":45}]

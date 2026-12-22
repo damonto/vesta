@@ -1,0 +1,9 @@
+[package]
+name = "vesta-testkit"
+version.workspace = true
+edition.workspace = true
+
+[dev-dependencies]
+vesta-ccid.workspace = true
+vesta-card.workspace = true
+vesta-profile = { workspace = true, features = ["std"] }

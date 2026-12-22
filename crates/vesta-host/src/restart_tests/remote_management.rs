@@ -1,0 +1,734 @@
+use super::*;
+
+#[test]
+#[ignore = "requires the controlled RAM-only order from prepare-lab.py"]
+fn ram_without_rfm_accepts_broadcast_and_sms_record_after_reopen() {
+    let path = ota_database("ram-bearers", "VESTA-RAM-RECORD.der", None);
+    let mut host = open_ota_terminal(&path, None);
+    assert!(host
+        .card
+        .active_profile()
+        .unwrap()
+        .image
+        .rfm_instances()
+        .next()
+        .is_none());
+
+    // Two pySim SCP80 packets for GET DATA FF21 on the same RAM domain.
+    let mut broadcast = hex("80c2000060d25e820283818c58000110804411");
+    broadcast.extend(hex(
+        "0028151e001212c00003dc5d2f8e31fb5ac0fb1e9c9da32c9f47715b4b978f59067ff5ff79dc050c44a8",
+    ));
+    broadcast.resize(101, 0);
+    assert_eq!(host.transmit(&broadcast), hex("9000"));
+    let counter = |host: &Host| -> u64 {
+        host.db
+            .query_row("SELECT value FROM scp80_counters", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(counter(&host), 4);
+    drop(host);
+
+    let mut host = open_ota_terminal(&path, None);
+    assert_eq!(
+        host.transmit(&hex("00a4040c0ca0000000871002ff49ff0589")),
+        hex("9000")
+    );
+    assert_eq!(host.transmit(&hex("00a4000c026f3c")), hex("9000"));
+    let mut update = hex("00dc0104b003029132400291217ff6622191000000002d027000");
+    update.extend(hex(
+        "0028151e001212c00003fd19525133f9402bf4630d7ad3fec4e5fabe27e5aaf7f7041ff251ceb12eb686",
+    ));
+    update.resize(5 + 176, 0xff);
+    assert_eq!(host.transmit(&update), hex("9000"));
+    assert_eq!(counter(&host), 5);
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the controlled RAM order from prepare-lab.py"]
+fn ram_early_sms_runs_the_tail_only_after_final_delivery() {
+    // pySim SCP80: nine GET DATA 0066 commands, 81 01 82, then lock the RFM.
+    // The prefix produces a multipart SMS-SUBMIT response.
+    let envelope = hex(concat!(
+        "80c2000084d18181820283818b7b400291217ff6622191000000006d0270000068151e391212c000",
+        "036591819419b161500bf5532a3e4c1d18f035826b4ec411d770d90be383842db1255f9f86596354",
+        "a70af7a733cc68d4f7be87bc4c23276c4d909df7a4ea696aa06eec7f77253e6660ec8cd3bde504f5",
+        "9b3a23be356ae03246f6630a13551e4b1c00"
+    ));
+    let profile = hex("801000000400000002");
+    let success = hex("801400000c810301130082028281830100");
+    let refused = hex("801400000d81030113008202828183022100");
+    let state = |host: &Host| {
+        host.card
+            .active_profile()
+            .unwrap()
+            .image
+            .native_application_state(&hex("f056455354d001"))
+    };
+    for outcome in ["performed", "refused", "reset"] {
+        let path = ota_database(&format!("early-sms-{outcome}"), "VESTA-RAM.der", None);
+        let mut host = Host::open(&path, None).unwrap();
+        host.power_on();
+        assert_eq!(host.transmit(&profile), hex("9000"));
+        let mut notice = host.transmit(&envelope);
+        let mut parts = 0;
+        loop {
+            assert_eq!(notice[0], 0x91);
+            let fetched = host.transmit(&hex("8012000000"));
+            assert_eq!(fetched[0], 0xd0);
+            assert_eq!(state(&host), Some(3));
+            parts += 1;
+            if outcome == "reset" && parts == 1 {
+                drop(host);
+                host = Host::open(&path, None).unwrap();
+                host.power_on();
+                notice = host.transmit(&profile);
+                assert_eq!(host.transmit(&hex("8012000000")), fetched);
+                assert_eq!(notice[0], 0x91);
+            }
+            notice = host.transmit(if outcome == "refused" {
+                &refused
+            } else {
+                &success
+            });
+            if notice == hex("9000") {
+                break;
+            }
+        }
+        if outcome != "refused" {
+            assert!(parts > 1);
+        }
+        assert_eq!(host.transmit(&hex("8012000000")), hex("6985"));
+        let expected = if outcome == "performed" { 0x83 } else { 3 };
+        assert_eq!(state(&host), Some(expected));
+        drop(host);
+        let mut host = Host::open(&path, None).unwrap();
+        host.power_on();
+        assert_eq!(state(&host), Some(expected));
+        let counter: u64 = host
+            .db
+            .query_row("SELECT value FROM scp80_counters", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(counter, 4);
+        drop(host);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires the controlled RAM order from prepare-lab.py"]
+fn direct_ram_tail_waits_for_receipt_delivery_across_t0_and_t1() {
+    // pySim SCP80, counter 4: request an early SMS-DELIVER-REPORT, then lock RFM.
+    let download = hex(concat!(
+        "80c2000053d151820283818b4b400291217ff6622191000000003d0270000038151e191212c00003",
+        "44d33e4aa616bf62e49dbfcc87ceb4fdb7754044d615c168ba95d77c8f31b67263104788486792ac704bf922005be1f1"
+    ));
+    let state = |host: &Host| {
+        host.card
+            .active_profile()
+            .unwrap()
+            .image
+            .native_application_state(&hex("f056455354d001"))
+    };
+    for (name, t0, interrupted) in [
+        ("t1", false, false),
+        ("t0", true, false),
+        ("interleave", true, true),
+        ("power-loss", false, true),
+        ("pipe-reset", false, true),
+    ] {
+        let path = ota_database(&format!("early-direct-{name}"), "VESTA-RAM.der", None);
+        let mut host = Host::open(&path, None).unwrap();
+        host.power_on();
+        let mut cmd = download.clone();
+        if t0 {
+            host.set_protocol(vesta_ccid::Protocol::T0);
+        } else {
+            cmd.push(0);
+        }
+        let mut response = host.transmit(&cmd);
+        if t0 {
+            assert_eq!(response[0], 0x61);
+            host.response_delivered(&response);
+            let prefix = host.transmit(&hex("80c0000007"));
+            assert_eq!(prefix.len(), 9);
+            assert_eq!(prefix[7], 0x61);
+            host.response_delivered(&prefix);
+            assert_eq!(state(&host), Some(3));
+            if interrupted {
+                host.transmit(&hex("00a4000c023f00"));
+            }
+            response = host.transmit(&[0x80, 0xc0, 0, 0, prefix[8]]);
+        }
+        assert_eq!(state(&host), Some(3));
+        if !interrupted {
+            assert!(response.len() > 2 && response.ends_with(&[0x90, 0]));
+            host.response_delivered(&response);
+            assert_eq!(state(&host), Some(0x83));
+        } else if name == "pipe-reset" {
+            host.response_abandoned();
+            host.response_delivered(&response);
+            assert_eq!(state(&host), Some(3));
+        } else if t0 {
+            assert_eq!(response.len(), 2);
+            host.response_delivered(&response);
+        }
+        drop(host);
+        let mut host = Host::open(&path, None).unwrap();
+        host.power_on();
+        assert_eq!(state(&host), Some(if interrupted { 3 } else { 0x83 }));
+        let counter: u64 = host
+            .db
+            .query_row("SELECT value FROM scp80_counters", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(counter, 4);
+        drop(host);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires the controlled RFM-TRANSFER order from prepare-lab.py"]
+fn rfm_transfer_rolls_back_its_owner_and_ota_counter_on_interrupted_commit() {
+    let path = ota_database("rfm-extradition", "VESTA-RFM-TRANSFER.der", None);
+    // Independent pySim SMS-PP, counter 4, INSTALL [for extradition] then GET RESPONSE.
+    let envelope = hex(concat!(
+        "80c2000053d151820283818b4b400291217ff6622191000000003d027000003815",
+        "1e191212c00003804903f062fe2ed9047f54c2305bcd1433125ae8ba1d2bf44b0ba330dc85a244457e6e9fb61ab445ce90bb4ae648e75b00",
+    ));
+    let mut host = Host::open(&path, None).unwrap();
+    host.power_on();
+    let before = host.card.free_nvm_bytes;
+    host.db
+        .execute_batch(
+            "CREATE TEMP TRIGGER interrupt_rfm BEFORE INSERT ON gp_records
+        WHEN substr(NEW.fields,1,1)=x'aa' BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .unwrap();
+    assert_eq!(host.transmit(&envelope), hex("6581"));
+    drop(host);
+    let mut host = Host::open(&path, None).unwrap();
+    host.power_on();
+    let owner = |host: &Host| {
+        let profile = host.card.active_profile().unwrap();
+        profile.rfm_target([0xb0, 0xff, 1]).unwrap().1.aid.to_vec()
+    };
+    assert_eq!(owner(&host), hex("f056455354d0"));
+    assert_eq!(host.card.free_nvm_bytes, before);
+    assert!(host.transmit(&envelope).ends_with(&[0x90, 0]));
+    drop(host);
+    let host = Host::open(&path, None).unwrap();
+    assert_eq!(owner(&host), hex("f056455354d1"));
+    assert!(host.card.free_nvm_bytes < before);
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the controlled RAM order from prepare-lab.py"]
+fn ram_lock_and_counter_roll_back_together_when_registry_write_fails() {
+    let path = ota_database("ram-rollback", "VESTA-RAM.der", None);
+    // pySim SCP80: counter 4, SET STATUS to lock the SSD's associated RFM.
+    let envelope = hex(concat!(
+        "80c2000043d141820283818b3b400291217ff6622191000000002d027000",
+        "0028151e191212c00003b212d6c23c46789efbdd788c10ad797fbc3d8953addf106324802a0fa7a91ab300"
+    ));
+    let mut host = Host::open(&path, None).unwrap();
+    host.power_on();
+    host.db
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_registry BEFORE INSERT ON gp_records
+        BEGIN SELECT RAISE(ABORT,'simulated registry write failure'); END;",
+        )
+        .unwrap();
+    assert_eq!(host.transmit(&envelope), hex("6581"));
+    drop(host);
+
+    let mut host = Host::open(&path, None).unwrap();
+    host.power_on();
+    let aid = hex("f056455354d001");
+    let state = |host: &Host| {
+        host.card
+            .active_profile()
+            .unwrap()
+            .image
+            .native_application_state(&aid)
+    };
+    assert_eq!(state(&host), Some(3));
+    let counters: usize = host
+        .db
+        .query_row("SELECT count(*) FROM scp80_counters", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(counters, 0);
+    let receipt = host.transmit(&envelope);
+    assert!(receipt.len() > 2 && receipt.ends_with(&[0x90, 0]));
+    drop(host);
+    let mut host = Host::open(&path, None).unwrap();
+    host.power_on();
+    assert_eq!(state(&host), Some(0x83));
+    let counter: u64 = host
+        .db
+        .query_row("SELECT value FROM scp80_counters", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(counter, 4);
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the controlled OTA-RFM order from prepare-lab.py"]
+fn multipart_rfm_keeps_routing_across_reopen() {
+    let path = ota_rfm_database("multipart");
+    let packet = hex(include_str!("../../../vesta-testkit/fixtures/ota-rfm-multipart.hex").trim());
+    let segment = |seq, marked, data: &[u8]| {
+        let mut header = vec![8, 4, 0x12, 0x34, 3, seq];
+        if marked {
+            header.extend([0x70, 0]);
+        }
+        let mut tpdu = hex("400291217ff662219100000000");
+        tpdu.extend([(1 + header.len() + data.len()) as u8, header.len() as u8]);
+        tpdu.extend(header);
+        tpdu.extend(data);
+        let mut fields = hex("82028381");
+        fields.extend(der::wrap(0x8b, &tpdu));
+        let body = der::wrap(0xd1, &fields);
+        let mut apdu = vec![0x80, 0xc2, 0, 0, body.len() as u8];
+        apdu.extend(body);
+        apdu.push(0);
+        apdu
+    };
+    let open = || {
+        let mut host = Host::open(&path, None).unwrap();
+        host.power_on();
+        host
+    };
+    let mut host = open();
+    let first = segment(1, true, &packet[..131]);
+    assert_eq!(host.transmit(&first), hex("9000"));
+    assert_eq!(host.transmit(&first), hex("9000"));
+    drop(host);
+    let mut host = open();
+    // The same bytes without the CPI cannot overwrite the stored first segment.
+    assert_eq!(
+        host.transmit(&segment(1, false, &packet[..131])),
+        hex("6a80")
+    );
+    assert_eq!(
+        host.transmit(&segment(3, true, &packet[264..])),
+        hex("6a80")
+    );
+    assert_eq!(
+        host.transmit(&segment(3, false, &packet[264..])),
+        hex("9000")
+    );
+    assert_eq!(
+        host.card.profiles()[0].image.content(&[], 0x2f71).unwrap(),
+        hex("1234")
+    );
+    let receipt = host.transmit(&segment(2, false, &packet[131..264]));
+    assert!(receipt.starts_with(&[2, 0x71, 0]) && receipt.ends_with(&[0x90, 0]));
+    drop(host);
+    let host = open();
+    assert_eq!(
+        host.card.profiles()[0].image.content(&[], 0x2f71).unwrap(),
+        hex("89ab")
+    );
+    assert_eq!(
+        host.db
+            .query_row("SELECT value FROM scp80_counters", [], |r| r
+                .get::<_, u64>(0))
+            .unwrap(),
+        9
+    );
+    for table in ["cat_sms_parts", "cat_sms_assembled", "cat_sms_pp"] {
+        let count = host
+            .db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, u64>(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+fn rfm_write_envelope() -> Vec<u8> {
+    // pySim envelope with counter 4, selecting 2F71, writing ABCD and reading it back.
+    hex(concat!(
+        "80c2000053d151820283818b4b400291217ff6622191000000003d0270000038151e191212b0ff01",
+        "d9e98163214277776cd555e19e07379c6b3bf0682ce9d9697ee56bfa42941fcfc",
+        "d065db5a2bd6b5fb10053269438c90b00"
+    ))
+}
+
+#[test]
+#[ignore = "requires the controlled OTA-RFM order from prepare-lab.py"]
+fn rfm_replay_state_preserves_mep_mode_and_profile_port() {
+    for mode in [MepMode::B, MepMode::A2, MepMode::A1] {
+        let path = ota_database("port", "VESTA-OTA-RFM.der", Some((1, mode)));
+        let open = || open_ota_terminal(&path, Some(mode));
+        let mut host = open();
+        let request = rfm_write_envelope();
+        let receipt = host.transmit(&request);
+        assert!(receipt.starts_with(&[2, 0x71, 0]) && receipt.ends_with(&[0x90, 0]));
+        drop(host);
+        let mut host = open();
+        assert_eq!(host.card.profiles()[0].assigned_port(), Some(1));
+        assert_eq!(
+            host.card.profiles()[0].image.content(&[], 0x2f71).unwrap(),
+            hex("abcd")
+        );
+        let replay = host.transmit(&request);
+        assert!(replay.starts_with(&[2, 0x71, 0]) && replay.ends_with(&[0x90, 0]));
+        assert_ne!(replay, receipt);
+        assert_eq!(
+            host.db
+                .query_row("SELECT value FROM scp80_counters", [], |r| r
+                    .get::<_, u64>(0))
+                .unwrap(),
+            4
+        );
+        drop(host);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires the controlled OTA-RFM order from prepare-lab.py"]
+fn rfm_counter_and_file_commit_together_after_reopen() {
+    let path = ota_database("atomic", "VESTA-OTA-RFM.der", None);
+    let request = rfm_write_envelope();
+    let open = || {
+        let mut host = Host::open(&path, None).unwrap();
+        assert_eq!(host.power_on(), vesta_card::ATR);
+        host
+    };
+    let mut host = open();
+    host.db
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_write BEFORE INSERT ON profile_files
+        WHEN NEW.fid=0x2f71 BEGIN SELECT RAISE(ABORT,'test'); END",
+        )
+        .unwrap();
+    assert_eq!(host.transmit(&request), hex("6581"));
+    drop(host);
+    let mut host = open();
+    let file = |host: &Host| {
+        host.card.profiles()[0]
+            .image
+            .content(&[], 0x2f71)
+            .unwrap()
+            .to_vec()
+    };
+    let count = |host: &Host| {
+        host.db
+            .query_row("SELECT count(*) FROM scp80_counters", [], |r| {
+                r.get::<_, u32>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(file(&host), hex("1234"));
+    assert_eq!(count(&host), 0);
+    let receipt = host.transmit(&request);
+    assert!(receipt.starts_with(&[2, 0x71, 0]) && receipt.ends_with(&[0x90, 0]));
+    drop(host);
+    let host = open();
+    assert_eq!(file(&host), hex("abcd"));
+    assert_eq!(count(&host), 1);
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the controlled OTA-RFM order from prepare-lab.py"]
+fn rfm_pin_retry_and_replay_counter_commit_together() {
+    let path = ota_rfm_database("pin-retry");
+    let open = || {
+        let mut host = Host::open(&path, None).unwrap();
+        host.power_on();
+        host
+    };
+    // pySim-generated SMS-PP for an incorrect ADM1 VERIFY, counter 4, no PoR.
+    let request = hex(concat!(
+        "80c2000043d141820283818b3b400291217ff6622191000000002d0270000028151e001212b0ff01",
+        "31d651c4cb54b98be58ae5c2c09be3c188c59a35c60c0c4113801a835538538c00"
+    ));
+    let query = hex("0020000a");
+    let mut host = open();
+    assert_eq!(host.transmit(&query), hex("63ca"));
+    host.db
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_pin BEFORE UPDATE ON pin_state
+         BEGIN SELECT RAISE(ABORT,'test'); END",
+        )
+        .unwrap();
+    assert_eq!(host.transmit(&request), hex("6581"));
+    drop(host);
+
+    let mut host = open();
+    assert_eq!(host.transmit(&query), hex("63ca"));
+    assert_eq!(host.transmit(&request), hex("9000"));
+    drop(host);
+
+    let mut host = open();
+    assert_eq!(host.transmit(&query), hex("63c9"));
+    assert_eq!(host.transmit(&request), hex("9000"));
+    assert_eq!(host.transmit(&query), hex("63c9"));
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the TS.48 UPP in VESTA_TS48_DER"]
+fn reopen_rejects_rfm_referencing_an_absent_adf() {
+    let path = std::env::temp_dir().join(format!("vesta-rfm-absent-adf-{}.db", std::process::id()));
+    let mut upp = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
+    init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
+    // Make the RFM refer to an absent ADF without changing its DER framing.
+    let link = hex("30188010a0000003431002f310ffff89020000ff");
+    let offset = upp.windows(link.len()).position(|v| v == link).unwrap();
+    upp[offset + 4] = 0xfe;
+    assert!(profile_image(&upp).is_err());
+    db.execute("UPDATE profiles SET upp=?", [&upp]).unwrap();
+    drop(db);
+    assert!(Host::open(&path, None).is_err());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn remote_file_watches_survive_reopen_before_any_ota_message() {
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let fixture = std::process::Command::new("unzip")
+        .arg("-p")
+        .arg(archive)
+        .arg("TS48 V2 eSIM_GTP_SAIP2.1_NoBERTLV.rename2der")
+        .output()
+        .unwrap();
+    assert!(fixture.status.success());
+    let mut package = fixture.stdout;
+    let end = package.split_off(package.len() - 9);
+    package.extend(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/remote-file-event.der"
+    ));
+    package.extend(end);
+    let path = std::env::temp_dir().join(format!("vesta-remote-watch-{}.db", std::process::id()));
+    init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
+    drop(db);
+    let open = || {
+        let mut host = Host::open(&path, None).unwrap();
+        host.power_on();
+        assert_eq!(host.transmit(&hex("01a4040c07f0564553540101")), [0x90, 0]);
+        host
+    };
+    let mut host = open();
+    assert_eq!(host.transmit(&hex("8140000103013f00")), [0x90, 0]);
+    assert_eq!(host.transmit(&hex("8140000003013f00")), [0x90, 0]);
+    drop(host);
+    let mut host = open();
+    assert_eq!(host.transmit(&hex("814200000b"))[0], 1);
+    assert_eq!(host.transmit(&hex("814200010b"))[0], 1);
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the controlled OTA-RFM order from prepare-lab.py"]
+fn authenticated_sms_record_commits_only_supported_rfm_and_preserves_tpdu() {
+    let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
+    let package = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-OTA-RFM.der")).unwrap();
+    let path = std::env::temp_dir().join(format!("vesta-ota-record-{}.db", std::process::id()));
+    init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
+    drop(db);
+    let open_sms = || {
+        let mut host = Host::open(&path, None).unwrap();
+        assert_eq!(host.power_on(), vesta_card::ATR);
+        for select in ["00a4040c0ca0000000871002ff49ff0589", "00a4000c026f3c"] {
+            assert_eq!(host.transmit(&hex(select)), hex("9000"));
+        }
+        host
+    };
+    let update = |header: &[u8], data: &[u8]| {
+        let mut cmd = hex("00dc0104b003029132400291217ff662219100000000");
+        cmd.push((header.len() + data.len()) as u8);
+        cmd.extend_from_slice(header);
+        cmd.extend_from_slice(data);
+        cmd.resize(5 + 176, 0xff);
+        cmd
+    };
+    let write = |host: &mut Host, header: &[u8], data: &[u8]| {
+        let cmd = update(header, data);
+        assert_eq!(host.transmit(&cmd), hex("9000"));
+        assert_eq!(
+            host.transmit(&hex("00b20104b0")),
+            [&cmd[5..], &[0x90, 0]].concat()
+        );
+    };
+    let check = |host: &Host, value: [u8; 2], counter: Option<u64>| {
+        assert_eq!(
+            host.card.profiles()[0].image.content(&[], 0x2f71),
+            Some(value.as_slice())
+        );
+        assert_eq!(
+            host.db
+                .query_row("SELECT max(value) FROM scp80_counters", [], |row| row
+                    .get::<_, Option<u64>>(0))
+                .unwrap(),
+            counter
+        );
+    };
+    // Public pySim fixtures: SELECT 2F71, UPDATE BINARY with the counter repeated.
+    let needs_report =
+        hex("0028151e191212b0ff01af3828472f54ca692df066205d0ddac641cd77ed3254f2d03f6ab45a5b1ea405");
+    let fourth =
+        hex("0028151e001212b0ff011fb5998172248b948b990ed23d9c967f047bf41f91d404b18ad72a95d188634e");
+    let fifth =
+        hex("0028151e001212b0ff010544f396ab22c680ea73652139b85356a590afdaee938f4d5ca27b6945ebe68a");
+    let mut host = open_sms();
+    let single = [2, 0x70, 0];
+    write(&mut host, &single, &needs_report);
+    check(&host, [0x12, 0x34], None);
+    let mut corrupted = fourth.clone();
+    *corrupted.last_mut().unwrap() ^= 1;
+    write(&mut host, &single, &corrupted);
+    check(&host, [0x12, 0x34], None);
+    write(&mut host, &single, &fourth);
+    check(&host, [4, 4], Some(4));
+    let (first, last) = fifth.split_at(27);
+    write(&mut host, &[5, 0, 3, 1, 2, 2], last);
+    drop(host);
+    let mut host = open_sms();
+    check(&host, [4, 4], Some(4));
+    let first_header = [7, 0, 3, 1, 2, 1, 0x70, 0];
+    let previous = host.transmit(&hex("00b20104b0"));
+    host.db
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_sms_write BEFORE INSERT ON profile_files
+         WHEN NEW.fid=0x6f3c BEGIN SELECT RAISE(ABORT,'test'); END",
+        )
+        .unwrap();
+    assert_eq!(host.transmit(&update(&first_header, first)), hex("6581"));
+    drop(host);
+    let mut host = open_sms();
+    assert_eq!(host.transmit(&hex("00b20104b0")), previous);
+    check(&host, [4, 4], Some(4));
+    write(&mut host, &first_header, first);
+    check(&host, [5, 5], Some(5));
+    write(&mut host, &single, &fourth);
+    check(&host, [5, 5], Some(5));
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the controlled OTA-RFM order from prepare-lab.py"]
+fn durable_rfm_ber_chain_survives_restart_and_rolls_back_with_the_packet_counter() {
+    let path = ota_rfm_database("durable-chain");
+    // pySim SMS-PP download vectors. Counter 4 selects a BER EF and begins
+    // a write under 83 01 11. Counter 5 finishes through an alias of the same instance.
+    let first = hex(concat!(
+        "80c2000053d151820283818b4b400291217ff6622191000000003d0270000038151e001212b0ff01",
+        "3fe651fb6ffd86c57b8d045c91d9fdb2280c3862233d9b03d7ffdc069c54552a",
+        "76cc8b938e57f4c87ec1c9a12968df6600"
+    ));
+    let last = hex(concat!(
+        "80c2000043d141820283818b3b400291217ff6622191000000002d0270000028151e001212b0ff02",
+        "37ef43a0207d363c807c60ba81118df87ebf06fa3c13e79f2e343e19e50bce1b00"
+    ));
+    let open = || {
+        let mut host = Host::open(&path, None).unwrap();
+        assert_eq!(host.power_on(), vesta_card::ATR);
+        host
+    };
+    let select = hex("00a4000c022f72");
+    let get = hex("80cb0080018100");
+    let mut host = open();
+    // A skipped checkpoint write must roll back the packet counter too.
+    host.db.execute_batch(
+        "CREATE TEMP TRIGGER skip_start BEFORE INSERT ON rfm_chains BEGIN SELECT RAISE(IGNORE); END",
+    ).unwrap();
+    assert_eq!(host.transmit(&first), hex("6581"));
+    drop(host);
+    let mut host = open();
+    assert_eq!(host.transmit(&first), hex("9000"));
+    drop(host);
+
+    let mut host = open();
+    assert_eq!(host.transmit(&select), hex("9000"));
+    assert_eq!(host.transmit(&get), hex("6985"));
+    host.db.execute_batch(
+        "CREATE TEMP TRIGGER reject_close BEFORE DELETE ON rfm_chains BEGIN SELECT RAISE(IGNORE); END",
+    ).unwrap();
+    assert_eq!(host.transmit(&last), hex("6581"));
+    drop(host);
+
+    let mut host = open();
+    assert_eq!(host.transmit(&select), hex("9000"));
+    assert_eq!(host.transmit(&get), hex("6985"));
+    assert_eq!(host.transmit(&last), hex("9000"));
+    assert_eq!(host.transmit(&get), hex("8103a1b2c39000"));
+    drop(host);
+    let mut host = open();
+    assert_eq!(
+        host.db
+            .query_row("SELECT count(*) FROM rfm_chains", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(host.transmit(&select), hex("9000"));
+    assert_eq!(host.transmit(&get), hex("8103a1b2c39000"));
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the generated VESTA-RAM-METADATA UPP"]
+fn ram_metadata_and_counter_commit_or_roll_back_together() {
+    let path = ota_database("ram-metadata-rollback", "VESTA-RAM-METADATA.der", None);
+    // pySim's controlled-ram-metadata install packet, including both STORE DATA blocks.
+    let envelope = hex(concat!(
+        "80c2000063d161820283818b5b400291217ff6622191000000004d0270000048151e191212000000",
+        "b9a8ceb71a5dbf3f396db968eeb8381981aa4ef531653c69240a49736573683a79005c52bab8f99",
+        "c055f98af4fcc999b457734395227abed99e962f3c5cca82000"
+    ));
+    let mut host = Host::open(&path, None).unwrap();
+    host.power_on();
+    let original = host.card.profiles()[0].name.clone();
+    host.db
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_name BEFORE UPDATE OF name ON profiles
+        BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    assert_eq!(host.transmit(&envelope), hex("6581"));
+    drop(host);
+    let mut host = Host::open(&path, None).unwrap();
+    host.power_on();
+    assert_eq!(host.card.profiles()[0].name, original);
+    let counter = |host: &Host| {
+        host.db
+            .query_row("SELECT max(value) FROM scp80_counters", [], |r| {
+                r.get::<_, Option<u64>>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(counter(&host), None);
+    let receipt = host.transmit(&envelope);
+    assert!(receipt.len() > 2 && receipt.ends_with(&[0x90, 0]));
+    drop(host);
+    let host = Host::open(&path, None).unwrap();
+    assert_eq!(host.card.profiles()[0].name, "OK");
+    assert_eq!(counter(&host), Some(4));
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}

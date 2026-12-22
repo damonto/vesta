@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MgmtTree>
+  <VerDTD>1.2</VerDTD>
+  <Node>
+    <NodeName>Service</NodeName>
+    <RTProperties><Format><node/></Format><Type><DDFName>urn:oma:mo:ext-3gpp-MCPTT-service-configuration:1.0</DDFName></Type></RTProperties>
+    <Node><NodeName>Name</NodeName><RTProperties><Format><chr/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>Lab service configuration</Value></Node>
+    <Node>
+      <NodeName>Common</NodeName>
+      <RTProperties><Format><node/></Format><Type><DDFName/></Type></RTProperties>
+      <Node>
+        <NodeName>BroadcastMCPTTGroupCall</NodeName>
+        <RTProperties><Format><node/></Format><Type><DDFName/></Type></RTProperties>
+        <Node><NodeName>NumLevelGroupHierarchy</NodeName><RTProperties><Format><int/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>1</Value></Node>
+        <Node><NodeName>NumLevelUserHierarchy</NodeName><RTProperties><Format><int/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>1</Value></Node>
+      </Node>
+      <Node><NodeName>MinLengthAliasID</NodeName><RTProperties><Format><int/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>1</Value></Node>
+    </Node>
+  </Node>
+</MgmtTree>

@@ -1,0 +1,22 @@
+[package]
+name = "vesta-host"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "vesta"
+path = "src/main.rs"
+
+[dependencies]
+vesta-card.workspace = true
+vesta-profile = { workspace = true, features = ["std"] }
+vesta-ccid.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+openssl = "0.10"
+httparse = "1.10"
+roxmltree = "0.20"
+keccak = { version = "0.1.5", default-features = false }
+zeroize = { workspace = true, default-features = true, features = ["alloc"] }
+cryptoki = "0.12.1"
+iri-string.workspace = true
+oxilangtag = { version = "0.1.6", default-features = false }

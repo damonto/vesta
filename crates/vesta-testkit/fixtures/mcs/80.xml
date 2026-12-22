@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MgmtTree>
+  <VerDTD>1.2</VerDTD>
+  <Node>
+    <NodeName>UE</NodeName>
+    <RTProperties><Format><node/></Format><Type><DDFName>urn:oma:mo:ext-3gpp-MCPTT-UE-configuration:1.0</DDFName></Type></RTProperties>
+    <Node><NodeName>Name</NodeName><RTProperties><Format><chr/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>Lab UE configuration</Value></Node>
+    <Node>
+      <NodeName>Common</NodeName>
+      <RTProperties><Format><node/></Format><Type><DDFName/></Type></RTProperties>
+      <Node>
+        <NodeName>PrivateCall</NodeName>
+        <RTProperties><Format><node/></Format><Type><DDFName/></Type></RTProperties>
+        <Node><NodeName>MaxCallN10</NodeName><RTProperties><Format><int/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>1</Value></Node>
+      </Node>
+      <Node>
+        <NodeName>MCPTTGroupCall</NodeName>
+        <RTProperties><Format><node/></Format><Type><DDFName/></Type></RTProperties>
+        <Node><NodeName>MaxCallN4</NodeName><RTProperties><Format><int/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>1</Value></Node>
+        <Node><NodeName>MaxTransmissionN5</NodeName><RTProperties><Format><int/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>1</Value></Node>
+        <Node>
+          <NodeName>PrioritizedMCPTTGroup</NodeName>
+          <RTProperties><Format><node/></Format><Type><DDFName/></Type></RTProperties>
+          <Node>
+            <NodeName>Item1</NodeName>
+            <RTProperties><Format><node/></Format><Type><DDFName/></Type></RTProperties>
+            <Node><NodeName>MCPTTGroupID</NodeName><RTProperties><Format><chr/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>sip:group@example.test</Value></Node>
+            <Node><NodeName>MCPTTGroupPriorityHierarchy</NodeName><RTProperties><Format><int/></Format><Type><MIME>text/plain</MIME></Type></RTProperties><Value>1</Value></Node>
+          </Node>
+        </Node>
+      </Node>
+    </Node>
+  </Node>
+</MgmtTree>

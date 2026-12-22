@@ -1,0 +1,6 @@
+case	fixture	upp_sha256	expected_installation	verified_result_der	pe_statuses
+8.2.7.2-v2-over-capacity	TCA-8.2.7.2-v2-over-capacity.der	becd59b8ef160961bac3d3c784bf7ebdc492d375ae5062f1edcae1bcbf3287b3	reject	a11980010581010a8211300fa00b300980010481017a83010b8100	[{"status":4,"identification":122,"offset":11}]
+8.2.7.8-v2-over-capacity	TCA-8.2.7.8-v2-over-capacity.der	604d8ec99f40d4da8fdbccb9a6fbbf702c48a82361d81231617ed02121e45445	reject	a11980010581010a8211300fa00b300980010481017f8301098100	[{"status":4,"identification":127,"offset":9}]
+8.2.7.14-v2-bad-hash	TCA-8.2.7.14-v2-bad-hash.der	ac5b393acc9e641193380c20dfaf47760fc73995e74f494e8fa98b3dbdbd68c0	reject	a11a80010581010c82123010a00c300a800103810204bc83010c8100	[{"status":3,"identification":1212,"offset":12}]
+8.2.7.1-v2-default-domain	TCA-8.2.7.1-v2-default-domain.der	f6ebe72a1d4089e3983c56b954475801d4a27ae4d7e0898a48bedbaa148b5df7	reject	a11980010581010c8211300fa00b300980010681017983010b8100	[{"status":6,"identification":121,"offset":11}]
+8.2.6.2-v2-duplicate-key	TCA-8.2.6.2-v2-duplicate-key.der	3bc2ebf67b39c9c5406446ca8532cb1ab53cff345837413ea8ee39936ac5c46f	reject	a11980010581010c8211300fa00b30098001038101658301768100	[{"status":3,"identification":101,"offset":118}]

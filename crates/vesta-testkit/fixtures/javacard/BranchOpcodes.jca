@@ -1,0 +1,346 @@
+// capgen -o branch.cap BranchOpcodes.jca
+// python3 package.py branch.cap branch-opcodes.der
+.package vesta/branch {
+    .aid 0xF0:0x56:0x45:0x53:0xD7;
+    .version 1.0;
+
+    .imports {
+        0xA0:0x0:0x0:0x0:0x62:0x1:0x1 1.6;      //javacard/framework
+        0xA0:0x0:0x0:0x0:0x62:0x0:0x1 1.0;      //java/lang
+    }
+
+    .applet {
+        0xF0:0x56:0x45:0x53:0xD7:0x1 BranchOpcodes;
+    }
+
+    .constantPool {
+        // 0
+        staticMethodRef 0.3.0()V;       // javacard/framework/Applet.<init>()V
+        // 1
+        .classRef BranchOpcodes;
+        // 2
+        staticMethodRef BranchOpcodes/<init>()V;
+        // 3
+        virtualMethodRef 0.3.2([BSB)V;      // register([BSB)V
+        // 4
+        virtualMethodRef 0.3.3()Z;      // selectingApplet()Z
+        // 5
+        virtualMethodRef 0.10.1()[B;        // getBuffer()[B
+        // 6
+        virtualMethodRef 0.10.8(SS)V;       // setOutgoingAndSend(SS)V
+    }
+
+    .class public final BranchOpcodes 0 extends 0.3 {       // extends javacard/framework/Applet
+
+        .publicMethodTable 7 {
+            equals(Ljava/lang/Object;)Z;
+            register()V;
+            register([BSB)V;
+            selectingApplet()Z;
+            deselect()V;
+            getShareableInterfaceObject(Ljavacard/framework/AID;B)Ljavacard/framework/Shareable;;
+            select()Z;
+            process(Ljavacard/framework/APDU;)V;
+        }
+
+        .packageMethodTable 0 {
+        }
+
+        .method private <init>()V {
+            .stack 1;
+            .locals 0;
+
+                L0: aload_0;
+                    invokespecial 0;        // javacard/framework/Applet.<init>()V
+                    return;
+        }
+
+        .method public static install([BSB)V 0 {
+            .stack 5;
+            .locals 0;
+
+                L0: new 1;      // vesta/branch/BranchOpcodes
+                    dup;
+                    invokespecial 2;        // vesta/branch/BranchOpcodes.<init>()V
+                    aload_0;
+                    sload_1;
+                    sconst_1;
+                    sadd;
+                    aload_0;
+                    sload_1;
+                    baload;
+                    invokevirtual 3;        // register([BSB)V
+                    return;
+        }
+
+        .method public process(Ljavacard/framework/APDU;)V 7 {
+            .stack 6;
+            .locals 5;
+            .descriptor Ljavacard/framework/APDU; 0.10;
+
+                aload_0;
+                invokevirtual 4;
+                ifne_w Lselect;
+                goto_w Lback;
+            Lstart:
+                aload_1;
+                invokevirtual 5;
+                astore_2;
+                aload_2;
+                sconst_2;
+                baload;
+                sstore 3;
+                aload_2;
+                sconst_3;
+                baload;
+                sstore 4;
+            // P1 selects null (zero) or the buffer (nonzero) for reference comparisons.
+                sload_3;
+                ifeq Lnull;
+                aload_2;
+                goto Lref;
+            Lnull:
+                aconst_null;
+            Lref:
+                astore 5;
+
+                aload_2;
+                bspush 0;
+                sload_3;
+                ifeq_w Ltrue0;
+                sconst_0;
+                goto Lstore0;
+            Ltrue0:
+                sconst_1;
+            Lstore0:
+                bastore;
+
+                aload_2;
+                bspush 1;
+                sload_3;
+                ifne_w Ltrue1;
+                sconst_0;
+                goto Lstore1;
+            Ltrue1:
+                sconst_1;
+            Lstore1:
+                bastore;
+
+                aload_2;
+                bspush 2;
+                sload_3;
+                iflt_w Ltrue2;
+                sconst_0;
+                goto Lstore2;
+            Ltrue2:
+                sconst_1;
+            Lstore2:
+                bastore;
+
+                aload_2;
+                bspush 3;
+                sload_3;
+                ifge_w Ltrue3;
+                sconst_0;
+                goto Lstore3;
+            Ltrue3:
+                sconst_1;
+            Lstore3:
+                bastore;
+
+                aload_2;
+                bspush 4;
+                sload_3;
+                ifgt_w Ltrue4;
+                sconst_0;
+                goto Lstore4;
+            Ltrue4:
+                sconst_1;
+            Lstore4:
+                bastore;
+
+                aload_2;
+                bspush 5;
+                sload_3;
+                ifle_w Ltrue5;
+                sconst_0;
+                goto Lstore5;
+            Ltrue5:
+                sconst_1;
+            Lstore5:
+                bastore;
+
+                aload_2;
+                bspush 6;
+                sload_3;
+                sload 4;
+                if_scmpeq_w Ltrue6;
+                sconst_0;
+                goto Lstore6;
+            Ltrue6:
+                sconst_1;
+            Lstore6:
+                bastore;
+
+                aload_2;
+                bspush 7;
+                sload_3;
+                sload 4;
+                if_scmpne_w Ltrue7;
+                sconst_0;
+                goto Lstore7;
+            Ltrue7:
+                sconst_1;
+            Lstore7:
+                bastore;
+
+                aload_2;
+                bspush 8;
+                sload_3;
+                sload 4;
+                if_scmplt_w Ltrue8;
+                sconst_0;
+                goto Lstore8;
+            Ltrue8:
+                sconst_1;
+            Lstore8:
+                bastore;
+
+                aload_2;
+                bspush 9;
+                sload_3;
+                sload 4;
+                if_scmpge_w Ltrue9;
+                sconst_0;
+                goto Lstore9;
+            Ltrue9:
+                sconst_1;
+            Lstore9:
+                bastore;
+
+                aload_2;
+                bspush 10;
+                sload_3;
+                sload 4;
+                if_scmpgt_w Ltrue10;
+                sconst_0;
+                goto Lstore10;
+            Ltrue10:
+                sconst_1;
+            Lstore10:
+                bastore;
+
+                aload_2;
+                bspush 11;
+                sload_3;
+                sload 4;
+                if_scmple_w Ltrue11;
+                sconst_0;
+                goto Lstore11;
+            Ltrue11:
+                sconst_1;
+            Lstore11:
+                bastore;
+
+                aload_2;
+                bspush 12;
+                sload_3;
+                sload 4;
+                if_scmpgt Ltrue12;
+                sconst_0;
+                goto Lstore12;
+            Ltrue12:
+                sconst_1;
+            Lstore12:
+                bastore;
+
+                aload_2;
+                bspush 13;
+                aload 5;
+                ifnull_w Ltrue13;
+                sconst_0;
+                goto Lstore13;
+            Ltrue13:
+                sconst_1;
+            Lstore13:
+                bastore;
+
+                aload_2;
+                bspush 14;
+                aload 5;
+                ifnonnull_w Ltrue14;
+                sconst_0;
+                goto Lstore14;
+            Ltrue14:
+                sconst_1;
+            Lstore14:
+                bastore;
+
+                aload_2;
+                bspush 15;
+                aload 5;
+                aload_2;
+                if_acmpeq_w Ltrue15;
+                sconst_0;
+                goto Lstore15;
+            Ltrue15:
+                sconst_1;
+            Lstore15:
+                bastore;
+
+                aload_2;
+                bspush 16;
+                aload 5;
+                aload_2;
+                if_acmpne_w Ltrue16;
+                sconst_0;
+                goto Lstore16;
+            Ltrue16:
+                sconst_1;
+            Lstore16:
+                bastore;
+
+            // (2,5) -> (5,2), then discard the extra pair before subtraction.
+                aload_2;
+                bspush 17;
+                sconst_2;
+                sconst_5;
+                swap_x 17;
+                sconst_3;
+                sconst_4;
+                pop2;
+                ssub;
+                bastore;
+            // Two call sites share a finally subroutine and its return-address local.
+                sconst_1;
+                sstore_3;
+                jsr Lfinally;
+                sload_3;
+                sconst_2;
+                smul;
+                sstore_3;
+                jsr Lfinally;
+                aload_2;
+                bspush 18;
+                sload_3;
+                sstore_0;
+                sload_0;
+                bastore;
+                aload_1;
+                sconst_0;
+                bspush 19;
+                invokevirtual 6;
+                return;
+            Lfinally:
+                astore 6;
+                sinc 3 1;
+                ret 6;
+            // Traverse the body in both directions using offsets outside the byte range.
+            Lback:
+                aload_0;
+                ifnonnull_w Lstart;
+            Lselect:
+                return;
+        }
+    }
+}
