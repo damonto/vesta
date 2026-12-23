@@ -3,6 +3,9 @@
 __pycache__/
 *.pyc
 
+# Unnecessary files
+docs/design/audits
+
 # Local card databases and SQLite sidecars
 *.db
 *.db-journal
