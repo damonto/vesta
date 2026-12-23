@@ -1,9 +1,11 @@
 //! Link compact CAP components carried by SAIP loadBlockObject.
 mod components;
 mod descriptors;
+mod gp_api;
 mod library;
 mod remote;
 mod scalar_library;
+mod security_api;
 
 use super::{application::LoadPackage, Error, Result};
 use crate::jcvm::security::OneShotKind;
@@ -320,6 +322,17 @@ pub(super) enum FieldType {
 }
 
 impl FieldType {
+    pub(super) fn engine_type(self) -> Option<MethodType> {
+        match self {
+            Self::Checksum => Some(MethodType::Checksum),
+            Self::Digest => Some(MethodType::Digest),
+            Self::RandomData => Some(MethodType::RandomData),
+            _ => None,
+        }
+    }
+    pub(super) fn allows_object_index(self) -> bool {
+        matches!(self, Self::Aid | Self::Pin | Self::OwnerPin) || self.engine_type().is_some()
+    }
     pub(super) fn reference(self) -> bool {
         self.array_kind().is_some()
             || matches!(
@@ -491,11 +504,9 @@ fn instance_field_type(
                     MethodType::Interface(id) => Ok(FieldType::Interface(id)),
                     MethodType::Helper(class) => Ok(FieldType::Helper(class)),
                     MethodType::ToolkitException
-                        if Some(class.to_be_bytes()[0]) == imports.toolkit =>
-                    {
-                        Ok(FieldType::Helper(*class))
-                    }
-                    MethodType::Throwable
+                    | MethodType::AdminException
+                    | MethodType::DateTimeException
+                    | MethodType::Throwable
                     | MethodType::Exception
                     | MethodType::RuntimeException
                     | MethodType::ArrayIndexOutOfBoundsException
@@ -606,7 +617,10 @@ fn instance_field_types(
 
 #[derive(Clone, Copy, Default)]
 struct InterfaceImports<'a> {
-    reason_exception_classes: [Option<u16>; 2],
+    security: Option<u8>,
+    crypto: Option<u8>,
+    reason_exception_classes: [Option<u16>; 10],
+    tlv: Option<u8>,
     io_exception_class: Option<u16>,
     usim_access: Option<u8>,
     gp_personalization: Option<u8>,
@@ -620,6 +634,29 @@ struct InterfaceImports<'a> {
     suci_calculator: Option<u8>,
     library_classes: Option<&'a BTreeMap<u16, Shared<crate::jcvm::LibraryClass>>>,
     imported_parents: Option<&'a BTreeMap<u16, Vec<u16>>>,
+}
+
+// Number of inherited public virtual slots (including Object.equals) in the 3.0.5 EXP.
+pub(super) fn engine_slots(security: Option<u8>, crypto: Option<u8>, class: u16) -> Option<u8> {
+    let [p, t] = class.to_be_bytes();
+    if Some(p) == security {
+        match t {
+            11 => Some(6),
+            14 | 21 => Some(5),
+            15 => Some(14),
+            22 => Some(4),
+            26 => Some(7),
+            _ => None,
+        }
+    } else if Some(p) == crypto {
+        match t {
+            1 => Some(8),
+            3 => Some(12),
+            _ => None,
+        }
+    } else {
+        None
+    }
 }
 
 /// An imported interface in the consuming CAP's class reference namespace.
@@ -669,6 +706,15 @@ impl Interfaces {
                 return Err(Error::Encoding);
             }
             match reference {
+                [p, kind @ (0 | 8)] if Some(p) == extensions.gp_personalization => {
+                    let [slot @ 0..=127] = slots else {
+                        return Err(Error::Encoding);
+                    };
+                    set.process_data[usize::from(kind == 8)] = Some(*slot);
+                    set.shareable = true;
+                    set.declared
+                        .insert(u16::from_be_bytes(reference), slots.to_vec());
+                }
                 [hi, lo]
                     if hi < 0x80
                         || (Some(hi) == extensions.usim_access && lo <= 1 && slots.is_empty())
@@ -694,13 +740,6 @@ impl Interfaces {
                         return Err(Error::Encoding);
                     }
                     set.multi = Some([select, deselect]);
-                }
-                [p, kind @ (0 | 8)] if Some(p) == extensions.gp_personalization => {
-                    let [slot @ 0..=127] = slots else {
-                        return Err(Error::Encoding);
-                    };
-                    set.process_data[usize::from(kind == 8)] = Some(*slot);
-                    set.shareable = true;
                 }
                 [p, 18] if p == framework && extensions.applet_events => {
                     let [slot @ 0..=127] = slots else {
@@ -806,7 +845,18 @@ impl ClassInfo {
             direct_exception || superclass.is_some_and(|c| c.extends_card_exception);
         let direct_pin = header[1..3] == [framework, 9];
         let extends_owner_pin = direct_pin || superclass.is_some_and(|c| c.extends_owner_pin);
-        let inherited = if direct_pin {
+        let inherited = if let Some(slots) =
+            engine_slots(extensions.security, extensions.crypto, declared_parent)
+        {
+            slots
+        } else if Some(header[1]) == extensions.tlv && header[2] <= 1 {
+            // BERTLV exports virtual slots 0..5, BERTag exports 0..7.
+            if header[2] == 0 {
+                6
+            } else {
+                8
+            }
+        } else if direct_pin {
             9
         } else if direct_applet {
             8
@@ -1263,11 +1313,13 @@ fn read_classes(
             .and_then(|classes| classes.get(&parent_offset))
             .is_some_and(|c| !c.final_class)
             || (header[1] == framework && matches!(header[2], 3..=5 | 7 | 9 | 11..=15))
+            || engine_slots(extensions.security, extensions.crypto, parent_offset).is_some()
             || Some(parent_offset) == extensions.io_exception_class
             || extensions
                 .reason_exception_classes
                 .contains(&Some(parent_offset))
             || (Some(header[1]) == java_lang && matches!(header[2], 0..=11))
+            || (Some(header[1]) == extensions.tlv && header[2] <= 1)
             || (Some(header[1]) == extensions.framework_service && matches!(header[2], 3..=5))
         {
             None
@@ -2245,12 +2297,18 @@ impl InterfaceTable {
                     .or_else(|| context.bindings?.reference(class))
             }
         };
-        let translate_descriptor = |ty, arrays, local: bool| match ty {
-            DescriptorType::Primitive(10..=12) if arrays => Some(ty),
+        let translate_descriptor = |ty, local: bool| match ty {
+            DescriptorType::Primitive(10..=12) => Some(ty),
             DescriptorType::Primitive(5) if context.scalar_int => Some(ty),
-            DescriptorType::Primitive(13) if arrays && context.scalar_int => Some(ty),
+            DescriptorType::Primitive(13) if context.scalar_int => Some(ty),
             DescriptorType::Primitive(1..=4) => Some(ty),
-            DescriptorType::Reference { array, class } if !array || local => {
+            DescriptorType::Reference { array, class }
+                if !array
+                    || local
+                    || exports
+                        .java_lang
+                        .is_some_and(|p| class == u16::from_be_bytes([p, 0])) =>
+            {
                 Some(DescriptorType::Reference {
                     array,
                     class: translate_class(class)?,
@@ -2263,16 +2321,10 @@ impl InterfaceTable {
             MethodType::TypedArray(class) if local => {
                 translate_class(class).map(MethodType::TypedArray)
             }
-            MethodType::ObjectArray if local => Some(ty),
-            MethodType::Object
-            | MethodType::BooleanArray
-            | MethodType::Buffer
-            | MethodType::ShortArray
-                if local =>
-            {
-                Some(ty)
-            }
-            MethodType::IntArray if local && context.scalar_int => Some(ty),
+            MethodType::ObjectArray => Some(ty),
+            MethodType::Object => Some(ty),
+            MethodType::BooleanArray | MethodType::Buffer | MethodType::ShortArray => Some(ty),
+            MethodType::IntArray if context.scalar_int => Some(ty),
             MethodType::Int if context.scalar_int => Some(ty),
             MethodType::Helper(offset) if local => translate_class(offset).map(MethodType::Helper),
             MethodType::Interface(offset) => translate_class(offset).map(MethodType::Interface),
@@ -2298,7 +2350,7 @@ impl InterfaceTable {
                     method
                         .iter()
                         .copied()
-                        .map(|ty| translate_descriptor(ty, remote.is_some() || local, local))
+                        .map(|ty| translate_descriptor(ty, local))
                         .collect()
                 })
                 .collect();
@@ -2731,7 +2783,18 @@ impl Package {
         let remote_marker = java_rmi.map(|p| u16::from_be_bytes([p, 0]));
         let toolkit_exception_class = toolkit.map(|p| u16::from_be_bytes([p, 13]));
         let uicc_exception_class = uicc_access.map(|p| u16::from_be_bytes([p, 2]));
-        let reason_exception_classes = [toolkit_exception_class, uicc_exception_class];
+        let reason_exception_classes = [
+            toolkit_exception_class,
+            sim_toolkit.map(|p| u16::from_be_bytes([p, 7])),
+            sim_access.map(|p| u16::from_be_bytes([p, 2])),
+            uicc_admin.map(|p| u16::from_be_bytes([p, 1])),
+            time.map(|p| u16::from_be_bytes([p, 0])),
+            uicc_exception_class,
+            security.map(|p| u16::from_be_bytes([p, 12])),
+            string.map(|p| u16::from_be_bytes([p, 0])),
+            array_logic.map(|p| u16::from_be_bytes([p, 1])),
+            tlv.map(|p| u16::from_be_bytes([p, 6])),
+        ];
         let io_exception_class = java_io.map(|p| u16::from_be_bytes([p, 0]));
         let mut imports_table = InterfaceTable {
             io_exception_class,
@@ -2867,6 +2930,25 @@ impl Package {
         if let Some(package) = framework_service {
             imports_table.import_service_interfaces(package, framework, &mut external_interfaces);
         }
+        if let Some(package) = globalplatform {
+            gp_api::import(
+                &mut imports_table,
+                &mut external_interfaces,
+                package,
+                framework,
+            );
+        }
+        if let Some(package) = security {
+            security_api::import(&mut imports_table, &mut external_interfaces, package);
+        }
+        if let Some(package) = crypto {
+            security_api::import_key_encryption(
+                &mut imports_table,
+                &mut external_interfaces,
+                package,
+            );
+        }
+
         let applet_events = true;
         let Classes {
             remote_names,
@@ -2883,8 +2965,11 @@ impl Package {
             framework,
             java_lang,
             InterfaceImports {
+                security,
+                crypto,
                 io_exception_class: imports_table.io_exception_class,
                 reason_exception_classes,
+                tlv,
                 usim_access,
                 gp_personalization: globalplatform,
                 rmi: java_rmi,
@@ -2941,7 +3026,10 @@ impl Package {
             || !interface_ids.is_empty()
             || interfaces.declared.iter().any(|(&id, slots)| {
                 let [package, token] = id.to_be_bytes();
-                Some(package) != usim_access || token > 1 || !slots.is_empty()
+                let constant_marker =
+                    Some(package) == usim_access && token <= 1 && slots.is_empty();
+                let personalization = Some(package) == globalplatform && matches!(token, 0 | 8);
+                !constant_marker && !personalization
             }))
             && components[11].is_none()
         {
@@ -3324,6 +3412,9 @@ impl Package {
             helper_fields.insert(u16::from_be_bytes([p, 1]), alloc::vec![FieldType::Short]);
         }
         interface_table.gp_registry_class = globalplatform.map(|p| u16::from_be_bytes([p, 4]));
+        if let Some(package) = globalplatform {
+            helper_fields.insert(u16::from_be_bytes([package, 3]), Vec::new());
+        }
         interface_table.geo_package = geo_package;
         if let Some(package) = geo_package {
             let request = u16::from_be_bytes([package, 0]);
@@ -3494,6 +3585,7 @@ impl Package {
         if let Some(package) = security {
             let class = |token| u16::from_be_bytes([package, token]);
             interface_table.security_package = Some(package);
+            interface_table.helper_parents.insert(class(26), class(11));
             helper_fields.insert(
                 class(15),
                 alloc::vec![
@@ -3517,7 +3609,12 @@ impl Package {
                 }
             }
         }
+        interface_table.string_package = string;
+        interface_table.util_package = array_logic;
         if let Some(package) = math {
+            for token in [0, 2] {
+                helper_fields.insert(u16::from_be_bytes([package, token]), Vec::new());
+            }
             let class = u16::from_be_bytes([package, 1]);
             interface_table.big_number_class = Some(class);
             helper_fields.insert(
@@ -3624,7 +3721,9 @@ impl Package {
         }
         for (&id, info) in &helper_classes {
             let [package, token] = info.declared_parent.to_be_bytes();
-            if Some(info.declared_parent) == interface_table.io_exception_class
+            if engine_slots(security, crypto, info.declared_parent).is_some()
+                || Some(info.declared_parent) == interface_table.io_exception_class
+                || (Some(package) == tlv && token <= 1)
                 || reason_exception_classes.contains(&Some(info.declared_parent))
                 || (Some(package) == java_lang && matches!(token, 1..=11))
                 || (package == framework && matches!(token, 4 | 5 | 7 | 9 | 11..=15))
@@ -3764,6 +3863,17 @@ impl Package {
         // A stripped compact CAP has no Descriptor dispatch table. Its Class
         // mapping and the framework export determine the callback signature.
         if components[11].is_none() {
+            if let Some(package) = globalplatform {
+                for (class, slot) in [0, 8].into_iter().zip(interfaces.process_data) {
+                    if let Some(token) = slot {
+                        let method = resolve_callback(token)?;
+                        interface_table.implementations.insert(
+                            (None, u16::from_be_bytes([package, class])),
+                            alloc::vec![method],
+                        );
+                    }
+                }
+            }
             if let Some(token) = interfaces.uninstall {
                 let method = resolve_callback(token)?;
                 let interface = imported.applet_event.ok_or(Error::Encoding)?;

@@ -23,8 +23,8 @@ impl Kind {
             Op::Duration(_, duration::Method::Compare | duration::Method::CompareAmount) => {
                 Self::Number
             }
-            Op::Signature(_, SignatureMethod::Sign | SignatureMethod::SignHash) => Self::Number,
-            Op::Signature(_, SignatureMethod::Verify | SignatureMethod::VerifyHash) => {
+            Op::Signature(_, SignatureMethod::Sign | SignatureMethod::SignHash, _) => Self::Number,
+            Op::Signature(_, SignatureMethod::Verify | SignatureMethod::VerifyHash, _) => {
                 Self::Boolean
             }
             Op::Cipher(call) if call.data_method() => Self::Number,
@@ -48,6 +48,7 @@ impl Kind {
                 | SecurityMethod::FinalDigest
                 | SecurityMethod::NextRandom
                 | SecurityMethod::RandomAlgorithm,
+                _,
                 _,
             ) => Self::Number,
             _ => return None,
@@ -124,8 +125,8 @@ mod tests {
     fn precomputed_signature_operations_participate_in_sensitive_results() {
         // The interpreter uses the result kind even when the algorithm raises
         // CryptoException: an abnormal return must mark the result unassigned.
-        let sign = Op::Signature(15, SignatureMethod::SignHash);
-        let verify = Op::Signature(15, SignatureMethod::VerifyHash);
+        let sign = Op::Signature(15, SignatureMethod::SignHash, 9);
+        let verify = Op::Signature(15, SignatureMethod::VerifyHash, 10);
         assert!(matches!(Kind::returned_by(&sign), Some(Kind::Number)));
         assert!(matches!(Kind::returned_by(&verify), Some(Kind::Boolean)));
     }

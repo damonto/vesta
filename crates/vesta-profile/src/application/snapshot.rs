@@ -68,7 +68,17 @@ impl Applet {
             arrays: !self.package.interfaces.static_arrays.is_empty(),
             ..HeapLayout::default()
         };
-        if !self.package.interfaces.owner_pin_slots.is_empty()
+        // An engine-typed field can hold an application subclass with arbitrary
+        // reachable fields. Factory-only packages retain their compact engine layout.
+        let table = &self.package.interfaces;
+        let heap_engine = table.helper_parents.iter().any(|(&class, &parent)| {
+            let [package, token] = parent.to_be_bytes();
+            class < 0x8000
+                && Some(package) == table.security_package
+                && matches!(token, 11 | 14 | 21 | 26)
+        });
+        if heap_engine
+            || !self.package.interfaces.owner_pin_slots.is_empty()
             || self.package.interfaces.registry_class.is_some()
             || self.package.interfaces.suci_package.is_some()
             || self.package.interfaces.aid_class.is_some()
@@ -422,9 +432,7 @@ impl Applet {
                 let uid = read_word(&mut tail)?;
                 let mut object = HeapObject::default();
                 if uid != 0 {
-                    if (self.package.interfaces.array_fields.is_empty()
-                        && self.package.interfaces.static_dependencies.is_empty())
-                        || usize::from(uid) > crate::jcvm::MAX_OBJECTS
+                    if usize::from(uid) > crate::jcvm::MAX_OBJECTS
                         || (class >= 0x8000
                             && class != u16::MAX
                             && !self.package.interfaces.class_imports.contains_key(&class))
@@ -556,10 +564,9 @@ impl Applet {
                     let package_id =
                         if shared_reference || tag & 8 != 0 && kind != ArrayKind::Reference {
                             let id = size(&mut tail)? as i16;
-                            if id >= 0
-                                || self.package.interfaces.array_fields.is_empty()
-                                    && self.package.interfaces.static_dependencies.is_empty()
-                            {
+                            // Binding checks this identity against the canonical package heap,
+                            // including arrays shared through a sibling SIO call.
+                            if id >= 0 || id < -(MAX_ARRAYS as i16) {
                                 return Err(Error::Encoding);
                             }
                             Some(Shared::new(id))
@@ -606,6 +613,8 @@ impl Applet {
                     package_id,
                     component,
                     global: false,
+                    peer_global: None,
+                    global_elements: Default::default(),
                     read_only,
                     kind,
                     bytes,

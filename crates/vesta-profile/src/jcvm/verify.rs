@@ -322,6 +322,18 @@ impl Kind {
             return actual.assignable_to(bound, table);
         }
         if let Some(package) = table.security_package {
+            if let Some(actual) = self.helper_bound() {
+                let base = match expected {
+                    Self::Digest => Some(11),
+                    Self::RandomData => Some(14),
+                    Self::Checksum => Some(21),
+                    _ => None,
+                };
+                if base.is_some_and(|t| table.is_subclass(actual, u16::from_be_bytes([package, t])))
+                {
+                    return true;
+                }
+            }
             let initialized = Self::Helper(u16::from_be_bytes([package, 26]));
             if (self == Self::OneShot(super::OneShotKind::InitializedDigest)
                 && expected == initialized)
@@ -898,6 +910,15 @@ impl Program {
                                     == Some(owner.to_be_bytes()[0])
                                     || self.interfaces.platform_exception_class(owner)
                                         == Some(super::ExceptionClass::User)
+                                    || (crate::cap::engine_slots(
+                                        self.interfaces.security_package,
+                                        self.interfaces.cipher_class.map(|c| c.to_be_bytes()[0]),
+                                        owner,
+                                    )
+                                    .is_some())
+                                    || (self.interfaces.tlv_package
+                                        == Some(owner.to_be_bytes()[0])
+                                        && owner.to_be_bytes()[1] <= 1)
                                     || self.interfaces.io_exception_class == Some(owner)
                                     || self.interfaces.class_imports.contains_key(&owner))
                                     || matches!(self.ops[pc], Op::ConstructReasonException(_))
@@ -911,6 +932,13 @@ impl Program {
                                                 self.interfaces.platform_exception_class(owner),
                                                 Some(
                                                     super::ExceptionClass::Toolkit
+                                                        | super::ExceptionClass::SimView
+                                                        | super::ExceptionClass::DateTime
+                                                        | super::ExceptionClass::UiccAdmin
+                                                        | super::ExceptionClass::Crypto
+                                                        | super::ExceptionClass::String
+                                                        | super::ExceptionClass::Util
+                                                        | super::ExceptionClass::Tlv
                                                         | super::ExceptionClass::UiccAccess
                                                 )
                                             )))
@@ -922,7 +950,7 @@ impl Program {
                     }
                     frame.initialize(receiver);
                 }
-                Op::TlvObject(owner, method) => {
+                Op::TlvObject(owner, method, _) => {
                     for ty in method.arguments(owner).rev() {
                         frame.pop(ty.into())?;
                     }
@@ -1582,7 +1610,7 @@ impl Program {
                     }
                     frame.stack.push(method.result(owner).into());
                 }
-                Op::Signature(owner, method) => {
+                Op::Signature(owner, method, _) => {
                     for ty in method.arguments(owner).rev() {
                         frame.pop(ty.into())?;
                     }
@@ -1601,7 +1629,7 @@ impl Program {
                         frame.stack.push(ty.into());
                     }
                 }
-                Op::SecretKey(owner, method) => {
+                Op::SecretKey(owner, method, _) => {
                     for ty in method.args().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
@@ -1644,7 +1672,7 @@ impl Program {
                         frame.stack.push(Kind::Short);
                     }
                 }
-                Op::Security(method, receiver) => {
+                Op::Security(method, receiver, _) => {
                     for (index, ty) in method.arguments().iter().enumerate().rev() {
                         let ty = if index == 0 && !method.is_static() {
                             receiver.unwrap_or(*ty)
@@ -1707,15 +1735,13 @@ impl Program {
                     frame.pop(Kind::Exception(MethodType::Throwable))?;
                     fallthrough = false;
                 }
-                Op::SetExceptionReason(owner)
-                | Op::FrameworkReason {
+                Op::FrameworkReason {
                     owner, write: true, ..
                 } => {
                     frame.pop(Kind::Short)?;
                     frame.pop(owner.into())?;
                 }
-                Op::ExceptionReason(owner)
-                | Op::FrameworkReason {
+                Op::FrameworkReason {
                     owner,
                     write: false,
                     ..
@@ -1723,14 +1749,28 @@ impl Program {
                     frame.pop(owner.into())?;
                     frame.stack.push(Kind::Short);
                 }
+                Op::UnavailableSharedDomainKey(key) => {
+                    frame.pop(Kind::Short)?;
+                    frame.pop(Kind::Interface(key))?;
+                    frame.pop(Kind::Short)?;
+                    frame.pop(Kind::Short)?;
+                    frame.stack.push(Kind::Interface(key));
+                }
                 Op::UnavailableCryptoFactory { result } => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.stack.push(Kind::Helper(result));
                 }
-                Op::UnavailableKeyPairConstructor(class) => {
-                    frame.pop(Kind::Short)?;
-                    frame.pop(Kind::Short)?;
+                Op::UnavailableKeyPairConstructor { class, from_keys } => {
+                    if from_keys {
+                        let [package, _] = class.to_be_bytes();
+                        for key in [2, 3] {
+                            frame.pop(Kind::Interface(u16::from_be_bytes([package, key])))?;
+                        }
+                    } else {
+                        frame.pop(Kind::Short)?;
+                        frame.pop(Kind::Short)?;
+                    }
                     let Some(receiver @ Kind::NewHelper(_, owner)) = frame.stack.pop() else {
                         return Err(Error::Encoding);
                     };

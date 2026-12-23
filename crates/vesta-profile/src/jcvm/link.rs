@@ -142,12 +142,7 @@ impl Program {
             if matches!(native, Some(1 | 2))
                 && matches!(
                     interfaces.exception_class(lookup_class),
-                    Some(
-                        ExceptionClass::Card
-                            | ExceptionClass::CardRuntime
-                            | ExceptionClass::Toolkit
-                            | ExceptionClass::UiccAccess
-                    )
+                    Some(class) if class.method_type().exception_ancestors().any(|ty| matches!(ty, MethodType::CardException | MethodType::CardRuntimeException))
                 )
                 && !interfaces
                     .helper_virtuals
@@ -319,13 +314,13 @@ impl Program {
                     let entry = *pool.get(cp).ok_or(Error::Encoding)?;
                     if let [5, pkg @ 0x80..=0xff, class, token] = entry {
                         let owner = u16::from_be_bytes([pkg, class]);
-                        if interfaces
-                            .class_imports
-                            .get(&owner)
-                            .is_some_and(|class| class.protected_static_fields.contains(&token))
-                            && !declaring_class
-                                .is_some_and(|caller| interfaces.is_subclass(caller, owner))
-                        {
+                        if interfaces.class_imports.get(&owner).is_some_and(|class| {
+                            (opcode >= 0x7f && class.final_static_fields.contains(&token))
+                                || (class.protected_static_fields.contains(&token)
+                                    && !declaring_class.is_some_and(|caller| {
+                                        interfaces.is_subclass(caller, owner)
+                                    }))
+                        }) {
                             return Err(Error::Encoding);
                         }
                         let field = imports
@@ -797,6 +792,9 @@ impl Program {
                                 protected,
                             }
                         }
+                        [6, p, 3, 0] if Some(p) == imports.globalplatform => {
+                            Op::ConstructEmptyHelper(u16::from_be_bytes([p, 3]))
+                        }
                         [6, p, 0, 0] if Some(p) == imports.java_lang => Op::ConstructObject,
                         [6, p, token @ 1..=11, 0] if Some(p) == imports.java_lang => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, token]))
@@ -844,15 +842,38 @@ impl Program {
                         {
                             Op::ConstructReasonException(u16::from_be_bytes([p, 2]))
                         }
+                        [6, p, 7, 1] if Some(p) == imports.sim_toolkit => {
+                            Op::ConstructReasonException(u16::from_be_bytes([p, 7]))
+                        }
+                        [6, p, class, 0]
+                            if (Some(p) == imports.uicc_admin && class == 1)
+                                || (Some(p) == imports.time && class == 0) =>
+                        {
+                            Op::ConstructReasonException(u16::from_be_bytes([p, class]))
+                        }
                         [6, p, 13, 0] if Some(p) == imports.toolkit => {
                             Op::ConstructReasonException(u16::from_be_bytes([p, 13]))
                         }
                         [6, p, 7, 0] if Some(p) == imports.framework_service => {
                             Op::ConstructReasonException(u16::from_be_bytes([p, 7]))
                         }
+                        [6, p, token @ (0 | 2), 0] if Some(p) == imports.math => {
+                            Op::ConstructEmptyHelper(u16::from_be_bytes([p, token]))
+                        }
+                        [6, p, token @ (0 | 1), 0] if Some(p) == imports.tlv => {
+                            Op::ConstructEmptyHelper(u16::from_be_bytes([p, token]))
+                        }
+                        [6, p, c, 0]
+                            if (Some(p) == imports.string && c == 0)
+                                || (Some(p) == imports.array_logic && c == 1)
+                                || (Some(p) == imports.tlv && c == 6) =>
+                        {
+                            Op::ConstructReasonException(u16::from_be_bytes([p, c]))
+                        }
                         [6, p, token @ (2 | 4), 0] if Some(p) == imports.tlv => Op::TlvObject(
                             u16::from_be_bytes([p, token]),
                             ber_tag::primitive::Method::Construct,
+                            None,
                         ),
                         [6, p, token @ (3 | 5), 0] if Some(p) == imports.tlv => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, token]))
@@ -873,8 +894,22 @@ impl Program {
                             Op::ConstructAid(u16::from_be_bytes([p, 6]))
                         }
                         [6, p, 9, 0] if p == framework => Op::ConstructPin,
-                        [6, p, 16, 0] if Some(p) == imports.security => {
-                            Op::UnavailableKeyPairConstructor(u16::from_be_bytes([p, 16]))
+                        [6, p, t @ (11 | 14 | 15 | 21 | 22), 1] | [6, p, t @ 26, 0]
+                            if Some(p) == imports.security =>
+                        {
+                            Op::ConstructEmptyHelper(u16::from_be_bytes([p, t]))
+                        }
+                        [6, p, t @ 1, 1] | [6, p, t @ 3, 0] if Some(p) == imports.crypto => {
+                            Op::ConstructEmptyHelper(u16::from_be_bytes([p, t]))
+                        }
+                        [6, p, 12, 0] if Some(p) == imports.security => {
+                            Op::ConstructReasonException(u16::from_be_bytes([p, 12]))
+                        }
+                        [6, p, 16, token @ 0..=1] if Some(p) == imports.security => {
+                            Op::UnavailableKeyPairConstructor {
+                                class: u16::from_be_bytes([p, 16]),
+                                from_keys: token == 1,
+                            }
                         }
                         [6, 0, hi, lo]
                             if entry == Entry::Install
@@ -975,6 +1010,12 @@ impl Program {
                     match *pool.get(index).ok_or(Error::Encoding)? {
                         [1, hi, lo, 0]
                             if hi < 0x80
+                                || (Some(hi) == imports.globalplatform
+                                    && !matches!(lo, 2..=4)
+                                    && lo <= 11)
+                                || (Some(hi) == imports.security
+                                    && matches!(lo, 1..=3 | 5..=9 | 17..=19 | 24 | 25 | 27..=29))
+                                || (Some(hi) == imports.crypto && lo == 0)
                                 || (Some(hi) == imports.suci_package && lo == 0)
                                 || (Some(hi) == imports.geo_package && lo == 1)
                                 || (Some(hi) == imports.framework_service && lo <= 2)
@@ -1066,7 +1107,7 @@ impl Program {
                             if usize::from(nargs) != 1 + method.args().len() {
                                 return Err(Error::Encoding);
                             }
-                            Op::SecretKey(u16::from_be_bytes([p, class]), method)
+                            Op::SecretKey(u16::from_be_bytes([p, class]), method, token)
                         }
                         [1, p, class @ (1 | 19 | 20), 0] if p == framework => {
                             let method = PinMethod::interface_method(class, token)?;
@@ -1208,8 +1249,9 @@ impl Program {
                         match (opcode, kind, class, token) {
                             (0x8d, 6, 1, token) => Op::String(string::Method::resolve(token)?),
                             (0x8d, 6, 0, 1) => Op::Raise(ExceptionClass::String),
-                            (0x8b, 3, 0, 1) => Op::ExceptionReason(MethodType::StringException),
-                            (0x8b, 3, 0, 2) => Op::SetExceptionReason(MethodType::StringException),
+                            (0x8b, 3, 0, 1 | 2) => {
+                                Op::virtual_reason(MethodType::StringException, token)
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.suci_package {
@@ -1220,16 +1262,18 @@ impl Program {
                                 register: t < 2,
                             },
                             (0x8d, 6, 1, 1) => Op::Raise(ExceptionClass::Suci),
-                            (0x8b, 3, 1, 1) => Op::ExceptionReason(MethodType::SuciException),
-                            (0x8b, 3, 1, 2) => Op::SetExceptionReason(MethodType::SuciException),
+                            (0x8b, 3, 1, 1 | 2) => {
+                                Op::virtual_reason(MethodType::SuciException, token)
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.geo_package {
                         match (opcode, kind, class, token) {
                             (0x8d, 6, 4, 1) => Op::Geo(geo::Call::builder(package)),
                             (0x8d, 6, 3, 1) => Op::Raise(ExceptionClass::Geo),
-                            (0x8b, 3, 3, 1) => Op::ExceptionReason(MethodType::GeoException),
-                            (0x8b, 3, 3, 2) => Op::SetExceptionReason(MethodType::GeoException),
+                            (0x8b, 3, 3, 1 | 2) => {
+                                Op::virtual_reason(MethodType::GeoException, token)
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.sim_access {
@@ -1239,8 +1283,9 @@ impl Program {
                                 file_view::Method::SimFactory,
                             ),
                             (0x8d, 6, 2, 1) => Op::Raise(ExceptionClass::SimView),
-                            (0x8b, 3, 2, 1) => Op::ExceptionReason(MethodType::SimViewException),
-                            (0x8b, 3, 2, 2) => Op::SetExceptionReason(MethodType::SimViewException),
+                            (0x8b, 3, 2, 1 | 2) => {
+                                Op::virtual_reason(MethodType::SimViewException, token)
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.uicc_access
@@ -1262,18 +1307,8 @@ impl Program {
                                 },
                             ),
                             (0x8d, 6, c, 1) if c == exception_class => Op::Raise(exception),
-                            (0x8b, 3, 2, 1 | 2) if Some(package) == imports.uicc_access => {
-                                Op::FrameworkReason {
-                                    owner: MethodType::UiccException,
-                                    write: token == 2,
-                                    virtual_call: true,
-                                }
-                            }
-                            (0x8b, 3, c, 1) if c == exception_class => {
-                                Op::ExceptionReason(exception.method_type())
-                            }
-                            (0x8b, 3, c, 2) if c == exception_class => {
-                                Op::SetExceptionReason(exception.method_type())
+                            (0x8b, 3, c, 1 | 2) if c == exception_class => {
+                                Op::virtual_reason(exception.method_type(), token)
                             }
                             _ => return Err(Error::Unsupported),
                         }
@@ -1319,8 +1354,9 @@ impl Program {
                     } else if Some(package) == imports.sim_toolkit && class == 7 {
                         match (opcode, kind, token) {
                             (0x8d, 6, 0) => Op::Raise(ExceptionClass::Toolkit),
-                            (0x8b, 3, 1) => Op::ExceptionReason(MethodType::ToolkitException),
-                            (0x8b, 3, 2) => Op::SetExceptionReason(MethodType::ToolkitException),
+                            (0x8b, 3, 1 | 2) => {
+                                Op::virtual_reason(MethodType::ToolkitException, token)
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.sim_toolkit {
@@ -1401,11 +1437,13 @@ impl Program {
                             (0x8d, 6, 0, 1) => Op::TlvObject(
                                 u16::from_be_bytes([package, 0]),
                                 ber_tag::primitive::Method::Factory,
+                                None,
                             ),
                             (0x8b, 3, 0, 1..=5) | (0x8b, 3, 4, 1..=9) | (0x8b, 3, 2, 1..=11) => {
                                 Op::TlvObject(
                                     u16::from_be_bytes([package, class]),
                                     ber_tag::primitive::Method::resolve(class, token)?,
+                                    Some(token),
                                 )
                             }
                             (0x8d, 6, 2, 1..=3) | (0x8d, 6, 4, 1..=3) => Op::BerTag(Method::Value(
@@ -1429,8 +1467,9 @@ impl Program {
                             (0x8d, 6, 1, 6) => Op::BerTag(Method::Class),
                             (0x8d, 6, 1, 7) => Op::BerTag(Method::Verify),
                             (0x8d, 6, 6, 1) => Op::Raise(ExceptionClass::Tlv),
-                            (0x8b, 3, 6, 1) => Op::ExceptionReason(MethodType::TlvException),
-                            (0x8b, 3, 6, 2) => Op::SetExceptionReason(MethodType::TlvException),
+                            (0x8b, 3, 6, 1 | 2) => {
+                                Op::virtual_reason(MethodType::TlvException, token)
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.framework_service {
@@ -1458,8 +1497,9 @@ impl Program {
                                 dispatcher::Method::from_token(token)?,
                             ),
                             (0x8d, 6, 7, 1) => Op::Raise(ExceptionClass::Service),
-                            (0x8b, 3, 7, 1) => Op::ExceptionReason(MethodType::ServiceException),
-                            (0x8b, 3, 7, 2) => Op::SetExceptionReason(MethodType::ServiceException),
+                            (0x8b, 3, 7, 1 | 2) => {
+                                Op::virtual_reason(MethodType::ServiceException, token)
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.intx && (opcode, kind, class) == (0x8d, 6, 0)
@@ -1484,8 +1524,9 @@ impl Program {
                             (0x8d, 6, 0, 3) => Op::ArrayLogic(Method::Compare),
                             (0x8d, 6, 0, 4) => Op::ArrayLogic(Method::Find),
                             (0x8d, 6, 1, 1) => Op::Raise(ExceptionClass::Util),
-                            (0x8b, 3, 1, 1) => Op::ExceptionReason(MethodType::UtilException),
-                            (0x8b, 3, 1, 2) => Op::SetExceptionReason(MethodType::UtilException),
+                            (0x8b, 3, 1, 1 | 2) => {
+                                Op::virtual_reason(MethodType::UtilException, token)
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.math && (opcode, kind, class) == (0x8b, 3, 1)
@@ -1509,9 +1550,8 @@ impl Program {
                     } else if Some(package) == imports.time {
                         match (opcode, kind, class, token) {
                             (0x8d, 6, 0, 1) => Op::Raise(ExceptionClass::DateTime),
-                            (0x8b, 3, 0, 1) => Op::ExceptionReason(MethodType::DateTimeException),
-                            (0x8b, 3, 0, 2) => {
-                                Op::SetExceptionReason(MethodType::DateTimeException)
+                            (0x8b, 3, 0, 1 | 2) => {
+                                Op::virtual_reason(MethodType::DateTimeException, token)
                             }
                             (0x8d, 6, 1, 0) => Op::Uptime(u16::from_be_bytes([package, 2])),
                             (_, _, 2, _) => Op::Duration(
@@ -1543,6 +1583,9 @@ impl Program {
                         )?)
                     } else if Some(package) == imports.security {
                         match (opcode, kind, class, token) {
+                            (0x8d, 6, 13, 2) => {
+                                Op::UnavailableSharedDomainKey(u16::from_be_bytes([package, 0]))
+                            }
                             (0x8d, 6, 13, 0 | 1 | 4) => Op::SecretKey(
                                 u16::from_be_bytes([package, 0]),
                                 match token {
@@ -1550,6 +1593,7 @@ impl Program {
                                     1 => secret_key::Method::BuildByAlgorithm,
                                     _ => secret_key::Method::MemoryType,
                                 },
+                                token,
                             ),
                             (0x8d, 6, 11, 2) | (0x8d, 6, 22, 0) => {
                                 let result_class = if class == 11 { 26 } else { 22 };
@@ -1560,6 +1604,7 @@ impl Program {
                             (_, _, 15 | 33, _) => Op::Signature(
                                 u16::from_be_bytes([package, class]),
                                 signature::Method::resolve(opcode, kind, token, class == 33)?,
+                                token,
                             ),
                             (_, _, 11 | 14 | 21 | 26 | 30..=32, _) => Op::Security(
                                 SecurityMethod::resolve(opcode, kind, class, token)?,
@@ -1568,9 +1613,46 @@ impl Program {
                                 } else {
                                     OneShotKind::from_class(class).map(MethodType::OneShot)
                                 },
+                                (owner_class, token),
                             ),
-                            (0x8b, 3, 12, 1) => Op::ExceptionReason(MethodType::CryptoException),
-                            (0x8b, 3, 12, 2) => Op::SetExceptionReason(MethodType::CryptoException),
+                            (0x8b, 3, 22, 1..=3) => {
+                                use MethodType::{Buffer, Helper, Interface, Short};
+                                let mut arguments = vec![Helper(owner_class)];
+                                match token {
+                                    1 => {
+                                        arguments.push(Interface(u16::from_be_bytes([package, 2])))
+                                    }
+                                    3 => arguments.extend([Buffer, Short, Short, Buffer, Short]),
+                                    _ => (),
+                                }
+                                Op::InvokeHelperVirtual(
+                                    token,
+                                    MethodSignature {
+                                        invocation: Invocation::HelperVirtual(owner_class, token),
+                                        arguments: arguments.into(),
+                                        result: (token != 1).then_some(Short),
+                                    },
+                                )
+                            }
+                            (0x8b, 3, 16, 1..=3) => {
+                                let result = match token {
+                                    2 | 3 => Some(MethodType::Interface(u16::from_be_bytes([
+                                        package, token,
+                                    ]))),
+                                    _ => None,
+                                };
+                                Op::InvokeHelperVirtual(
+                                    token,
+                                    MethodSignature {
+                                        invocation: Invocation::HelperVirtual(owner_class, token),
+                                        arguments: Shared::from([MethodType::Helper(owner_class)]),
+                                        result,
+                                    },
+                                )
+                            }
+                            (0x8b, 3, 12, 1 | 2) => {
+                                Op::virtual_reason(MethodType::CryptoException, token)
+                            }
                             (0x8d, 6, 12, 1) => Op::Raise(ExceptionClass::Crypto),
                             _ => return Err(Error::Unsupported),
                         }
@@ -1660,11 +1742,7 @@ impl Program {
                                     u16::from_be_bytes([package, class]),
                                     class_offset,
                                 )?;
-                                if token == 1 {
-                                    Op::ExceptionReason(owner)
-                                } else {
-                                    Op::SetExceptionReason(owner)
-                                }
+                                Op::virtual_reason(owner, token)
                             }
                             (0x8d, 8, 4) => Op::GetShareable(u16::from_be_bytes([framework, 2])),
                             (0x8d, 4, 1) => Op::Raise(ExceptionClass::Card),

@@ -40,6 +40,7 @@ pub(crate) struct OwnerPin {
 
 #[derive(Clone)]
 pub(super) struct Undo {
+    validated: bool,
     limit: u8,
     length: u8,
     value: Zeroizing<Vec<u8>>,
@@ -160,6 +161,9 @@ impl OwnerPin {
         self.length = undo.length;
         self.value = undo.value;
         self.remaining = undo.remaining;
+        if self.kind != PinType::Legacy {
+            self.validated = undo.validated;
+        }
     }
 }
 
@@ -466,6 +470,7 @@ impl PinMethod {
             if let Some(slot) = tx.pins.get_mut(id) {
                 if let Some(old) = slot {
                     old.remaining = pin.remaining.min(old.limit);
+                    old.validated = pin.validated;
                 }
                 tx.dirty = true;
             }
@@ -482,6 +487,7 @@ impl PinMethod {
 fn journal(pin: &OwnerPin, slot: Option<&mut Option<Undo>>) {
     if let Some(slot) = slot {
         slot.get_or_insert_with(|| Undo {
+            validated: pin.validated,
             length: pin.length,
             value: pin.value.clone(),
             limit: pin.limit,
@@ -503,6 +509,60 @@ mod tests {
         assert_eq!(pin.session_state(), 1);
         pin.restore_session_state(0, false).unwrap();
         assert_eq!(pin.session_state(), 0);
+    }
+
+    #[test]
+    fn owner_pinx_administration_restores_validation_on_abort() {
+        use super::super::InstanceFields;
+
+        let program = Program::link(Entry::Process, &[0, 0x20, 0x7a], &[], 0x80, 0, 0).unwrap();
+        let mut buffer = [4, 9];
+        let dirty = false.into();
+        let heap = InstanceFields {
+            slots: &[],
+            arrays: &mut Vec::new(),
+            objects: &mut Vec::new(),
+            engines: &mut Vec::new(),
+            pins: &mut Vec::new(),
+        };
+        let mut cx = program.instance_execution(heap, &dirty, Default::default(), &mut buffer, 0);
+        let pin = build(&mut cx, 3, 1, 2).unwrap();
+        let input = [pin, Value::Buffer, Value::Short(0), Value::Short(1)];
+        PinMethod::Update.invoke(&mut cx, &input).unwrap();
+        for administrative in [
+            PinMethod::SetLimit,
+            PinMethod::SetRemaining,
+            PinMethod::Update,
+        ] {
+            for present_again in [false, true] {
+                assert!(matches!(
+                    PinMethod::Check.invoke(&mut cx, &input),
+                    Ok(Some(Value::Short(1)))
+                ));
+                cx.begin_transaction();
+                if administrative == PinMethod::Update {
+                    administrative.invoke(&mut cx, &input).unwrap();
+                } else {
+                    administrative
+                        .invoke(&mut cx, &[pin, Value::Short(2)])
+                        .unwrap();
+                }
+                assert!(matches!(
+                    PinMethod::Validated.invoke(&mut cx, &[pin]),
+                    Ok(Some(Value::Short(0)))
+                ));
+                if present_again {
+                    let mismatch = [pin, Value::Buffer, Value::Short(1), Value::Short(1)];
+                    assert!(matches!(
+                        PinMethod::Check.invoke(&mut cx, &mismatch),
+                        Ok(Some(Value::Short(0)))
+                    ));
+                }
+                cx.abort_transaction().unwrap();
+                let restored = PinMethod::Validated.invoke(&mut cx, &[pin]).unwrap();
+                assert!(restored == Some(Value::Short(i16::from(!present_again))));
+            }
+        }
     }
 
     #[test]

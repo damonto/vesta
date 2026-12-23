@@ -168,6 +168,8 @@ pub struct AppletSession<'a> {
     pub gp_channel: Option<&'a dyn crate::GpChannelService>,
     /// Raw T=0 command whose next TPDU is supplied by the reader.
     pub t0_tpdu: bool,
+    /// UICC volatile global array shared by Java entries within the current APDU.
+    pub uicc_command_array: Option<&'a Cell<[u8; 256]>>,
     /// Historical bytes configured for the physical contact interface on cold reset.
     pub cold_atr_history: Option<&'a RefCell<Vec<u8>>>,
     /// IDs already assigned to remote objects in other installed Profiles.
@@ -197,6 +199,7 @@ impl From<ApduTransport> for AppletSession<'_> {
             gp_channel: None,
             t0_tpdu: false,
             cold_atr_history: None,
+            uicc_command_array: None,
             other_profile_rmi_ids: None,
             file_growth_limit: None,
             instance_memory: None,
@@ -331,7 +334,7 @@ impl SharedStatics {
         data: &[u8],
         package: &Package,
         applets: &[Applet],
-        library_array_types: &[FieldType],
+        external_reference_types: &[FieldType],
     ) -> Result<()> {
         let statics = self.access();
         let (image, extension) = data
@@ -341,7 +344,7 @@ impl SharedStatics {
             extension,
             &package.helper_fields,
             &package.static_fields,
-            library_array_types,
+            external_reference_types,
             &package.interfaces,
         )?;
         dynamic.preserve_live_identities(&statics.arrays.borrow())?;
@@ -452,12 +455,14 @@ impl Package {
             t0_owner: Some(&statics.t0_owner),
             gp_channel: session.gp_channel,
             cold_atr_history: session.cold_atr_history,
+            uicc_command_array: session.uicc_command_array,
             card_reset_privilege: false,
             toolkit_has_tar: false,
             suci_owner: None,
             gp_domain: None,
             quota: Default::default(),
             grant: None,
+            instance_memory_pool: session.instance_memory,
             available_memory: None,
             file_growth: 0,
             toolkit_priority: u8::MAX,
@@ -497,6 +502,7 @@ impl Package {
             current,
             extended_length: self.extended_length,
             selected_applet: None,
+            volatile_array_contexts: 0,
             installing_package: None,
             transport: session.transport,
             other_channels: session.other_channels,
@@ -562,11 +568,7 @@ impl ContentState {
 fn effective_field(declared: FieldType, word: i16) -> Option<(FieldType, i16)> {
     if matches!(declared, FieldType::Object | FieldType::Interface(_)) {
         unpack_object(word)
-    } else if matches!(
-        declared,
-        FieldType::Aid | FieldType::Pin | FieldType::OwnerPin
-    ) && word < 0
-    {
+    } else if declared.allows_object_index() && word < 0 {
         Some((FieldType::Object, word.checked_neg()?))
     } else {
         Some((declared, word))
@@ -1285,6 +1287,7 @@ impl Applet {
                 removed_edges |=
                     array.kind == ArrayKind::Reference && array.bytes.iter().any(|b| *b != 0);
                 array.bytes.fill(0);
+                array.global_elements.clear();
             }
         }
         if removed_edges {
@@ -1375,6 +1378,7 @@ impl Applet {
         environment.file_access = Some(&self.file_access);
         environment.file_view_selected_context = true;
         environment.selected_applet = Some(self.current);
+        environment.volatile_array_contexts = self.context_members;
         environment.context_active = self.context_active(session);
         environment.content_state = Some(&self.content_state);
         environment
@@ -1581,6 +1585,12 @@ impl Applet {
     ) -> AppletEnvironment<'a> {
         let mut environment = self.environment(session, statics);
         environment.selected_applet = session.basic_channel_applet;
+        if let Some(selected) = session
+            .basic_channel_applet
+            .and_then(|index| environment.peer_applets.get(index))
+        {
+            environment.volatile_array_contexts |= selected.context_members;
+        }
         let selected_here = session
             .basic_channel_applet
             .is_some_and(|id| self.context_member(id));
@@ -1678,6 +1688,7 @@ impl Applet {
         let mut environment = self.environment(session, &statics);
         // The USIM remains selected throughout GET IDENTITY on this channel.
         environment.selected_applet = None;
+        environment.volatile_array_contexts = 0;
         environment.outside_selected_context = true;
         environment.file_view_selected_context = environment.context_active;
         let result = self.package.program.suci_callback(
@@ -1806,6 +1817,8 @@ impl Applet {
             return Ok(());
         };
         let statics = self.statics.access();
+        let mut environment = self.environment(session, &statics);
+        environment.volatile_array_contexts = 0;
         let result = self.package.program.uninstall(
             method,
             channel,
@@ -1817,7 +1830,7 @@ impl Applet {
                 pins: &mut self.pins.borrow_mut(),
             },
             &self.dirty,
-            self.environment(session, &statics),
+            environment,
         );
         self.collect_after_entry(session);
         result.map_err(|_| Error::Conflict)
@@ -1879,6 +1892,7 @@ impl Applet {
     ) -> AppletEnvironment<'a> {
         let mut environment = self.environment(session, statics);
         environment.selected_applet = None;
+        environment.volatile_array_contexts = 0;
         environment.outside_selected_context = true;
         environment.file_view_selected_context = environment.context_active;
         environment
@@ -2758,11 +2772,20 @@ impl InstalledProfile {
             data,
             module,
             &self.applets,
-            &self.library_array_types(module),
+            &self.external_reference_types(package, module),
         )
     }
 
-    fn library_array_types(&self, module: &Package) -> Vec<FieldType> {
+    fn external_reference_types(&self, package: &LoadPackage, module: &Package) -> Vec<FieldType> {
+        // Sibling SIO calls can publish an array graph independently of any static field.
+        if package
+            .code
+            .modules()
+            .iter()
+            .any(|m| m.shareable_getter.is_some())
+        {
+            return alloc::vec![FieldType::Object];
+        }
         // A client can reach a private library field through an intermediate
         // library. Object[] and primitive arrays need no class token relocation.
         let mut types = Vec::new();
@@ -2802,7 +2825,7 @@ impl InstalledProfile {
             return Ok(());
         }
         let module = p.code.modules().first().ok_or(Error::Encoding)?;
-        if module.static_fields.is_empty() && self.library_array_types(module).is_empty() {
+        if module.static_fields.is_empty() && self.external_reference_types(p, module).is_empty() {
             return Err(Error::Encoding);
         }
         p.statics

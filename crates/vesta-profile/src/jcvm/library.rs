@@ -37,6 +37,7 @@ pub(crate) struct LibraryClass {
     pub(crate) protected_fields: BTreeSet<u8>,
     pub(crate) protected_statics: BTreeSet<u8>,
     pub(crate) protected_static_fields: BTreeSet<u8>,
+    pub(crate) final_static_fields: BTreeSet<u8>,
     pub(crate) protected_virtuals: BTreeSet<u8>,
     pub(crate) protected_constructors: BTreeSet<u8>,
     pub(crate) fields: Vec<FieldType>,
@@ -574,7 +575,6 @@ impl ScalarMethod {
             }
         }
         let virtual_method = matches!(signature.invocation, Invocation::HelperVirtual(..));
-        let has_handlers = !body.handlers.is_empty();
         let class_fields = class_method || library_parent.is_some();
         let supported = |op: &Op| match op {
             Op::NewReferenceArray(_)
@@ -586,14 +586,6 @@ impl ScalarMethod {
                 target: MethodType::Helper(class),
                 ..
             } => library_dependencies.is_some_and(|deps| deps.allocations.contains_key(class)),
-            Op::ArrayWord {
-                kind: ArrayKind::Reference,
-                ..
-            }
-            | Op::NewArray {
-                kind: ArrayKind::Reference,
-                transient: false,
-            } => object_method || typed_arrays,
             Op::TypeCheck {
                 target:
                     MethodType::BooleanArray
@@ -604,7 +596,6 @@ impl ScalarMethod {
                     | MethodType::Object,
                 ..
             } => true,
-            Op::Throw => has_handlers,
             Op::Field {
                 owner: MethodType::Helper(_),
                 ..
@@ -614,17 +605,16 @@ impl ScalarMethod {
                 implicit,
                 ..
             } => *implicit || virtual_method,
-            Op::ConstructObject | Op::ConstructEmptyHelper(_) => constructor,
+            Op::ConstructEmptyHelper(_) => constructor,
             Op::ArrayLength
             | Op::ByteLoad
             | Op::ByteStore
             | Op::ArrayWord {
-                kind: ArrayKind::Short | ArrayKind::Int,
+                kind: ArrayKind::Reference | ArrayKind::Short | ArrayKind::Int,
                 ..
             }
             | Op::NewArray {
-                transient: false,
-                kind: ArrayKind::Boolean | ArrayKind::Byte | ArrayKind::Short | ArrayKind::Int,
+                transient: false, ..
             }
             | Op::Null
             | Op::Push(_)
@@ -641,11 +631,16 @@ impl ScalarMethod {
             | Op::LibraryField { .. }
             | Op::InvokeLibrary(_)
             | Op::InvokeDependencyStatic(..)
+            | Op::NewObject
+            | Op::ConstructObject
             | Op::NewHelper { .. }
             | Op::ConstructDependency(..)
             | Op::InvokeDependencySuper(..)
             | Op::InvokeDependencyVirtual(..)
             | Op::InvokeInternal(..)
+            | Op::Throw
+            | Op::Jsr(_)
+            | Op::Ret(_)
             | Op::Jump(_)
             | Op::Test(..)
             | Op::Return(_) => true,

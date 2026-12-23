@@ -31,6 +31,39 @@ impl Program {
         )
     }
 
+    fn invoke_platform<E>(
+        &self,
+        cx: &mut Execution<'_>,
+        stack: &mut Vec<Value>,
+        arity: usize,
+        target: (u16, Option<u8>),
+        native: impl FnOnce(&mut Execution<'_>, &[Value]) -> core::result::Result<Option<Value>, E>,
+        raise: fn(E, &mut Execution) -> Exec<()>,
+    ) -> Exec<()> {
+        let start = stack.len().checked_sub(arity).ok_or(FAULT)?;
+        let args = &stack[start..];
+        let (owner, token) = target;
+        let target = token.and_then(|token| {
+            let Value::Object(id) = args[0] else {
+                return None;
+            };
+            let class = cx.objects.get(id)?.class?;
+            let slot = self.interfaces.dispatch_slot(class, owner, token)?;
+            self.interfaces.helper_virtuals.get(&slot)
+        });
+        let result = if let Some(&index) = target {
+            Ok(cx.invoke(cx.internal_methods.get(index).ok_or(FAULT)?, args)?)
+        } else {
+            native(cx, args)
+        };
+        stack.truncate(start);
+        match result {
+            Ok(value) => stack.extend(value),
+            Err(error) => raise(error, cx)?,
+        }
+        Ok(())
+    }
+
     pub(super) fn catch_target(
         &self,
         instruction: usize,
@@ -80,7 +113,7 @@ impl Program {
                     .chain(&mut entry_receiver)
                 {
                     if value
-                        .allocation()
+                        .allocation_in(cx.environment.current)
                         .is_some_and(|id| cx.deleted.contains(&id))
                     {
                         *value = Value::Null;
@@ -96,7 +129,11 @@ impl Program {
                 Op::CurrentBuffer | Op::CurrentApdu if cx.in_remote_method => {
                     cx.raised = Some(ExceptionClass::Security)
                 }
-                _ if matches!(receiver, Some(Value::ForeignObject(_))) => {
+                _ if matches!(
+                    receiver,
+                    Some(Value::ForeignObject(_) | Value::PrivateReference { .. })
+                ) =>
+                {
                     cx.raised = Some(ExceptionClass::Security)
                 }
                 _ if receiver == Some(Value::Null) => cx.raised = Some(ExceptionClass::NullPointer),
@@ -464,39 +501,7 @@ impl Program {
                 }
                 Op::InvokeInterface(iface, token, ref sig) => {
                     let start = stack.len().checked_sub(sig.arguments.len()).ok_or(FAULT)?;
-                    let receiver = *stack.get(start).ok_or(FAULT)?;
-                    let result = if let Value::Shared(reference) = receiver {
-                        cx.invoke_peer_interface(reference, iface, token, &stack[start + 1..])?
-                    } else if let Some(&index) = cx
-                        .interface_targets(receiver, iface)
-                        .and_then(|methods| methods.get(usize::from(token)))
-                    {
-                        cx.invoke(
-                            cx.internal_methods.get(index).ok_or(FAULT)?,
-                            &stack[start..],
-                        )?
-                    } else {
-                        let Value::Object(id) = receiver else {
-                            return Err(FAULT);
-                        };
-                        let class = cx.objects.get(id).and_then(|o| o.class).ok_or(FAULT)?;
-                        let table = cx.environment.interfaces.ok_or(FAULT)?;
-                        let (owner, slots) =
-                            table.library_interface_slots(class, iface).ok_or(FAULT)?;
-                        let token = *slots.get(usize::from(token)).ok_or(FAULT)?;
-                        let (class, slot) =
-                            table.dispatch_slot(class, owner, token).ok_or(FAULT)?;
-                        if let Some(&index) = table.helper_virtuals.get(&(class, slot)) {
-                            cx.invoke(
-                                cx.internal_methods.get(index).ok_or(FAULT)?,
-                                &stack[start..],
-                            )?
-                        } else {
-                            let (_, _, _, method) =
-                                table.library_virtual(class, slot).ok_or(FAULT)?;
-                            cx.invoke_library(method, &stack[start..])?
-                        }
-                    };
+                    let result = cx.invoke_java_interface(iface, token, &stack[start..])?;
                     stack.truncate(start);
                     stack.extend(result);
                 }
@@ -758,8 +763,9 @@ impl Program {
                                     if matches!(ty, FieldType::Object | FieldType::Interface(_)) {
                                         pack_object(actual, index).ok_or(FAULT)?
                                     } else if actual == FieldType::Object
-                                        && ((ty == FieldType::Aid
-                                            && cx.accepts(MethodType::Aid, v))
+                                        && (ty.engine_type().is_some_and(|t| cx.accepts(t, v))
+                                            || (ty == FieldType::Aid
+                                                && cx.accepts(MethodType::Aid, v))
                                             || (matches!(ty, FieldType::Pin | FieldType::OwnerPin)
                                                 && cx.accepts(MethodType::OwnerPin, v)))
                                     {
@@ -937,26 +943,28 @@ impl Program {
                         stack.push(value);
                     }
                 }
-                Op::TlvObject(owner, method) => {
-                    let count = usize::from(method != ber_tag::primitive::Method::Factory)
-                        + method.arguments(owner).len();
-                    let start = stack.len().checked_sub(count).ok_or(FAULT)?;
-                    let result = method.invoke(cx, owner, &stack[start..]);
-                    stack.truncate(start);
-                    match result {
-                        Ok(value) => stack.extend(value),
-                        Err(error) => error.raise(cx)?,
-                    }
+                Op::TlvObject(owner, method, token) => {
+                    let arity = method.arguments(owner).len()
+                        + usize::from(method != ber_tag::primitive::Method::Factory);
+                    self.invoke_platform(
+                        cx,
+                        &mut stack,
+                        arity,
+                        (owner, token),
+                        |cx, args| method.invoke(cx, owner, args),
+                        ber_tag::Failure::raise,
+                    )?;
                 }
                 Op::TagObject(call) => {
-                    let count = call.arguments().len() + usize::from(!call.is_factory());
-                    let start = stack.len().checked_sub(count).ok_or(FAULT)?;
-                    let result = call.invoke(cx, &stack[start..]);
-                    stack.truncate(start);
-                    match result {
-                        Ok(value) => stack.extend(value),
-                        Err(error) => error.raise(cx)?,
-                    }
+                    let arity = call.arguments().len() + usize::from(!call.is_factory());
+                    self.invoke_platform(
+                        cx,
+                        &mut stack,
+                        arity,
+                        (call.owner, call.virtual_token),
+                        |cx, args| call.invoke(cx, args),
+                        ber_tag::Failure::raise,
+                    )?;
                 }
                 Op::BerTag(method) => {
                     let start = stack
@@ -1201,29 +1209,40 @@ impl Program {
                         Err(error) => error.raise(cx)?,
                     }
                 }
-                Op::Signature(owner, method) => {
-                    let start = stack
-                        .len()
-                        .checked_sub(method.arguments(owner).len())
-                        .ok_or(FAULT)?;
-                    let result = method.invoke(owner, cx, &stack[start..]);
-                    stack.truncate(start);
-                    match result {
-                        Ok(value) => stack.extend(value),
-                        Err(error) => error.raise(cx)?,
-                    }
+                Op::Signature(owner, method, token) => {
+                    self.invoke_platform(
+                        cx,
+                        &mut stack,
+                        method.arguments(owner).len(),
+                        (owner, (!method.factory()).then_some(token)),
+                        |cx, args| method.invoke(owner, cx, args),
+                        util::UtilError::raise,
+                    )?;
                 }
                 Op::Cipher(call) => {
-                    let count = call.arity() + usize::from(!call.factory());
-                    let start = stack.len().checked_sub(count).ok_or(FAULT)?;
-                    let result = call.invoke(cx, &stack[start..]);
-                    stack.truncate(start);
-                    match result {
-                        Ok(value) => stack.extend(value),
-                        Err(error) => error.raise(cx)?,
-                    }
+                    self.invoke_platform(
+                        cx,
+                        &mut stack,
+                        call.arity() + usize::from(!call.factory()),
+                        (call.class, (!call.factory()).then_some(call.token)),
+                        |cx, args| call.invoke(cx, args),
+                        util::UtilError::raise,
+                    )?;
                 }
-                Op::SecretKey(owner, method) => {
+                Op::SecretKey(owner, method, token)
+                    if !method.builds()
+                        && !matches!(receiver, Some(Value::Object(id))
+                        if self.interfaces.is_secret_key(cx.objects.get(id).and_then(|obj| obj.class))) =>
+                {
+                    let start = stack
+                        .len()
+                        .checked_sub(1 + method.args().len())
+                        .ok_or(FAULT)?;
+                    let result = cx.invoke_java_interface(owner, token, &stack[start..])?;
+                    stack.truncate(start);
+                    stack.extend(result);
+                }
+                Op::SecretKey(owner, method, _) => {
                     let count = method.args().len() + usize::from(!method.builds());
                     let start = stack.len().checked_sub(count).ok_or(FAULT)?;
                     let result = method.invoke(owner, cx, &stack[start..]);
@@ -1233,18 +1252,15 @@ impl Program {
                         Err(error) => error.raise(cx)?,
                     }
                 }
-                Op::Security(method, _) => {
-                    let start = stack
-                        .len()
-                        .checked_sub(method.arguments().len())
-                        .ok_or(FAULT)?;
-                    let result = method.invoke(cx, &stack[start..]);
-                    stack.truncate(start);
-                    match result {
-                        Ok(Some(value)) => stack.push(value),
-                        Ok(None) => (),
-                        Err(error) => error.raise(cx)?,
-                    }
+                Op::Security(method, _, (owner, token)) => {
+                    self.invoke_platform(
+                        cx,
+                        &mut stack,
+                        method.arguments().len(),
+                        (owner, (!method.is_static()).then_some(token)),
+                        |cx, args| method.invoke(cx, args),
+                        util::UtilError::raise,
+                    )?;
                 }
                 Op::Call([6, token]) => {
                     let nargs = match token {
@@ -1277,6 +1293,10 @@ impl Program {
                 Op::Call([8, 10]) => {
                     let lifetime = match pop()? {
                         Value::Array(id, _) => cx.arrays.get(id).ok_or(FAULT)?.lifetime,
+                        Value::ForeignArray(id, _) => {
+                            cx.library_references.get(id).ok_or(FAULT)?.lifetime()
+                        }
+                        Value::PrivateReference { lifetime, .. } => lifetime,
                         Value::Buffer => Lifetime::Reset,
                         Value::Short(_) | Value::Int(_) | Value::ReturnAddress(_) => {
                             return Err(FAULT);
@@ -1507,6 +1527,8 @@ impl Program {
                     // still forbids requesting a wait-time extension.
                     if cx.no_chaining {
                         cx.apdu_error(ApduError::IllegalUse);
+                    } else if matches!(cx.output, Outgoing::Interrupted(_)) {
+                        cx.apdu_error(ApduError::IoError);
                     }
                 }
                 Op::InBlockSize => {
@@ -1533,6 +1555,17 @@ impl Program {
                 Op::GpSecureChannel(_) => {
                     stack.push(Value::GpSecureChannel(cx.environment.current))
                 }
+                Op::GpSecure(method, iface)
+                    if !matches!(receiver, Some(Value::GpSecureChannel(_))) =>
+                {
+                    let start = stack
+                        .len()
+                        .checked_sub(1 + method.args().len())
+                        .ok_or(FAULT)?;
+                    let result = cx.invoke_java_interface(iface, method as u8, &stack[start..])?;
+                    stack.truncate(start);
+                    stack.extend(result);
+                }
                 Op::GpSecure(method, _) => {
                     let start = stack
                         .len()
@@ -1558,6 +1591,17 @@ impl Program {
                     } else {
                         Value::Null
                     });
+                }
+                Op::GpRegistry(iface, method)
+                    if !matches!(receiver, Some(Value::GpRegistryEntry(_))) =>
+                {
+                    let start = stack
+                        .len()
+                        .checked_sub(1 + method.args().len())
+                        .ok_or(FAULT)?;
+                    let result = cx.invoke_java_interface(iface, method as u8, &stack[start..])?;
+                    stack.truncate(start);
+                    stack.extend(result);
                 }
                 Op::GpRegistry(_, method) => {
                     let start = stack
@@ -1636,7 +1680,12 @@ impl Program {
                     });
                     stack.push(Value::Short(i16::from(registered)));
                 }
-                Op::UiccVolatileArray if cx.installing => {
+                Op::UiccVolatileArray
+                    if cx.installing
+                        || cx.environment.volatile_array_contexts
+                            & (1_u64 << cx.environment.current)
+                            == 0 =>
+                {
                     cx.raised = Some(ExceptionClass::Security);
                 }
                 Op::UiccVolatileArray => {
@@ -1648,8 +1697,13 @@ impl Program {
                             kind: ArrayKind::Byte,
                             lifetime: Lifetime::Reset,
                             global: true,
+                            peer_global: None,
+                            global_elements: Default::default(),
                             read_only: false,
-                            bytes: vec![0; UICC_VOLATILE_BYTES],
+                            bytes: cx.environment.uicc_command_array.map_or_else(
+                                || vec![0; UICC_VOLATILE_BYTES],
+                                |array| array.get().to_vec(),
+                            ),
                         });
                         id
                     });
@@ -1885,16 +1939,21 @@ impl Program {
                         let offset = pop()?.short()?;
                         match pop()? {
                             Value::Null => cx.raised = Some(ExceptionClass::NullPointer),
-                            Value::Array(id, ArrayKind::Short) => {
-                                let array = cx.arrays.get_mut(id).ok_or(FAULT)?;
-                                let offset = usize::from(offset as u16) * 2;
-                                if let Some(out) = array.bytes.get_mut(offset..offset + 4) {
-                                    out.copy_from_slice(&(available as u32).to_be_bytes());
+                            dest @ Value::Array(id, ArrayKind::Short) => {
+                                let array = cx.arrays.get(id).ok_or(FAULT)?;
+                                let start = usize::from(offset as u16);
+                                let end = start + 2;
+                                if array.read_only {
+                                    cx.raised = Some(ExceptionClass::Security);
+                                } else if end > array.bytes.len() / 2 {
+                                    cx.raised = Some(ExceptionClass::ArrayBounds);
+                                } else if cx.reserve_peer_elements(dest, start..end)? {
+                                    let array = &mut cx.arrays[id];
+                                    array.bytes[start * 2..end * 2]
+                                        .copy_from_slice(&(available as u32).to_be_bytes());
                                     if array.lifetime == Lifetime::Persistent {
                                         cx.dirty.set(true);
                                     }
-                                } else {
-                                    cx.raised = Some(ExceptionClass::ArrayBounds);
                                 }
                             }
                             _ => return Err(FAULT),
@@ -1969,15 +2028,30 @@ impl Program {
                     stack.truncate(start);
                     stack.extend(result);
                 }
-                Op::SetExceptionReason(_) | Op::ConstructReasonException(_) => {
+                Op::ConstructReasonException(_) => {
                     let reason = pop()?.short()?;
                     cx.access_exception_reason(pop()?, Some(reason))?;
                 }
-                Op::ExceptionReason(_) => {
-                    let receiver = pop()?;
-                    stack.extend(cx.access_exception_reason(receiver, None)?);
+                Op::UnavailableKeyPairConstructor {
+                    from_keys: true, ..
+                } => {
+                    let private = pop()?;
+                    let public = pop()?;
+                    if private == Value::Null || public == Value::Null {
+                        cx.raised = Some(ExceptionClass::NullPointer);
+                    } else {
+                        cx.raise_with_reason(ExceptionClass::Crypto, 3);
+                    }
                 }
-                Op::UnavailableCryptoFactory { .. } | Op::UnavailableKeyPairConstructor(_) => {
+                Op::UnavailableSharedDomainKey(_) => {
+                    pop()?.short()?;
+                    if pop()? == Value::Null {
+                        cx.raised = Some(ExceptionClass::NullPointer);
+                    } else {
+                        cx.raise_with_reason(ExceptionClass::Crypto, 3);
+                    }
+                }
+                Op::UnavailableCryptoFactory { .. } | Op::UnavailableKeyPairConstructor { .. } => {
                     // No KeyPair, KeyAgreement or externally initialized digest algorithms.
                     // The exception dispatcher clears the operands on entering a handler.
                     cx.raise_with_reason(ExceptionClass::Crypto, 3);
@@ -2073,5 +2147,39 @@ impl Program {
             }
         }
         Err(FAULT)
+    }
+}
+
+impl Execution<'_> {
+    fn invoke_java_interface(
+        &mut self,
+        iface: u16,
+        token: u8,
+        args: &[Value],
+    ) -> Exec<Option<Value>> {
+        let (&receiver, parameters) = args.split_first().ok_or(FAULT)?;
+        if let Value::Shared(reference) = receiver {
+            return self.invoke_peer_interface(reference, iface, token, parameters);
+        }
+        if let Some(&index) = self
+            .interface_targets(receiver, iface)
+            .and_then(|methods| methods.get(usize::from(token)))
+        {
+            return self.invoke(self.internal_methods.get(index).ok_or(FAULT)?, args);
+        }
+        let Value::Object(id) = receiver else {
+            return Err(FAULT);
+        };
+        let class = self.objects.get(id).and_then(|o| o.class).ok_or(FAULT)?;
+        let table = self.environment.interfaces.ok_or(FAULT)?;
+        let (owner, slots) = table.library_interface_slots(class, iface).ok_or(FAULT)?;
+        let token = *slots.get(usize::from(token)).ok_or(FAULT)?;
+        let (class, slot) = table.dispatch_slot(class, owner, token).ok_or(FAULT)?;
+        if let Some(&index) = table.helper_virtuals.get(&(class, slot)) {
+            self.invoke(self.internal_methods.get(index).ok_or(FAULT)?, args)
+        } else {
+            let (_, _, _, method) = table.library_virtual(class, slot).ok_or(FAULT)?;
+            self.invoke_library(method, args)
+        }
     }
 }

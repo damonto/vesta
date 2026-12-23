@@ -13,6 +13,7 @@ impl Card {
         self.transmit_with(raw, &mut Unsupported)
     }
     pub fn transmit_with(&mut self, raw: &[u8], rsp: &mut impl CardBackend) -> Vec<u8> {
+        self.uicc_command_array.set([0; 256]);
         let mut response = self.dispatch(raw, rsp);
         self.reconcile_ber_transfers();
         if self.powered && !self.port.awaiting_first_apdu && !self.port.file_updates.is_empty() {

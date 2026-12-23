@@ -108,7 +108,7 @@ pub(super) fn store_gp_result(
         i16::try_from(bytes.len()).map_err(|_| UtilError::Raised(ExceptionClass::ArrayBounds))?;
     let span = range(offset, count, write(dest, cx.buffer, cx.arrays)?.len())?;
     if !cx
-        .reserve_gp_bytes(dest, span.clone())
+        .reserve_peer_elements(dest, span.clone())
         .map_err(|_| UtilError::InvalidArguments)?
     {
         return Ok(None);

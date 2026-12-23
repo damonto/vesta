@@ -212,7 +212,7 @@ pub(super) fn link(
     while !class_data.is_empty() {
         let offset = u16::try_from(class_size - class_data.len()).map_err(|_| Error::Encoding)?;
         if class_data[0] & 0x80 != 0 {
-            if offset >= 0x8000 {
+            if !classes.is_empty() || offset >= 0x8000 {
                 return Err(Error::Encoding);
             }
             let (parents, _) = read_interface(
@@ -523,6 +523,9 @@ pub(super) fn link(
             }
             if class.token != 0xff && field[1] & 5 != 0 {
                 field_offsets.insert(field[0], usize::from(offset));
+                if field[1] & 0x10 != 0 {
+                    exported_class.final_static_fields.insert(field[0]);
+                }
                 if field[1] & 4 != 0 {
                     exported_class.protected_static_fields.insert(field[0]);
                 }
@@ -633,6 +636,7 @@ pub(super) fn link(
             && (!exported_class.constructors.is_empty()
                 || !exported_class.protected_fields.is_empty()
                 || !exported_class.protected_static_fields.is_empty()
+                || !exported_class.final_static_fields.is_empty()
                 || !exported_class.protected_statics.is_empty()
                 || class.methods.iter().any(|m| m[1] & 0x88 == 0)
                 || referenced_types.contains(&class.offset))
@@ -1007,12 +1011,13 @@ pub(super) fn link(
     fields.sort_unstable_by_key(|f| f.0);
     let initial = image.values(&fields)?;
     let mut field_exports = BTreeMap::new();
-    let mut export = component(10)?;
-    let class_count = usize::from(bytes(&mut export, 1)?[0]);
-    if class_count != public.len() {
-        return Err(Error::Encoding);
-    }
-    for index in 0..class_count {
+    // §6.13 assigns one Export entry per public class or interface.
+    let mut export = match components[10] {
+        Some([count, entries @ ..]) if *count > 0 && usize::from(*count) == public.len() => entries,
+        None if public.is_empty() => &[],
+        _ => return Err(Error::Encoding),
+    };
+    for index in 0..public.len() {
         let token = index as u8;
         let (class, field_offsets, offsets) = public.get(&token).ok_or(Error::Encoding)?;
         if word(&mut export)? != usize::from(*class)
@@ -1192,7 +1197,9 @@ pub(super) fn link(
                         {
                             return wide.consume(offset + relative);
                         }
-                        (0x91, Some([1, pkg, 0, 0])) if *pkg == lang => {
+                        (0x8f | 0x91, Some([1, pkg, 0, 0])) | (0x8c, Some([6, pkg, 0, 0]))
+                            if *pkg == lang =>
+                        {
                             return wide.consume(offset + relative);
                         }
                         (0x8c, Some([6, pkg, parent, 0]))
@@ -1279,6 +1286,9 @@ pub(super) fn link(
                             let address = u16::from_be_bytes([*hi, *lo]);
                             let &(class, flags, _) =
                                 field_declarations.get(&address).ok_or(Error::Encoding)?;
+                            if *opcode >= 0x7f && flags & 0x10 != 0 && class != owner {
+                                return Err(Error::Encoding);
+                            }
                             (class, flags)
                         }
                         _ => return Err(Error::Unsupported),
@@ -1294,13 +1304,6 @@ pub(super) fn link(
                 exports.push(((class, method[0]), entry, descriptor, method[1]));
             }
         }
-    }
-    if exports.is_empty()
-        && field_exports.is_empty()
-        && exported_classes.is_empty()
-        && type_only_exports.is_empty()
-    {
-        return Err(Error::Encoding);
     }
     if next != body.len() || !narrow.deltas.is_empty() || !wide.deltas.is_empty() {
         return Err(Error::Encoding);
@@ -1475,6 +1478,37 @@ mod tests {
         let mut load = required(&mut application, 0xa1).unwrap();
         required(&mut load, 0x4f).unwrap();
         parse_components(required(&mut load, 0xc4).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn executable_library_orders_interfaces_before_classes() {
+        for interface_first in [true, false] {
+            let mut caps = components(include_bytes!(
+                "../../../vesta-testkit/fixtures/javacard/scalar-library.der"
+            ));
+            let mut classes = caps.standard[6].unwrap().to_vec();
+            let interface_offset = if interface_first { 0 } else { classes.len() };
+            classes.insert(interface_offset, 0x80); // Package-visible marker.
+            let mut descriptor = caps.standard[11].unwrap().to_vec();
+            descriptor[0] += 1;
+            descriptor[4] = u8::from(interface_first);
+            descriptor.splice(1..1, [0xff, 0xc0, 0, interface_offset as u8, 0, 0, 0, 0, 0]);
+            let mut exports = caps.standard[10].unwrap().to_vec();
+            exports[2] = u8::from(interface_first);
+            let mut directory = caps.standard[2].unwrap().to_vec();
+            directory[10..12].copy_from_slice(&(classes.len() as u16).to_be_bytes());
+            directory[20..22].copy_from_slice(&(descriptor.len() as u16).to_be_bytes());
+            caps.standard[2] = Some(&directory);
+            caps.standard[6] = Some(&classes);
+            caps.standard[10] = Some(&exports);
+            caps.standard[11] = Some(&descriptor);
+            let linked = super::super::library::link(&caps, &[]);
+            if interface_first {
+                linked.unwrap();
+            } else {
+                assert_eq!(linked.err(), Some(Error::Encoding));
+            }
+        }
     }
 
     #[test]

@@ -74,3 +74,50 @@ fn install_task_checks_the_identity_selected_by_register() {
         assert_eq!(restored.applets[0].aid(), expected);
     }
 }
+
+#[test]
+fn toolkit_profile_download_exposes_the_volatile_array_in_the_triggered_context() {
+    let mut image = base();
+    let end = image.split_off(image.len() - 9);
+    image.extend(include_bytes!("fixtures/volatile-callback.der"));
+    image.extend(end);
+    let profile = vesta_profile::install(&image).unwrap();
+    let applet = &profile.applets[0];
+    let read = || applet.process(&[0x80, 0x40, 0, 0, 4], false);
+    assert_eq!(read(), Ok(vec![0, 0, 1, 0]));
+    let session = vesta_profile::AppletSession {
+        terminal_profile: &[1],
+        ..vesta_profile::ApduTransport::T0.into()
+    };
+    assert_eq!(applet.profile_download(session), Some(Ok(())));
+    assert_eq!(read(), Ok(vec![1, 0, 1, 0]));
+}
+
+#[test]
+fn siblings_share_one_uicc_volatile_array_within_an_apdu() {
+    let mut bytes = base();
+    let end = bytes.split_off(bytes.len() - 9);
+    bytes.extend(include_bytes!(
+        "fixtures/volatile-siblings/volatile-relay.der"
+    ));
+    bytes.extend(include_bytes!(
+        "fixtures/volatile-siblings/volatile-siblings.der"
+    ));
+    bytes.extend(end);
+    let mut profile = vesta_profile::install(&bytes).unwrap();
+    let (peers, files) = profile.applet_files();
+    let session = vesta_profile::AppletSession {
+        writable_files: Some(&files),
+        ..vesta_profile::ApduTransport::T0.into()
+    };
+    for case in [1, 0, 2] {
+        let mut command = vec![0x80, 0x40, case, 0, peers[1].aid().len() as u8];
+        command.extend(peers[1].aid());
+        command.push(1);
+        let answer = peers[0]
+            .process_with_transport(&command, false, session)
+            .unwrap();
+        assert_eq!(answer.completion, Ok(()));
+        assert_eq!(answer.data, [42]);
+    }
+}

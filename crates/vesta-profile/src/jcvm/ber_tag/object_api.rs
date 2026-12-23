@@ -33,6 +33,7 @@ enum Operation {
 pub(in crate::jcvm) struct Call {
     pub(in crate::jcvm) owner: u16,
     op: Operation,
+    pub(in crate::jcvm) virtual_token: Option<u8>,
 }
 
 impl Call {
@@ -58,6 +59,7 @@ impl Call {
         Ok(Self {
             owner: u16::from_be_bytes([package, class]),
             op,
+            virtual_token: (!factory).then_some(token),
         })
     }
 

@@ -100,6 +100,7 @@ pub(super) enum TransactionAction {
 }
 
 struct PeerContinuation {
+    caller_arrays: Vec<(usize, usize)>,
     library_references: Vec<super::library_fields::ReferenceRoot>,
     frames: Vec<super::SuspendedFrame>,
     reasons: [u16; ExceptionClass::REASON_SLOTS],
@@ -311,6 +312,7 @@ pub(super) struct CallState<'a> {
     static_words: Option<&'a mut BTreeMap<usize, i16>>,
     pub(super) install_storage: Option<&'a dyn crate::WritableFiles>,
     pub(super) library_fields: super::library_fields::Pending,
+    pub(super) global_array_owner: usize,
     pub previous: Option<usize>,
     selected_context: bool,
     pub budget: Option<i16>,
@@ -533,6 +535,7 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
             )
             | Op::CurrentApdu
             | Op::Call([10, 1..=17]) // APDU instance methods
+            | Op::UiccVolatileArray
             | Op::CurrentBuffer
             | Op::ByteLoad
             | Op::ByteStore
@@ -565,6 +568,7 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
             | Op::LookupCvm(_)
             | Op::LookupGlobalService(_)
             | Op::SetAtrHistBytes
+            | Op::UnavailableSharedDomainKey(_)
             | Op::UnavailableCryptoFactory { .. }
             | Op::Cipher(_)
             | Op::Signature(..)
@@ -627,11 +631,10 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
                 _
             )
             | Op::InspectCla(_)
-            | Op::ExceptionReason(_)
             | Op::FrameworkReason { write: false, .. }
             | Op::ClaChannel
             | Op::Call([22, 1 | 2]) // SensitiveArrays property and platform capability queries
-            | Op::Call([8, 0..=3 | 5..=11 | 17 | 19 | 20 | 24 | 25] | [6, 1 | 2 | 4] | [16, 0 | 4 | 5])
+            | Op::Call([8, 0..=3 | 5..=11 | 16 | 17 | 19..=22 | 24 | 25] | [6, 1 | 2 | 4] | [16, 0 | 4 | 5])
             | Op::Equals {
                 dispatch: super::EqualsDispatch::Super,
                 ..
@@ -643,7 +646,7 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
             | Op::StaticInt { .. }
             | Op::Field { write: false, .. }
             | Op::Field { ty: super::FieldType::Helper(_) | super::FieldType::Object, .. }
-    ) || matches!(op, Op::Security(method, _) if method.peer_callable())
+    ) || matches!(op, Op::Security(method, _, _) if method.peer_callable())
         || matches!(op, Op::TagObject(call) if call.reads_object())
         || matches!(op, Op::StaticField { ty, write: false, .. } if ty.array_kind().is_some())
         || matches!(op, Op::Field { ty, .. } | Op::StaticField { ty, .. } if !ty.reference())
@@ -706,6 +709,19 @@ impl super::Program {
                 callers[slot].push(*parent);
             }
         }
+        // Calls through a native exception superclass can reach a local override.
+        let reason_slots: Vec<_> = slots
+            .iter()
+            .filter_map(|(&(class, token), &slot)| {
+                if class < 0x8000 || token != 1 {
+                    return None;
+                }
+                Some((
+                    interfaces.platform_exception_class(class)?.method_type(),
+                    slot,
+                ))
+            })
+            .collect();
         let mut unsupported = Vec::new();
         for (i, method) in methods.iter().enumerate() {
             if !method.peer_callable {
@@ -721,23 +737,16 @@ impl super::Program {
                         virtual_call: true,
                     } => {
                         use super::MethodType;
-                        let class = match owner {
-                            MethodType::Helper(class) => *class,
-                            MethodType::CardException | MethodType::CardRuntimeException => {
-                                let package = interfaces.framework.ok_or(crate::Error::Encoding)?;
-                                u16::from_be_bytes([
-                                    package,
-                                    if *owner == MethodType::CardException {
-                                        4
-                                    } else {
-                                        5
-                                    },
-                                ])
+                        let MethodType::Helper(class) = owner else {
+                            for &(ty, slot) in &reason_slots {
+                                if ty.exception_ancestors().any(|ancestor| ancestor == *owner) {
+                                    callers[slot].push(i);
+                                }
                             }
-                            _ => return Err(crate::Error::Encoding),
+                            continue;
                         };
                         let Some(&slot) = interfaces
-                            .platform_dispatch_slot(class, 1)
+                            .platform_dispatch_slot(*class, 1)
                             .and_then(|key| slots.get(&key))
                         else {
                             continue;
@@ -844,7 +853,7 @@ impl Execution<'_> {
             Op::Call([6, 3] | [8, 22]) => 3,
             Op::Call([6, 5]) => 5,
             Op::TagObject(call) => call.arguments().len() + usize::from(!call.is_factory()),
-            Op::TlvObject(owner, method) => {
+            Op::TlvObject(owner, method, _) => {
                 method.arguments(*owner).len()
                     + usize::from(*method != super::ber_tag::primitive::Method::Factory)
             }
@@ -856,9 +865,9 @@ impl Execution<'_> {
             }
             Op::Geo(call) => call.arity() + usize::from(!call.factory()),
             Op::Cipher(call) => call.arity() + usize::from(!call.factory()),
-            Op::Signature(owner, method) => method.arguments(*owner).len(),
-            Op::SecretKey(_, method) => method.args().len() + usize::from(!method.builds()),
-            Op::Security(method, _) => method.arguments().len(),
+            Op::Signature(owner, method, _) => method.arguments(*owner).len(),
+            Op::SecretKey(_, method, _) => method.args().len() + usize::from(!method.builds()),
+            Op::Security(method, _, _) => method.arguments().len(),
             Op::Pin(method, _) => method.arguments().len() + 1,
             Op::BerTag(method) => method.arguments().len(),
             Op::String(method) => method.signature().len() - 1,
@@ -882,7 +891,8 @@ impl Execution<'_> {
             args
         };
         args.iter().any(|arg| {
-            if matches!(arg, Value::ForeignArray(..))
+            if matches!(arg, Value::PrivateReference { .. })
+                || matches!(arg, Value::ForeignArray(..))
                 || (matches!(arg, Value::ForeignObject(_))
                     && matches!(op, Op::TypeCheck { .. } | Op::Throw))
             {
@@ -902,11 +912,39 @@ impl Execution<'_> {
         })
     }
 
+    pub(super) fn private_reference(&self, value: Value) -> Exec<Value> {
+        let (ty, id) = value.persistent_reference(self.pins).ok_or(FAULT)?;
+        let owner = u8::try_from(self.environment.current).map_err(|_| FAULT)?;
+        let lifetime = match value {
+            Value::Array(id, _) => self.arrays.get(id).ok_or(FAULT)?.lifetime,
+            _ => super::Lifetime::Persistent,
+        };
+        Ok(Value::PrivateReference {
+            owner,
+            word: super::pack_object(ty, id).ok_or(FAULT)?,
+            lifetime,
+        })
+    }
+
     /// Platform-owned references cross directly. Preserve the owner of each applet reference.
     /// Convert an object back to its local representation on returning to its owner.
-    fn value_for_peer(&self, value: Value, destination: usize) -> Exec<Value> {
+    pub(super) fn value_for_peer(&self, value: Value, destination: usize) -> Exec<Value> {
+        if let Value::PrivateReference { owner, word, .. } = value {
+            return if usize::from(owner) == destination {
+                Value::unpack_reference(word).ok_or(FAULT)
+            } else {
+                Ok(value)
+            };
+        }
+        if let Value::Array(id, kind) = value {
+            return match self.arrays.get(id).ok_or(FAULT)?.peer_global {
+                Some(caller) => Ok(Value::Array(caller, kind)),
+                None => self.private_reference(value),
+            };
+        }
         let reference = match value {
             Value::Null
+            | Value::Buffer
             | Value::Short(_)
             | Value::Int(_)
             | Value::Aid(_)
@@ -917,8 +955,9 @@ impl Execution<'_> {
             Value::Shared(reference) => reference,
             Value::This | Value::Object(_) => {
                 let table = self.environment.interfaces.ok_or(FAULT)?;
-                self.interface_targets(value, table.shareable)
-                    .ok_or(FAULT)?;
+                if self.interface_targets(value, table.shareable).is_none() {
+                    return self.private_reference(value);
+                }
                 let mut reference =
                     Reference::applet(u8::try_from(self.environment.current).map_err(|_| FAULT)?);
                 if let Value::Object(id) = value {
@@ -1035,9 +1074,9 @@ impl Execution<'_> {
             .then_some(destination)
     }
 
-    /// Reserve every affected element before a GP API bulk write. A caught
+    /// Reserve every affected element before an API bulk write. A caught
     /// BUFFER_FULL must leave both the destination and the commit capacity intact.
-    pub(super) fn reserve_gp_bytes(
+    pub(super) fn reserve_peer_elements(
         &mut self,
         dest: Value,
         span: core::ops::Range<usize>,
@@ -1045,7 +1084,7 @@ impl Execution<'_> {
         let Some(call) = &self.delegated else {
             return Ok(true);
         };
-        if !matches!(dest, Value::Array(_, super::ArrayKind::Byte)) {
+        if !matches!(dest, Value::Array(..)) {
             return Ok(true);
         }
         let checkpoint = call.budget.map(|budget| {
@@ -1090,7 +1129,11 @@ impl Execution<'_> {
         };
         let array = self.arrays.get(id).ok_or(FAULT)?;
         let width = array.kind.width();
-        if array.read_only || index >= array.bytes.len() / width {
+        if self.volatile_array == Some(id)
+            || array.peer_global.is_some()
+            || array.read_only
+            || index >= array.bytes.len() / width
+        {
             return Ok(true);
         }
         let slot = index * width;
@@ -1468,13 +1511,15 @@ impl Execution<'_> {
                     self.abort_transaction()?;
                     let clear = |v: &mut Value| {
                         let allocation = match *v {
+                            Value::Array(slot, _) => saved
+                                .caller_arrays
+                                .iter()
+                                .find(|(_, old)| *old == slot)
+                                .map(|(caller, _)| super::Allocation::Array(*caller)),
                             Value::Object(id) => Some(super::Allocation::PeerObject(owner, id)),
-                            Value::Shared(reference)
-                                if usize::from(reference.owner) == self.environment.current =>
-                            {
-                                reference.local_value().allocation()
+                            Value::PrivateReference { .. } | Value::Shared(_) => {
+                                v.allocation_in(self.environment.current)
                             }
-                            Value::Shared(_) => v.allocation(),
                             _ => None,
                         };
                         if allocation.is_some_and(|a| self.deleted.contains(&a)) {
@@ -1529,7 +1574,31 @@ impl Execution<'_> {
             self.raised = Some(ExceptionClass::Security);
             return Ok(None);
         }
+        if same_package {
+            for arg in args {
+                if let Value::Array(slot, _) = *arg {
+                    let array = self.arrays.get(slot).ok_or(FAULT)?;
+                    if !array.global
+                        && !array.read_only
+                        && slot >= client.interfaces.static_arrays.len()
+                        && !self.deleted.contains(&super::Allocation::Array(slot))
+                        && self.publish_array(slot)?.is_none()
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        let outer_heap_owner = self.global_array_owner();
+        let next_caller_slot = self.arrays.len();
+        let mut new_volatile = None;
+        let caller_capacity = (
+            super::MAX_ARRAYS.saturating_sub(self.application_array_count()),
+            self.available_data(super::Lifetime::Reset),
+        );
         let mut caller_updates = Vec::new();
+        let mut returned_package_array = None;
+        let mut global_slots = Vec::new();
         let mut locked = core::mem::take(&mut self.foreign_statics);
         if let Some(grant) = env
             .grant
@@ -1542,15 +1611,73 @@ impl Execution<'_> {
         let result = server.peer_method(|package, heap, dirty, getter| {
             let program = &package.program;
             let interfaces = &package.interfaces;
-            let translate_args = |reference: Reference| -> Exec<Vec<Value>> {
+            // An authorized sibling sees the same runtime-designated array even when
+            // the caller did not pass its reference in the Java argument list.
+            let mut map_global = |id: usize, source: &super::HeapArray| match global_slots
+                .iter()
+                .find(|(caller, _)| *caller == id)
+            {
+                Some(&(_, peer)) => peer,
+                None => {
+                    let mut view = source.clone();
+                    view.peer_global = Some(id);
+                    let slot = match heap
+                        .arrays
+                        .iter()
+                        .position(|a| a.peer_global == Some(usize::MAX))
+                    {
+                        Some(i) => {
+                            heap.arrays[i] = view;
+                            i
+                        }
+                        None => {
+                            heap.arrays.push(view);
+                            heap.arrays.len() - 1
+                        }
+                    };
+                    global_slots.push((id, slot));
+                    slot
+                }
+            };
+            if let Some(saved) = continuation.as_ref() {
+                for &(id, _) in &saved.caller_arrays {
+                    if self.arrays[id].global || self.arrays[id].read_only {
+                        map_global(id, &self.arrays[id]);
+                    }
+                }
+            }
+            let peer_volatile = self
+                .volatile_array
+                .filter(|_| env.volatile_array_contexts & (1_u64 << owner) != 0)
+                .map(|id| map_global(id, &self.arrays[id]));
+            let mut sibling_args = Vec::new();
+            let mut translate_args = |reference: Reference| -> Exec<Vec<Value>> {
                 let mut translated = Vec::with_capacity(args.len() + 1);
                 translated.push(reference.local_value());
                 for &arg in args {
-                    translated.push(self.value_for_peer(arg, owner)?);
+                    if let Value::Array(id, kind) = arg {
+                        if self.deleted.contains(&super::Allocation::Array(id)) {
+                            translated.push(Value::Null);
+                            continue;
+                        }
+                        let source = self.arrays.get(id).ok_or(FAULT)?;
+                        let value = if source.global || same_package && source.read_only {
+                            Value::Array(map_global(id, source), kind)
+                        } else if same_package {
+                            // Resolve the caller's package identity once the server owns its frame.
+                            sibling_args.push((translated.len(), id, kind));
+                            arg
+                        } else {
+                            self.private_reference(arg)?
+                        };
+                        translated.push(value);
+                    } else {
+                        translated.push(self.value_for_peer(arg, owner)?);
+                    }
                 }
                 Ok(translated)
             };
-            let (index, args) = match method {
+            let (index, mut args) = match method {
                 Method::Getter(parameter) => (
                     getter,
                     alloc::vec![
@@ -1662,8 +1789,26 @@ impl Execution<'_> {
                     }
                 }
             }
+            // The caller owns its heap borrow for the whole SIO invocation. Charge its
+            // live usage directly, including any installation still in progress.
+            let available_memory = env.instance_memory_pool.map(|pool| {
+                let limits = env.grant.map(|grant| grant.limit()).unwrap_or_default();
+                let mut used = env.quota.charge(self.usage(self.heap_payload()));
+                if !env.quota.specified() {
+                    used.nonvolatile = limits.nonvolatile.map_or(0, |_| used.nonvolatile);
+                    used.volatile = limits.volatile.map_or(0, |_| used.volatile);
+                }
+                for (i, applet) in env.peer_applets.iter().enumerate() {
+                    if i != owner && i != env.current {
+                        used = used.saturating_add(applet.memory_charge());
+                    }
+                }
+                pool.checked_sub(used)
+                    .unwrap_or(crate::security_domain::LoadMemory::ZERO)
+            });
             let environment = AppletEnvironment {
                 cold_atr_history: env.cold_atr_history,
+                uicc_command_array: env.uicc_command_array,
                 entropy: env.entropy,
                 card_reset_privilege: server.has_card_reset(),
                 gp_channel: env.gp_channel,
@@ -1676,12 +1821,19 @@ impl Execution<'_> {
                 resources: Some(&package.resources),
                 grant: Some(&server.grant),
                 quota: server.quota,
+                available_memory,
+                instance_memory_pool: env.instance_memory_pool,
+                file_growth: env
+                    .writable_files
+                    .and_then(|f| f.file_growth())
+                    .unwrap_or(env.file_growth),
                 suci_owner: server.security_domain(),
                 gp_domain: server.associated_security_domain(),
                 content_state: Some(&server.content_state),
                 installing_package: env.installing_package,
                 current: owner,
                 selected_applet: env.selected_applet,
+                volatile_array_contexts: env.volatile_array_contexts,
                 other_channels: env.other_channels,
                 shareable_servers: env.shareable_servers,
                 extended_length: env.extended_length,
@@ -1698,13 +1850,34 @@ impl Execution<'_> {
             // APDU.getCurrentAPDUBuffer is available only during process in
             // the selected package, including a callback to a sibling instance.
             let has_current_apdu = self.processing && selected_context && !self.in_remote_method;
-            let buffer = if has_current_apdu {
-                &mut *self.buffer
-            } else {
-                &mut []
-            };
+            let buffer = &mut *self.buffer;
             let mut frame =
                 program.instance_execution(heap, dirty, environment, buffer, self.channel);
+            frame.volatile_array = peer_volatile;
+            frame.peer_global_capacity = Some(caller_capacity);
+            let mut sibling_slots = Vec::new();
+            for (index, slot, kind) in sibling_args {
+                let peer = if slot < interfaces.static_arrays.len() {
+                    slot
+                } else {
+                    let key = *pending_package_arrays[slot]
+                        .package_id
+                        .as_deref()
+                        .ok_or(FAULT)?;
+                    let Some(Value::Array(id, _)) = frame.import_array(key, kind)? else {
+                        if let Some(exception) = frame.raised {
+                            exception.copy_peer_reason(&frame.reasons, &mut self.reasons);
+                            self.raised = Some(exception);
+                        }
+                        return Ok(None);
+                    };
+                    server.peer_collection_pending.set(true);
+                    id
+                };
+                sibling_slots.push((slot, peer));
+                args[index] = Value::Array(peer, kind);
+            }
+            let first_new_array = frame.arrays.len();
             frame.processing = has_current_apdu;
             // MANAGE CHANNEL can select or deselect on a channel other
             // than the one on which the terminal sent the command.
@@ -1712,6 +1885,9 @@ impl Execution<'_> {
             // APDU.waitExtension observes the transfer mode of the current command
             // even when a Shareable service in another context requests it.
             frame.no_chaining = self.no_chaining;
+            if let super::Outgoing::Interrupted(state) = self.output {
+                frame.output = super::Outgoing::Interrupted(state);
+            }
             if let Method::Interface(_, interface, token) = method {
                 let signature = interfaces.methods.get(&(interface, token)).ok_or(FAULT)?;
                 if signature.arguments.len() != args.len()
@@ -1764,6 +1940,7 @@ impl Execution<'_> {
                 static_words,
                 selected_context,
                 install_storage: self.installing.then_some(env.writable_files).flatten(),
+                global_array_owner: outer_heap_owner,
                 previous: switch_context.then_some(env.current),
                 budget: self.transaction.as_ref().map(|tx| tx.unused_capacity),
                 changes: self
@@ -1797,7 +1974,32 @@ impl Execution<'_> {
             if !matches!(method, Method::Getter(_)) {
                 frame.crypto_slots = core::mem::take(&mut self.crypto_slots);
             }
-            let result = if let Some(saved) = continuation.take() {
+            let result = if let Some(mut saved) = continuation.take() {
+                for value in saved
+                    .frames
+                    .iter_mut()
+                    .flat_map(|f| {
+                        f.locals
+                            .iter_mut()
+                            .flatten()
+                            .chain(&mut f.stack)
+                            .chain(&mut f.entry_receiver)
+                    })
+                    .chain(saved.sensitive.iter_mut().map(|(_, v)| v))
+                {
+                    if let Value::Array(id, _) = value {
+                        if let Some(&(caller, _)) =
+                            saved.caller_arrays.iter().find(|(_, old)| old == id)
+                        {
+                            *id = global_slots
+                                .iter()
+                                .chain(&sibling_slots)
+                                .find(|(src, _)| *src == caller)
+                                .ok_or(FAULT)?
+                                .1;
+                        }
+                    }
+                }
                 frame.reasons = saved.reasons;
                 frame.library_references = saved.library_references;
                 frame.sensitive_result = saved.sensitive;
@@ -1811,6 +2013,19 @@ impl Execution<'_> {
             } else {
                 frame.invoke(target, &args)
             };
+            // Global arrays created in a peer are rooted in the outer JCRE entry.
+            // Publish before a transaction boundary so abort observes the allocation time.
+            let mut next = next_caller_slot;
+            for (slot, array) in frame.arrays.iter_mut().enumerate().skip(first_new_array) {
+                if array.global {
+                    array.peer_global = Some(next);
+                    global_slots.push((next, slot));
+                    if frame.volatile_array == Some(slot) {
+                        new_volatile = Some(next);
+                    }
+                    next += 1;
+                }
+            }
             if matches!(method, Method::Getter(_)) {
                 for (slot, (&before, &after)) in self
                     .one_shot_generation
@@ -1844,6 +2059,19 @@ impl Execution<'_> {
                 self.no_chaining = frame.no_chaining;
             }
             self.remaining = frame.remaining;
+            // Publish a sibling's return value while the peer transaction journal
+            // is still attached. The caller imports it after both heaps are released.
+            if let Ok(Some(Value::Array(slot, kind))) = result {
+                let array = &frame.arrays[slot];
+                if same_package
+                    && slot >= interfaces.static_arrays.len()
+                    && !array.global
+                    && !array.read_only
+                    && frame.raised.is_none()
+                {
+                    returned_package_array = frame.publish_array(slot)?.map(|key| (key, kind));
+                }
+            }
             let state = frame.delegated.take().ok_or(FAULT)?;
             for (id, offset) in state.touched_elements {
                 let array = frame.arrays.get(id).ok_or(FAULT)?;
@@ -1897,6 +2125,7 @@ impl Execution<'_> {
                 }
                 *continuation = Some(PeerContinuation {
                     _pins: pins,
+                    caller_arrays: global_slots.iter().chain(&sibling_slots).copied().collect(),
                     library_references: frame.library_references,
                     frames: frame.suspended_frames,
                     reasons: frame.reasons,
@@ -1918,15 +2147,57 @@ impl Execution<'_> {
                 self.exception_from_applet = frame.exception_from_applet;
                 return Ok(None);
             }
-            result?
+            let result = result?;
+            if let Some(Value::Array(peer, _)) = result {
+                if same_package && peer < interfaces.static_arrays.len() {
+                    return Ok(result);
+                }
+                if returned_package_array.is_some() {
+                    return Ok(None);
+                }
+            }
+            result
                 .map(|value| frame.value_for_peer(value, env.current))
                 .transpose()
         });
+        if !global_slots.is_empty() {
+            server
+                .peer_method(|_, heap, _, _| {
+                    for (id, slot) in global_slots {
+                        if id >= next_caller_slot {
+                            let mut array = core::mem::take(&mut heap.arrays[slot]);
+                            array.peer_global = None;
+                            self.arrays.push(array);
+                        } else {
+                            self.arrays[id].bytes = core::mem::take(&mut heap.arrays[slot].bytes);
+                            self.arrays[id].global_elements =
+                                core::mem::take(&mut heap.arrays[slot].global_elements);
+                        }
+                        heap.arrays[slot].peer_global = Some(usize::MAX);
+                    }
+                    while heap
+                        .arrays
+                        .last()
+                        .is_some_and(|a| a.peer_global == Some(usize::MAX))
+                    {
+                        heap.arrays.pop();
+                    }
+                    server.peer_collection_pending.set(true);
+                })
+                .ok_or(FAULT)?;
+        }
+        if new_volatile.is_some() {
+            self.volatile_array = new_volatile;
+        }
         for (id, offset, width, bytes) in caller_updates {
             self.arrays[id].bytes[offset..offset + width].copy_from_slice(&bytes[..width]);
         }
         self.foreign_statics = locked;
-        result.ok_or(FAULT)?
+        let value = result.ok_or(FAULT)??;
+        if let Some((key, kind)) = returned_package_array {
+            return self.import_array(key, kind);
+        }
+        Ok(value)
     }
 }
 
@@ -1941,14 +2212,16 @@ mod tests {
         let (base, middle, child, sibling) = (10, 20, 30, 40);
         let table = InterfaceTable {
             framework: Some(0x80),
+            sim_toolkit_package: Some(0x81),
             helper_parents: [
                 (base, 0x8004),
                 (middle, base),
                 (child, middle),
                 (sibling, base),
+                (50, 0x8107),
             ]
             .into(),
-            helper_virtuals: [((child, 1), 0), ((sibling, 1), 1)].into(),
+            helper_virtuals: [((child, 1), 0), ((sibling, 1), 1), ((50, 1), 0)].into(),
             ..Default::default()
         };
         let method = |op| {
@@ -1971,6 +2244,8 @@ mod tests {
             method(read(MethodType::Helper(sibling), true)),
             method(read(MethodType::Helper(child), false)),
             method(read(MethodType::CardRuntimeException, true)),
+            method(read(MethodType::ToolkitException, true)),
+            method(read(MethodType::IsoException, true)),
             method(Op::FrameworkReason {
                 owner: MethodType::CardException,
                 write: true,
@@ -1980,7 +2255,7 @@ mod tests {
         Program::link_peer_calls(&mut methods, &table).unwrap();
         assert_eq!(
             methods.map(|m| m.peer_callable),
-            [false, true, false, false, true, true, true, false]
+            [false, true, false, false, true, true, false, false, true, false]
         );
     }
 
@@ -2069,6 +2344,125 @@ mod tests {
     }
 
     #[test]
+    fn peer_queries_available_memory_in_the_servers_context() {
+        use super::super::{
+            Entry, InstanceFields, Invocation, MethodSignature, MethodType, Program,
+        };
+        use crate::security_domain::MemoryQuota;
+
+        let method = Program::link(
+            Entry::Method(MethodSignature {
+                invocation: Invocation::Static,
+                arguments: [MethodType::Short].into(),
+                result: Some(MethodType::Short),
+            }),
+            &[1, 0x10, 0x1c, 0x8d, 0, 0, 0x78],
+            &[[6, 0x80, 8, 16]],
+            0x80,
+            0,
+            0,
+        )
+        .unwrap();
+        assert!(method.peer_callable);
+        let dirty = false.into();
+        let heap = InstanceFields {
+            slots: &[],
+            arrays: &mut Vec::new(),
+            objects: &mut Vec::new(),
+            engines: &mut Vec::new(),
+            pins: &mut Vec::new(),
+        };
+        let mut frame = method.instance_execution(
+            heap,
+            &dirty,
+            AppletEnvironment {
+                quota: MemoryQuota {
+                    volatile: Some(73),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            &mut [],
+            0,
+        );
+        assert!(matches!(
+            frame.invoke(&method, &[Value::Short(1)]),
+            Ok(Some(Value::Short(73)))
+        ));
+        assert!(matches!(
+            frame.invoke(&method, &[Value::Short(3)]),
+            Ok(None)
+        ));
+        assert_eq!(frame.raised, Some(ExceptionClass::System));
+        assert_eq!(frame.reasons[ExceptionClass::System as usize], 1);
+    }
+
+    #[test]
+    fn peer_memory_query_reserves_both_output_words_before_writing() {
+        use super::super::{
+            ArrayKind, Entry, HeapArray, InstanceFields, Invocation, MethodSignature, MethodType,
+            Program,
+        };
+        let program = Program::link(
+            Entry::Method(MethodSignature {
+                invocation: Invocation::Static,
+                arguments: [MethodType::ShortArray].into(),
+                result: None,
+            }),
+            &[3, 0x10, 0x18, 0x04, 0x04, 0x8d, 0, 0, 0x7a],
+            &[[6, 0x80, 8, 22]],
+            0x80,
+            0,
+            0,
+        )
+        .unwrap();
+        assert!(program.peer_callable);
+        let mut arrays = alloc::vec![HeapArray {
+            kind: ArrayKind::Short,
+            bytes: alloc::vec![0x33; 6],
+            ..Default::default()
+        }];
+        let dirty = false.into();
+        let heap = InstanceFields {
+            slots: &[],
+            arrays: &mut arrays,
+            objects: &mut Vec::new(),
+            engines: &mut Vec::new(),
+            pins: &mut Vec::new(),
+        };
+        let mut frame = program.instance_execution(heap, &dirty, Default::default(), &mut [], 0);
+        frame.environment.quota.volatile = Some(0x10002);
+        let cost = size_of::<PeerUndo>() as i16;
+        frame.delegated = Some(CallState {
+            new_package_objects: Default::default(),
+            touched_elements: Default::default(),
+            object_words: Default::default(),
+            package_bytes: Default::default(),
+            foreign_package: None,
+            static_words: None,
+            global_array_owner: 0,
+            previous: None,
+            install_storage: None,
+            library_fields: Default::default(),
+            selected_context: true,
+            budget: Some(cost),
+            changes: Vec::new(),
+        });
+        let destination = Value::Array(0, ArrayKind::Short);
+        frame.invoke(&program, &[destination]).unwrap();
+        assert_eq!(frame.raised.take(), Some(ExceptionClass::Transaction));
+        assert_eq!(frame.reasons[ExceptionClass::Transaction as usize], 3);
+        assert_eq!(frame.arrays[0].bytes, [0x33; 6]);
+        let call = frame.delegated.as_mut().unwrap();
+        assert_eq!(call.budget, Some(cost));
+        assert!(call.changes.is_empty());
+        call.budget = Some(2 * cost);
+        frame.invoke(&program, &[destination]).unwrap();
+        assert!(frame.raised.is_none());
+        assert_eq!(frame.arrays[0].bytes, [0x33, 0x33, 0, 1, 0, 2]);
+    }
+
+    #[test]
     fn peer_wait_extension_observes_the_current_apdu_transfer_mode() {
         use super::super::{
             ApduError, Entry, InstanceFields, Invocation, MethodSignature, Program,
@@ -2100,6 +2494,13 @@ mod tests {
         let mut frame = method.instance_execution(heap, &dirty, Default::default(), &mut [], 0);
         frame.invoke(&method, &[]).unwrap();
         assert_eq!(frame.raised, None);
+        for state in [-1, -4] {
+            frame.output = super::super::Outgoing::Interrupted(state);
+            frame.invoke(&method, &[]).unwrap();
+            assert_eq!(frame.raised.take(), Some(ExceptionClass::ApduError));
+            assert_eq!(frame.reasons[ExceptionClass::ApduError as usize], 4);
+        }
+        frame.output = Default::default();
         frame.no_chaining = true;
         frame.invoke(&method, &[]).unwrap();
         assert_eq!(frame.raised, Some(ExceptionClass::ApduError));
@@ -2136,6 +2537,7 @@ mod tests {
             package_bytes: Default::default(),
             foreign_package: Some(0),
             static_words: None,
+            global_array_owner: 0,
             previous: None,
             install_storage: None,
             library_fields: Default::default(),
@@ -2189,6 +2591,7 @@ mod tests {
             package_bytes: Default::default(),
             foreign_package: Some(0),
             static_words: None,
+            global_array_owner: 0,
             previous: None,
             install_storage: None,
             library_fields: Default::default(),
@@ -2224,6 +2627,7 @@ mod tests {
             static_words: Some(&mut undo),
             install_storage: None,
             library_fields: Default::default(),
+            global_array_owner: 0,
             previous: None,
             selected_context: false,
             budget: Some(cost),
@@ -2279,6 +2683,7 @@ mod tests {
             package_bytes: Default::default(),
             foreign_package: None,
             static_words: None,
+            global_array_owner: 0,
             previous: None,
             install_storage: None,
             library_fields: Default::default(),
@@ -2376,6 +2781,7 @@ mod tests {
                 package_bytes: Default::default(),
                 foreign_package: None,
                 static_words: None,
+                global_array_owner: 0,
                 previous: None,
                 install_storage: None,
                 library_fields: Default::default(),
@@ -2426,6 +2832,7 @@ mod tests {
                 static_words: None,
                 install_storage: None,
                 library_fields: Default::default(),
+                global_array_owner: 0,
                 previous: None,
                 selected_context: false,
                 budget: Some(4),

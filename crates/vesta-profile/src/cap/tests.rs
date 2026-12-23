@@ -47,6 +47,63 @@ fn stripped_library_only_infers_zero_method_interfaces() {
 }
 
 #[test]
+fn library_export_component_follows_class_visibility() {
+    // Oracle Converter and Verifier 3.0.5, package vesta.hidden:
+    // class Hidden { static short two() { return 2; } }
+    let block = load_block(include_bytes!(
+        "../../tests/fixtures/package-visible-library.der"
+    ));
+    let (aid, version, library) = PackageCode::link(block, &[]).unwrap();
+    assert_eq!(aid, [0xf0, 0x56, 0x45, 0x53, 0x55]);
+    assert_eq!(version, [1, 0]);
+    assert!(library.modules().is_empty());
+    assert!(library.exports().static_exports.is_empty());
+
+    // Making Hidden public requires an Export entry with class token zero.
+    let descriptor = component_range(block, 11);
+    let mut public = block.to_vec();
+    assert_eq!(
+        &public[descriptor.start..descriptor.start + 3],
+        &[1, 0xff, 0]
+    );
+    public[descriptor.start + 1..descriptor.start + 3].copy_from_slice(&[0, 1]);
+    assert!(matches!(
+        PackageCode::link(&public, &[]),
+        Err(Error::Encoding)
+    ));
+
+    // A present Export component requires at least one public class or interface.
+    let mut empty_export = block.to_vec();
+    let header = component_range(block, 1);
+    let directory = component_range(block, 2);
+    empty_export[header.start + 6] |= 2;
+    empty_export[directory.start + 18..directory.start + 20].copy_from_slice(&1u16.to_be_bytes());
+    empty_export.extend([10, 0, 1, 0]);
+    assert!(matches!(
+        PackageCode::link(&empty_export, &[]),
+        Err(Error::Encoding)
+    ));
+}
+
+#[test]
+fn stripped_descriptor_retains_its_directory_size() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/static-fields-stripped.der"
+    ));
+    assert!(parse_components(block).unwrap().standard[11].is_none());
+    PackageCode::link(block, &[]).unwrap();
+
+    let mut invalid = block.to_vec();
+    let directory = component_range(block, 2);
+    invalid[directory.start + 20..directory.start + 22].fill(0);
+    assert_eq!(load_file_module_aids(&invalid), Err(Error::Encoding));
+    assert!(matches!(
+        PackageCode::link(&invalid, &[]),
+        Err(Error::Encoding)
+    ));
+}
+
+#[test]
 fn package_and_applet_must_have_distinct_aids() {
     let block = load_block(include_bytes!(
         "../../../vesta-testkit/fixtures/javacard/basic-service.der"

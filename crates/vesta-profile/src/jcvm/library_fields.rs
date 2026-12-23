@@ -1,5 +1,5 @@
 //! The exporting CAP owns its static field image before its first client is installed.
-use super::{ArrayKind, Exec, Execution, FieldType, Shared, Value};
+use super::{ArrayKind, Exec, Execution, FieldType, Lifetime, Shared, Value};
 use crate::application::{SharedStatics, StaticFields};
 use crate::{Error, Result};
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -44,16 +44,25 @@ pub struct ReferenceRoot {
     identity: RootIdentity,
 }
 
+impl ReferenceRoot {
+    pub(super) fn lifetime(&self) -> Lifetime {
+        match self.identity {
+            RootIdentity::Array(_, _, lifetime) => lifetime,
+            RootIdentity::Object(_) => Lifetime::Persistent,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum RootIdentity {
-    Array(Shared<i16>, ArrayKind),
+    Array(Shared<i16>, ArrayKind, Lifetime),
     Object(Shared<u16>),
 }
 
 impl RootIdentity {
     fn word(&self) -> i16 {
         match self {
-            Self::Array(id, _) => **id,
+            Self::Array(id, ..) => **id,
             Self::Object(id) => super::package_graph::handle(**id),
         }
     }
@@ -62,7 +71,7 @@ impl Eq for RootIdentity {}
 impl PartialEq for RootIdentity {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Array(a, _), Self::Array(b, _)) => Shared::ptr_eq(a, b),
+            (Self::Array(a, ..), Self::Array(b, ..)) => Shared::ptr_eq(a, b),
             (Self::Object(a), Self::Object(b)) => Shared::ptr_eq(a, b),
             _ => false,
         }
@@ -273,7 +282,7 @@ impl Pending {
         for value in self.0.values().flat_map(|writes| writes.changes.values()) {
             if let Stored::Reference(root) = value {
                 match &root.identity {
-                    RootIdentity::Array(id, _) => backup.retain(id),
+                    RootIdentity::Array(id, ..) => backup.retain(id),
                     RootIdentity::Object(id) => backup.retain(id),
                 }
             }
@@ -387,7 +396,7 @@ pub(super) fn access(
                 .ok_or(super::FAULT)?;
             let root = ReferenceRoot {
                 owner,
-                identity: RootIdentity::Array(id, kind),
+                identity: RootIdentity::Array(id, kind, cx.arrays[local].lifetime),
             };
             Some(Stored::Reference(root))
         }
@@ -462,43 +471,45 @@ pub(super) fn access(
         Stored::Word(0) if ty.reference() => Ok(Some(Value::Null)),
         Stored::Word(n) if ty == FieldType::Int => Ok(Some(Value::Int(n))),
         Stored::Word(n) => Ok(Some(Value::Short(n as i16))),
-        Stored::Reference(root) => {
-            let index = cx
-                .library_references
-                .iter()
-                .position(|r| r.identity == root.identity)
-                .unwrap_or_else(|| {
-                    cx.library_references.push(root.clone());
-                    cx.library_references.len() - 1
-                });
-            let heap = cx.environment.package_arrays.ok_or(super::FAULT)?.borrow();
-            match root.identity {
-                RootIdentity::Array(id, kind) => {
-                    let local = heap
-                        .arrays
-                        .get(&*id)
-                        .and_then(|a| a.package_id.as_ref())
-                        .is_some_and(|r| Shared::ptr_eq(r, &id));
-                    drop(heap);
-                    if local {
-                        cx.import_array(*id, kind)
-                    } else {
-                        Ok(Some(Value::ForeignArray(index, kind)))
-                    }
-                }
-                RootIdentity::Object(id) => {
-                    let local = heap
-                        .objects
-                        .0
-                        .get(&*id)
-                        .is_some_and(|r| Shared::ptr_eq(&r.id, &id));
-                    drop(heap);
-                    if local {
-                        cx.import_object(*id)
-                    } else {
-                        Ok(Some(Value::ForeignObject(index)))
-                    }
-                }
+        Stored::Reference(root) => load_reference(cx, root),
+    }
+}
+
+pub(super) fn load_reference(cx: &mut Execution<'_>, root: ReferenceRoot) -> Exec<Option<Value>> {
+    let index = cx
+        .library_references
+        .iter()
+        .position(|r| r.identity == root.identity)
+        .unwrap_or_else(|| {
+            cx.library_references.push(root.clone());
+            cx.library_references.len() - 1
+        });
+    let heap = cx.environment.package_arrays.ok_or(super::FAULT)?.borrow();
+    match root.identity {
+        RootIdentity::Array(id, kind, _) => {
+            let local = heap
+                .arrays
+                .get(&*id)
+                .and_then(|a| a.package_id.as_ref())
+                .is_some_and(|r| Shared::ptr_eq(r, &id));
+            drop(heap);
+            if local {
+                cx.import_array(*id, kind)
+            } else {
+                Ok(Some(Value::ForeignArray(index, kind)))
+            }
+        }
+        RootIdentity::Object(id) => {
+            let local = heap
+                .objects
+                .0
+                .get(&*id)
+                .is_some_and(|r| Shared::ptr_eq(&r.id, &id));
+            drop(heap);
+            if local {
+                cx.import_object(*id)
+            } else {
+                Ok(Some(Value::ForeignObject(index)))
             }
         }
     }

@@ -664,6 +664,7 @@ pub struct PortState {
 
 pub struct Card {
     cold_atr_history: core::cell::RefCell<Vec<u8>>,
+    uicc_command_array: core::cell::Cell<[u8; 256]>,
     port: PortSession,
     other_ports: Vec<PortSession>,
     mep_limit: Option<u8>,
@@ -713,6 +714,7 @@ impl Card {
         Self {
             eid: eid.into_bytes(),
             cold_atr_history: Default::default(),
+            uicc_command_array: core::cell::Cell::new([0; 256]),
             port: PortSession {
                 refresh_qualifier: 4,
                 ..Default::default()
@@ -1300,6 +1302,7 @@ impl Card {
                 gp_channel: None,
                 t0_tpdu: false,
                 cold_atr_history: Some(&self.cold_atr_history),
+                uicc_command_array: Some(&self.uicc_command_array),
                 other_profile_rmi_ids: Some(&other_rmi_ids),
                 instance_memory,
                 file_growth_limit: Some(limit),

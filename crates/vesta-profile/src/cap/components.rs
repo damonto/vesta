@@ -116,7 +116,11 @@ impl<'a> PackageHeader<'a> {
         let count = if version[0] == 1 { 11 } else { 12 };
         for (tag, entry) in components.iter().enumerate().take(count + 1).skip(1) {
             let expected = word(&mut directory)?;
-            // Descriptor and Debug can be stripped from a load file.
+            // The full CAP always contains a Descriptor, even if the loader
+            // omits its body. Debug is optional in both the CAP and load stream.
+            if tag == 11 && expected == 0 {
+                return Err(Error::Encoding);
+            }
             if !(entry.is_none() && tag >= 11) && expected != entry.map_or(0, |v| v.len()) {
                 return Err(Error::Encoding);
             }

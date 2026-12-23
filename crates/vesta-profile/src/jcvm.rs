@@ -13,6 +13,7 @@ mod duration;
 mod execute;
 pub(super) mod file_view;
 mod geo;
+mod global_arrays;
 mod gp_registry;
 mod gp_secure;
 pub(super) mod handler;
@@ -65,13 +66,15 @@ pub(crate) use transaction::{BackupReferences, Transaction};
 #[derive(Clone)]
 enum Op {
     Raise(ExceptionClass),
+    UnavailableSharedDomainKey(u16),
     UnavailableCryptoFactory {
         result: u16,
     },
-    UnavailableKeyPairConstructor(u16),
+    UnavailableKeyPairConstructor {
+        class: u16,
+        from_keys: bool,
+    },
     ConstructReasonException(u16),
-    ExceptionReason(MethodType),
-    SetExceptionReason(MethodType),
     FrameworkReason {
         owner: MethodType,
         write: bool,
@@ -139,7 +142,7 @@ enum Op {
         protected: bool,
     },
     TagObject(ber_tag::object_api::Call),
-    TlvObject(u16, ber_tag::primitive::Method),
+    TlvObject(u16, ber_tag::primitive::Method, Option<u8>),
     ConstructPin,
     ConstructAid(u16),
     BuildOwnerPin,
@@ -185,16 +188,16 @@ enum Op {
     Jsr(usize),
     Ret(usize),
     Test(u8, usize),
-    Security(SecurityMethod, Option<MethodType>),
+    Security(SecurityMethod, Option<MethodType>, (u16, u8)),
     Math(MathMethod),
     AssertResult(sensitive::Method),
     GetShareable(u16),
     Counter(u16, counter::Method),
     Duration(u16, duration::Method),
     Uptime(u16),
-    SecretKey(u16, secret_key::Method),
+    SecretKey(u16, secret_key::Method, u8),
     Cipher(cipher::Call),
-    Signature(u16, signature::Method),
+    Signature(u16, signature::Method, u8),
     Rmi(u16, rmi::Method, Option<u8>),
     BasicService(u16, basic_service::Method, Option<u8>),
     Dispatcher(u16, dispatcher::Method),
@@ -246,6 +249,14 @@ enum EqualsDispatch {
 }
 
 impl Op {
+    fn virtual_reason(owner: MethodType, token: u8) -> Self {
+        Self::FrameworkReason {
+            owner,
+            write: token == 2,
+            virtual_call: true,
+        }
+    }
+
     // A null receiver throws before a framework method can inspect its arguments
     // or change APDU state. Arity counts logical values in the interpreter.
     fn receiver(&self, stack: &[Value], locals: &[Option<Value>]) -> Option<Value> {
@@ -253,7 +264,7 @@ impl Op {
             Self::Field { implicit: true, .. } => {
                 return locals.first().copied().flatten();
             }
-            Self::TlvObject(owner, method) if *method != ber_tag::primitive::Method::Factory => {
+            Self::TlvObject(owner, method, _) if *method != ber_tag::primitive::Method::Factory => {
                 1 + method.arguments(*owner).len()
             }
             Self::TagObject(call) if !call.is_factory() => 1 + call.arguments().len(),
@@ -284,18 +295,17 @@ impl Op {
             Self::Geo(call) if !call.factory() => 1 + call.arity(),
             Self::FileView(_, method) if !method.factory() => 1 + method.args().len(),
             Self::Handler(call) if !call.factory() => 1 + call.args().len(),
-            Self::Signature(owner, m) if !m.factory() => m.arguments(*owner).len(),
+            Self::Signature(owner, m, _) if !m.factory() => m.arguments(*owner).len(),
             Self::Cipher(call) if !call.factory() => 1 + call.arity(),
-            Self::SecretKey(_, method) if !method.builds() => 1 + method.args().len(),
+            Self::SecretKey(_, method, _) if !method.builds() => 1 + method.args().len(),
             Self::Rmi(_, method, _) if method.has_receiver() => method.arity(),
             Self::BasicService(_, method, _) => 1 + method.arity(),
             Self::Dispatcher(_, method) => 1 + method.arity(),
             Self::BigNumber(owner, method) => 1 + method.arguments(*owner).len(),
             Self::Pin(method, _) => 1 + method.arguments().len(),
-            Self::Security(method, _) if !method.is_static() => method.arguments().len(),
+            Self::Security(method, _, _) if !method.is_static() => method.arguments().len(),
             Self::FrameworkReason { write, .. } => 1 + usize::from(*write),
-            Self::ExceptionReason(_) => 1,
-            Self::InvokeMulti { .. } | Self::SetExceptionReason(_) | Self::Equals { .. } => 2,
+            Self::InvokeMulti { .. } | Self::Equals { .. } => 2,
             Self::Call([3, 2]) => 4, // register(byte[], short, byte)
             Self::Call([3, 0 | 1 | 3 | 4 | 6]) => 1,
             Self::Call([10, 1 | 2 | 6 | 7 | 10..=17]) => 1,
@@ -602,6 +612,11 @@ enum Value {
     Array(usize, ArrayKind),
     ForeignArray(usize, ArrayKind),
     ForeignObject(usize),
+    PrivateReference {
+        owner: u8,
+        word: i16,
+        lifetime: Lifetime,
+    },
     ReturnAddress(usize),
     Exception(ExceptionClass),
     Null,
@@ -707,7 +722,7 @@ impl Value {
         if word == 0 {
             return Some(Self::Null);
         }
-        if matches!(ty, FieldType::Aid | FieldType::Pin | FieldType::OwnerPin) && word < 0 {
+        if ty.allows_object_index() && word < 0 {
             return Some(Self::Object(
                 usize::try_from(word.checked_neg()?).ok()?.checked_sub(1)?,
             ));
@@ -734,15 +749,25 @@ impl Value {
         })
     }
 
-    fn allocation(self) -> Option<Allocation> {
-        match self {
+    /// Resolve a reference against the allocation journal of the outer transaction.
+    fn allocation_in(self, transaction_owner: usize) -> Option<Allocation> {
+        let (owner, local) = match self {
+            Self::PrivateReference { owner, word, .. } => {
+                (usize::from(owner), Self::unpack_reference(word)?)
+            }
+            Self::Shared(reference) => (usize::from(reference.owner), reference.local_value()),
+            local => (transaction_owner, local),
+        };
+        if owner != transaction_owner {
+            return match local {
+                Self::Object(id) => Some(Allocation::PeerObject(owner, id)),
+                _ => None,
+            };
+        }
+        match local {
             Self::Array(id, _) => Some(Allocation::Array(id)),
             Self::Pin(id) => Some(Allocation::Pin(id)),
             Self::Object(id) => Some(Allocation::Object(id)),
-            Self::Shared(reference) => match reference.local_value() {
-                Self::Object(id) => Some(Allocation::PeerObject(usize::from(reference.owner), id)),
-                _ => None,
-            },
             Self::Digest(id) | Self::Checksum(id) | Self::RandomData(id) => {
                 Some(Allocation::Engine(id))
             }
@@ -1101,7 +1126,7 @@ impl Imports<'_> {
             (p, token @ 30..=32) if Some(p) == self.security => Ok(MethodType::OneShot(
                 OneShotKind::from_class(token).ok_or(Error::Encoding)?,
             )),
-            (p, 0 | 4 | 10 | 20 | 23) if Some(p) == self.security => {
+            (p, 0 | 2 | 3 | 4 | 10 | 20 | 23) if Some(p) == self.security => {
                 Ok(MethodType::Interface(class))
             }
             (p, token) if Some(p) == self.crypto && (1..=3).contains(&token) => {
@@ -1109,7 +1134,8 @@ impl Imports<'_> {
             }
             (p, 15 | 33) if Some(p) == self.security => Ok(MethodType::Helper(class)),
             (p, 16 | 22 | 26) if Some(p) == self.security => Ok(MethodType::Helper(class)),
-            (p, 1 | 2 | 4 | 5) if Some(p) == self.globalplatform => {
+            (p, 3) if Some(p) == self.globalplatform => Ok(MethodType::Helper(class)),
+            (p, 0..=2 | 4..=11) if Some(p) == self.globalplatform => {
                 Ok(MethodType::Interface(class))
             }
             (p, 14) if Some(p) == self.security => Ok(MethodType::RandomData),
@@ -1137,7 +1163,7 @@ impl Imports<'_> {
             (p, 0) if Some(p) == self.time => Ok(MethodType::DateTimeException),
             (p, 2) if Some(p) == self.time => Ok(MethodType::Helper(class)),
             (p, 0) if Some(p) == self.counter => Ok(MethodType::Helper(class)),
-            (p, 1) if Some(p) == self.math => Ok(MethodType::Helper(class)),
+            (p, 0..=2) if Some(p) == self.math => Ok(MethodType::Helper(class)),
             (p, 0..=5) if Some(p) == self.tlv => Ok(MethodType::Helper(class)),
             (p, 0) if Some(p) == self.string => Ok(MethodType::StringException),
             (p, 6) if Some(p) == self.tlv => Ok(MethodType::TlvException),
@@ -1224,6 +1250,8 @@ pub(super) struct InterfaceTable {
     /// selected lifecycle callback (which is stored separately).
     pub applet_supers: BTreeMap<(u16, u8), Option<usize>>,
     pub tlv_package: Option<u8>,
+    pub string_package: Option<u8>,
+    pub util_package: Option<u8>,
     pub toolkit_package: Option<u8>,
     pub sim_toolkit_package: Option<u8>,
     pub toolkit_interface: Option<u16>,
@@ -1518,7 +1546,27 @@ impl InterfaceTable {
             return Some(ExceptionClass::Io);
         }
         let [package, token] = class.to_be_bytes();
-        if Some(package) == self.toolkit_package && token == 13 {
+        if Some(package) == self.string_package && token == 0 {
+            return Some(ExceptionClass::String);
+        }
+        if Some(package) == self.util_package && token == 1 {
+            return Some(ExceptionClass::Util);
+        }
+        if Some(package) == self.tlv_package && token == 6 {
+            return Some(ExceptionClass::Tlv);
+        }
+        if Some(package) == self.security_package && token == 12 {
+            return Some(ExceptionClass::Crypto);
+        }
+        if Some(class) == self.admin_file_view_class.map(|c| c + 1) {
+            return Some(ExceptionClass::UiccAdmin);
+        }
+        if Some(class) == self.duration_class.map(|c| c - 2) {
+            return Some(ExceptionClass::DateTime);
+        }
+        if (Some(package) == self.toolkit_package && token == 13)
+            || (Some(package) == self.sim_toolkit_package && token == 7)
+        {
             return Some(ExceptionClass::Toolkit);
         }
         if Some(package) == self.framework {
@@ -1665,10 +1713,13 @@ pub(super) struct AppletEnvironment<'a> {
     pub t0_owner: Option<&'a core::cell::RefCell<crate::Weak<()>>>,
     pub t0: Option<&'a core::cell::RefCell<Option<alloc::boxed::Box<T0Continuation>>>>,
     pub cold_atr_history: Option<&'a core::cell::RefCell<Vec<u8>>>,
+    pub uicc_command_array: Option<&'a core::cell::Cell<[u8; UICC_VOLATILE_BYTES]>>,
     pub gp_channel: Option<&'a dyn crate::GpChannelService>,
     pub card_reset_privilege: bool,
     pub grant: Option<&'a crate::application::AppletGrant>,
     pub quota: crate::security_domain::MemoryQuota,
+    /// Card-wide instance pool, before charges by individual applets.
+    pub instance_memory_pool: Option<crate::security_domain::LoadMemory>,
     /// Budget after other managed instances, before this instance and its Profile's EF growth.
     pub available_memory: Option<crate::security_domain::LoadMemory>,
     pub file_growth: u32,
@@ -1716,6 +1767,8 @@ pub(super) struct AppletEnvironment<'a> {
     pub current: usize,
     /// Applet selected on the channel of this entry, retained across SIO calls.
     pub selected_applet: Option<usize>,
+    /// Instances in the selected or triggered applet context, for UICCPlatform scratch storage.
+    pub volatile_array_contexts: u64,
     /// An installing instance is published to the registry only after install returns.
     pub installing_package: Option<(usize, &'a crate::cap::Package)>,
     pub extended_length: bool,
@@ -1873,6 +1926,10 @@ pub(super) struct HeapArray {
     /// Package class reference for anewarray. None denotes Object[] or a primitive array.
     pub component: Option<u16>,
     pub global: bool,
+    /// Caller heap slot while a Shareable method borrows a global primitive array.
+    /// A vacant view may be reused until the next collection renumbers local slots.
+    pub peer_global: Option<usize>,
+    pub global_elements: global_arrays::Elements,
     pub read_only: bool,
     pub kind: ArrayKind,
     pub bytes: Vec<u8>,
@@ -1920,7 +1977,7 @@ pub(super) fn instance_payload(
     let mut persistent = fields;
     let mut volatile = 0;
     for (i, array) in arrays.iter().enumerate() {
-        if Some(i) == runtime {
+        if Some(i) == runtime || array.peer_global.is_some() {
             continue;
         }
         if array.lifetime == Lifetime::Persistent {
@@ -2079,6 +2136,7 @@ struct Execution<'a> {
     response: handler::Response,
     proactive: handler::Proactive,
     peer_transaction: Option<shareable::TransactionAction>,
+    peer_global_capacity: Option<(usize, usize)>,
     suspended_frames: Vec<SuspendedFrame>,
     volatile_array: Option<usize>,
     one_shot: [Option<Engine>; 3],
@@ -2155,6 +2213,7 @@ enum ApduError {
     IllegalUse = 1,
     BufferBounds = 2,
     BadLength = 3,
+    IoError = 4,
 }
 
 impl Outgoing {
@@ -2243,10 +2302,13 @@ impl Execution<'_> {
             .flat_map(|frame| frame.locals.iter().flatten().chain(&frame.stack))
             .chain(self.sensitive_result.as_ref().map(|(_, value)| value))
         {
-            if let Value::Shared(reference) = value {
-                if let Some(owner) = reference.helper_owner() {
-                    owners |= 1u64 << owner;
-                }
+            let owner = match value {
+                Value::Shared(reference) => reference.helper_owner(),
+                Value::PrivateReference { owner, .. } => Some(*owner),
+                _ => None,
+            };
+            if let Some(owner) = owner {
+                owners |= 1u64 << owner;
             }
         }
         let mut pins = Vec::with_capacity(owners.count_ones() as usize);
@@ -2336,8 +2398,21 @@ impl Execution<'_> {
         result
     }
 
+    fn publish_uicc_array(&self) {
+        if let (Some(id), Some(target)) = (self.volatile_array, self.environment.uicc_command_array)
+        {
+            let bytes = self.arrays[id]
+                .bytes
+                .as_slice()
+                .try_into()
+                .expect("UICC array length");
+            target.set(bytes);
+        }
+    }
+
     fn toolkit_outcome(mut self, result: Exec<Option<Value>>) -> Exec<ToolkitOutcome> {
         if let Some(command) = self.proactive.command.take() {
+            self.publish_uicc_array();
             result?;
             let heap_pins = self.pin_suspended_peer_heaps()?;
             let continuation = ToolkitContinuation {
@@ -2450,7 +2525,14 @@ impl Execution<'_> {
             return None;
         };
         let bytes = length * kind.width();
-        if self.application_array_count() >= MAX_ARRAYS || bytes > self.available_data(lifetime) {
+        let entry_full = global
+            && self
+                .peer_global_capacity
+                .is_some_and(|(slots, space)| slots == 0 || space < bytes);
+        if entry_full
+            || self.application_array_count() >= MAX_ARRAYS
+            || bytes > self.available_data(lifetime)
+        {
             let reason = if lifetime == Lifetime::Persistent {
                 5
             } else {
@@ -2459,6 +2541,12 @@ impl Execution<'_> {
             self.raise_with_reason(ExceptionClass::System, reason);
             return None;
         }
+        if global {
+            if let Some((slots, space)) = &mut self.peer_global_capacity {
+                *slots -= 1;
+                *space -= bytes;
+            }
+        }
         let id = self.arrays.len();
         self.arrays.push(HeapArray {
             package_id: None,
@@ -2466,6 +2554,8 @@ impl Execution<'_> {
             kind,
             lifetime,
             global,
+            peer_global: None,
+            global_elements: Default::default(),
             bytes: vec![0; bytes],
             read_only: false,
         });
@@ -2515,6 +2605,9 @@ impl Execution<'_> {
         if index >= array.bytes.len() / expected.width() {
             self.raised = Some(ExceptionClass::ArrayBounds);
             return Ok(None);
+        }
+        if reference && array.global {
+            return self.global_array_element(id, index, value);
         }
         if let Some(value) = value {
             if array.read_only {
@@ -2721,6 +2814,9 @@ impl Execution<'_> {
     }
 
     fn accepts(&self, ty: MethodType, value: Value) -> bool {
+        if let Value::PrivateReference { word, .. } = value {
+            return Value::unpack_reference(word).is_some_and(|local| ty.accepts(local));
+        }
         if let MethodType::TypedArray(expected) = ty {
             return match value {
                 Value::Null => true,
@@ -2737,6 +2833,20 @@ impl Execution<'_> {
             };
         }
         if let Value::Object(id) = value {
+            if matches!(
+                ty,
+                MethodType::Checksum | MethodType::Digest | MethodType::RandomData
+            ) {
+                return self
+                    .objects
+                    .get(id)
+                    .and_then(|o| o.class)
+                    .is_some_and(|class| {
+                        self.processor
+                            .interfaces
+                            .reference_assignable(MethodType::Helper(class), ty)
+                    });
+            }
             if self.object_exception(id).is_some_and(|class| {
                 class
                     .method_type()
@@ -2870,7 +2980,11 @@ impl Execution<'_> {
     }
 
     fn application_array_count(&self) -> usize {
-        self.arrays.len() - usize::from(self.volatile_array.is_some())
+        self.arrays
+            .iter()
+            .enumerate()
+            .filter(|(id, a)| Some(*id) != self.volatile_array && a.peer_global.is_none())
+            .count()
     }
 
     fn remaining_heap_bytes(&self) -> usize {
@@ -3270,6 +3384,7 @@ impl Program {
 impl Execution<'_> {
     fn apdu_outcome(mut self, result: Exec<Option<Value>>) -> Exec<AppletResponse> {
         if self.waiting_for_t0() {
+            self.publish_uicc_array();
             result?;
             return self.suspend_t0();
         }
@@ -3309,6 +3424,7 @@ impl Program {
             response: handler::Response::default(),
             proactive: Default::default(),
             peer_transaction: None,
+            peer_global_capacity: None,
             suspended_frames: Vec::new(),
             volatile_array: None,
             one_shot: [None, None, None],
@@ -3666,6 +3782,7 @@ impl Program {
             response: handler::Response::default(),
             proactive: Default::default(),
             peer_transaction: None,
+            peer_global_capacity: None,
             suspended_frames: Vec::new(),
             volatile_array: None,
             one_shot: [None, None, None],

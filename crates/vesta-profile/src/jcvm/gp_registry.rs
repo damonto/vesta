@@ -2,6 +2,8 @@
 use super::{aid, util, ExceptionClass, Execution, MethodType, Value};
 use crate::Error;
 
+// Discriminants match the interface method tokens in globalplatform.exp.
+#[repr(u8)]
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Deregister,

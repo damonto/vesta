@@ -497,6 +497,8 @@ pub(super) fn check_descriptors(
                 || token == 0
                     && ((Some(package) == imports.java_lang && class <= 11)
                         || Some(owner) == imported_methods.io_exception_class
+                        || (Some(package) == imports.math && matches!(class, 0 | 2))
+                        || (Some(package) == imports.tlv && class <= 1)
                         || (Some(package) == imports.java_rmi && class == 1)
                         || (package == imports.framework && class == 3)));
         if let [kind, package, class @ (0 | 2 | 4), token] = *entry {
@@ -562,7 +564,7 @@ pub(super) fn check_descriptors(
                     class: u16::from_be_bytes([pkg, 2]),
                 };
                 let signature: &[_] = match (kind, class, token) {
-                    (6, 0, 1) | (3, 0, 2) => &[P(4), P(1)],
+                    (6, 0, 0 | 1) | (3, 0, 2) => &[P(4), P(1)],
                     (3, 0, 1) => &[P(4)],
                     (6, 1, 0) => &[duration, P(1)],
                     (6, 2, 0) => &[P(3), duration],
@@ -607,6 +609,55 @@ pub(super) fn check_descriptors(
                 }
             }
         }
+        if let [kind, package, 22, token] = *entry {
+            if Some(package) == imports.security {
+                use DescriptorType::Primitive as P;
+                let reference = |token| DescriptorType::Reference {
+                    array: false,
+                    class: u16::from_be_bytes([package, token]),
+                };
+                let expected: &[_] = match (kind, token) {
+                    (6, 0) => &[P(3), P(2), reference(22)],
+                    (6, 1) => &[P(1)],
+                    (3, 1) => &[reference(2), P(1)],
+                    (3, 2) => &[P(3)],
+                    (3, 3) => &[P(11), P(4), P(4), P(11), P(4), P(4)],
+                    _ => &[],
+                };
+                if !expected.is_empty() && types[index].1 != expected {
+                    return Err(Error::Encoding);
+                }
+            }
+        }
+        if let [6, package, class, token] = *entry {
+            let constructor = if Some(package) == imports.security {
+                matches!((class, token), (11 | 14 | 15 | 21 | 22, 1) | (26, 0))
+            } else {
+                Some(package) == imports.crypto && matches!((class, token), (1, 1) | (3, 0))
+            };
+            if constructor && types[index].1 != [DescriptorType::Primitive(1)] {
+                return Err(Error::Encoding);
+            }
+        }
+        if let [kind, package, 16, token] = *entry {
+            if Some(package) == imports.security {
+                use DescriptorType::Primitive as P;
+                let key = |token| DescriptorType::Reference {
+                    array: false,
+                    class: u16::from_be_bytes([package, token]),
+                };
+                let expected: &[_] = match (kind, token) {
+                    (6, 0) => &[P(3), P(4), P(1)],
+                    (6, 1) => &[key(3), key(2), P(1)],
+                    (3, 1) => &[P(1)],
+                    (3, token @ (2 | 3)) => &[key(token)],
+                    _ => &[],
+                };
+                if !expected.is_empty() && types[index].1 != expected {
+                    return Err(Error::Encoding);
+                }
+            }
+        }
         if let [kind @ (3 | 6), pkg, class @ (15 | 33), token] = *entry {
             if Some(pkg) == imports.security && !(kind == 3 && token == 0) {
                 use DescriptorType::Primitive as P;
@@ -615,6 +666,7 @@ pub(super) fn check_descriptors(
                     class: u16::from_be_bytes([pkg, class]),
                 };
                 let signature: &[_] = match (kind, token) {
+                    (6, 1) if class == 15 => &[P(1)],
                     (6, 0) if class == 33 => &[P(3), P(3), P(3), reference(33)],
                     (3, 14) if class == 33 => &[P(1)],
                     (6, 0) => &[P(3), P(2), reference(15)],
@@ -813,7 +865,7 @@ pub(super) fn check_descriptors(
                 (6, c, 0) if c == builder => &[P(3), view],
                 (6, c, 1) if c == builder => &[reference(imports.framework, 6), P(3), view],
                 (6, c, 2) if c == builder => &[P(0xb), P(4), P(3), P(3), view],
-                (6, 2, 0) if Some(pkg) == imports.uicc_access => &[P(4), P(1)],
+                (6, c, 0) if c == exception => &[P(4), P(1)],
                 (3, c, 1) if c == exception => &[P(4)],
                 (3, c, 2) | (6, c, 1) if c == exception => &[P(4), P(1)],
                 _ => &[],
@@ -877,7 +929,7 @@ pub(super) fn check_descriptors(
                     array: false,
                     class: u16::from_be_bytes([pkg, 9]),
                 }],
-                (6, 7, 0) | (3, 7, 2) => &[P(4), P(1)],
+                (6, 7, 0 | 1) | (3, 7, 2) => &[P(4), P(1)],
                 (3, 7, 1) => &[P(4)],
                 (3, 9, 1) => &[P(11), P(4), P(4), P(1)],
                 (3, 9, 2 | 3 | 6 | 8 | 9) => &[P(3), P(1)],
@@ -1122,7 +1174,7 @@ pub(super) fn check_descriptors(
                 }
             }
         }
-        if let [6, package, 13, token @ (0 | 1 | 4)] = *entry {
+        if let [6, package, 13, token @ (0..=2 | 4)] = *entry {
             if Some(package) == imports.security {
                 use DescriptorType::Primitive as P;
                 let key = DescriptorType::Reference {
@@ -1132,6 +1184,7 @@ pub(super) fn check_descriptors(
                 let expected: &[_] = match token {
                     0 => &[P(3), P(4), P(2), key],
                     1 => &[P(3), P(3), P(4), P(2), key],
+                    2 => &[P(3), P(3), key, P(2), key],
                     _ => &[key, P(3)],
                 };
                 if types[index].1 != expected {
@@ -1189,6 +1242,15 @@ pub(super) fn check_descriptors(
                     return Err(Error::Encoding);
                 }
             }
+        }
+        if kind == 6
+            && token == 0
+            && ((Some(pkg) == imports.string && class == 0)
+                || (Some(pkg) == imports.array_logic && class == 1)
+                || (Some(pkg) == imports.tlv && class == 6))
+            && types[index].1 != [DescriptorType::Primitive(4), DescriptorType::Primitive(1)]
+        {
+            return Err(Error::Encoding);
         }
         if base_constructor && types[index].1 != [DescriptorType::Primitive(1)] {
             return Err(Error::Encoding);

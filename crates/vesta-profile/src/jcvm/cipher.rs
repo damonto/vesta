@@ -77,6 +77,7 @@ enum Method {
 #[derive(Clone, Copy)]
 pub(super) struct Call {
     pub(super) class: u16,
+    pub(super) token: u8,
     key_interface: u16,
     method: Method,
 }
@@ -143,6 +144,7 @@ impl Call {
             return Err(Error::Encoding);
         }
         Ok(Self {
+            token,
             class: u16::from_be_bytes([package, if once { 2 } else { 1 }]),
             key_interface: u16::from_be_bytes([security.unwrap_or_default(), 0]),
             method,

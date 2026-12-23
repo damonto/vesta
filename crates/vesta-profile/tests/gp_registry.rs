@@ -1,8 +1,7 @@
 use std::process::Command;
 use vesta_profile::install;
 
-#[test]
-fn registry_entry_is_bound_to_its_application() {
+fn profile_with_applets(applets: &[u8]) -> Vec<u8> {
     let fixture = Command::new("unzip")
         .args([
             "-p",
@@ -15,10 +14,16 @@ fn registry_entry_is_bound_to_its_application() {
     assert!(fixture.status.success());
     let mut image = fixture.stdout;
     let end = image.split_off(image.len() - 9);
-    image.extend(include_bytes!(
+    image.extend(applets);
+    image.extend(end);
+    image
+}
+
+#[test]
+fn registry_entry_is_bound_to_its_application() {
+    let image = profile_with_applets(include_bytes!(
         "../../vesta-testkit/fixtures/javacard/gp-registry-entry.der"
     ));
-    image.extend(end);
     let mut profile = install(&image).unwrap();
     let app = &profile.applets[0];
     let mut query = vec![0x80, 0x40, 1, 0, 7];
@@ -63,4 +68,14 @@ fn registry_entry_is_bound_to_its_application() {
         Ok(vec![7, 0, 0, 0, 0])
     );
     assert_eq!(app.process(&query, false), Ok(vec![7, 0, 0, 0, 0]));
+}
+
+#[test]
+fn gp_exports_link_and_dispatch_without_a_cvm_provider() {
+    let image = profile_with_applets(include_bytes!("fixtures/gp-imports.der"));
+    let profile = install(&image).unwrap();
+    let applet = &profile.applets[0];
+    for (ins, expected) in [(1, Ok(vec![])), (2, Err(0x6201)), (3, Err(0x6202))] {
+        assert_eq!(applet.process(&[0x80, ins, 0, 0], false), expected);
+    }
 }

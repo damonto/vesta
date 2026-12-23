@@ -71,6 +71,8 @@ impl ResourceMethod {
             lifetime: Lifetime::Persistent,
             bytes: view.to_vec(),
             global: false,
+            peer_global: None,
+            global_elements: Default::default(),
             read_only: true,
         });
         Ok(Some(Value::Array(id, ArrayKind::Byte)))

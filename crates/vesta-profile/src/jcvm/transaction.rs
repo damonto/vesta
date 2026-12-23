@@ -427,10 +427,13 @@ impl Execution<'_> {
             } else if array.kind == ArrayKind::Reference && array.package_id.is_none() {
                 // Transient writes survive abort, but references to an aborted
                 // allocation are invalid in every live array and stack frame.
+                array
+                    .global_elements
+                    .clear_deleted(self.environment.current, &self.deleted);
                 for word in array.bytes.as_chunks_mut::<2>().0 {
                     let value = Value::unpack_reference(i16::from_be_bytes(*word)).ok_or(FAULT)?;
                     if value
-                        .allocation()
+                        .allocation_in(self.environment.current)
                         .is_some_and(|id| self.deleted.contains(&id))
                     {
                         *word = [0; 2];
@@ -560,6 +563,7 @@ impl Execution<'_> {
     // Only the JCRE entry point releases the transaction. Constructor and
     // framework calls run in the caller's transaction.
     pub(super) fn finish<T>(&mut self, result: Exec<T>) -> Exec<T> {
+        self.publish_uicc_array();
         if self.transaction.is_some() {
             self.abort_transaction()?;
             return result.and(Err(FAULT));

@@ -1588,3 +1588,17 @@ fn t0_transaction_restores_foreign_package_statics_and_instance_on_abort_and_res
         assert_eq!(card.transmit(&[0x80, 0x41, 0, 0, 4]), [0, 9, 0, 1, 0x90, 0]);
     }
 }
+
+#[test]
+fn profile_download_subscribers_share_the_uicc_volatile_array() {
+    let mut card = applet_card(include_bytes!(
+        "../../vesta-profile/tests/fixtures/volatile-callback.der"
+    ));
+    assert_eq!(card.transmit(&[0x80, 0x10, 0, 0, 1, 0xff]), [0x90, 0]);
+    // Both instances have equal priority, so the newer one writes first.
+    for (instance, expected) in [(2, 0), (1, 42)] {
+        let aid = [0xf0, 0x56, 0x45, 0x07, 0xd7, 1, instance];
+        assert_eq!(select(&mut card, 0, &aid), [0x90, 0]);
+        assert_eq!(card.transmit(&[0x80, 0x41, 0, 0, 1]), [expected, 0x90, 0]);
+    }
+}

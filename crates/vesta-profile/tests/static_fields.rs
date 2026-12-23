@@ -3902,6 +3902,27 @@ fn library_static_typed_array_preserves_ordinary_elements_at_restore() {
 }
 
 #[test]
+fn imported_final_static_array_keeps_its_declaring_class() {
+    let mut provider = include_bytes!(
+        "../../vesta-testkit/fixtures/javacard/library-static-dependencies/mutable-array/transient/arithmetic.der"
+    ).to_vec();
+    let client = include_bytes!(
+        "../../vesta-testkit/fixtures/javacard/library-static-dependencies/mutable-array/transient/client.der"
+    );
+    // Same reference type and export token, with ACC_FINAL added to its descriptor.
+    replace(
+        &mut provider,
+        &[0, 9, 0, 0, 0, 0, 6],
+        &[0, 0x19, 0, 0, 0, 0, 6],
+    );
+    install(&with_fixture(&provider)).unwrap();
+    assert!(matches!(
+        install(&with_fixture(&[provider.as_slice(), client].concat())),
+        Err(vesta_profile::Error::Encoding)
+    ));
+}
+
+#[test]
 fn transient_library_arrays_preserve_identity_and_clear_at_their_event() {
     let provider = include_bytes!(
         "../../vesta-testkit/fixtures/javacard/library-static-dependencies/mutable-array/transient/arithmetic.der"
@@ -4196,4 +4217,110 @@ fn ordinary_interface_call_and_instanceof_check_the_owner_independently() {
     assert_eq!(command(observer, 0x40), Ok(vec![0, 17]));
     assert_eq!(command(observer, 0x41), Ok(vec![0, 17]));
     assert_eq!(command(observer, 0x42), Ok(vec![0, 1]));
+}
+
+fn shared_array_package() -> Vec<u8> {
+    let pes = [
+        include_bytes!("fixtures/shared-globals/globalapi.der").as_slice(),
+        include_bytes!("fixtures/shared-globals/globalreceiver.der"),
+        include_bytes!("fixtures/shared-globals/globalsender.der"),
+    ]
+    .concat();
+    with_fixture(&pes)
+}
+
+fn call_array_service(
+    image: &mut vesta_profile::InstalledProfile,
+    sibling: bool,
+    ins: u8,
+    p1: u8,
+) -> Vec<u8> {
+    use vesta_profile::{ApduTransport, AppletSession};
+    let (peers, files) = image.applet_files();
+    let [receiver, other_receiver, sender] = peers else {
+        panic!("expected two receivers and a sender")
+    };
+    let caller = if sibling { other_receiver } else { sender };
+    let session = AppletSession {
+        writable_files: Some(&files),
+        ..ApduTransport::T0.into()
+    };
+    let mut raw = vec![0x80, ins, p1, 0, receiver.aid().len() as u8];
+    raw.extend(receiver.aid());
+    raw.push(2);
+    let result = caller.process_with_transport(&raw, false, session).unwrap();
+    assert_eq!(result.completion, Ok(()));
+    result.data
+}
+
+#[test]
+fn shareable_call_exchanges_global_arrays_across_packages() {
+    let mut image = install(&shared_array_package()).unwrap();
+    assert_eq!(call_array_service(&mut image, false, 0x40, 23), [42, 42]);
+    for app in &image.applets {
+        app.reset_transient_memory();
+    }
+    assert_eq!(call_array_service(&mut image, false, 0x40, 23), [42, 42]);
+}
+
+#[test]
+fn sibling_shareable_mutates_the_callers_private_array() {
+    let package = shared_array_package();
+    let mut image = vesta_profile::install_with_entropy(
+        &package,
+        vesta_profile::ApduTransport::T0,
+        |_| panic!(),
+    )
+    .unwrap();
+    assert_eq!(call_array_service(&mut image, true, 0x40, 23), [42, 42]);
+    assert_eq!(call_array_service(&mut image, true, 0x44, 23), [42, 19]);
+    assert_eq!(call_array_service(&mut image, true, 0x45, 0), [1]);
+    assert_eq!(call_array_service(&mut image, true, 0x45, 0), [2]);
+    assert!(call_array_service(&mut image, true, 0x46, 0).is_empty());
+    let instances = image
+        .applets
+        .iter()
+        .map(|app| (app.aid().to_vec(), app.modified_fields().unwrap()))
+        .collect();
+    let packages = image
+        .modified_package_fields()
+        .map(|(aid, snapshot)| (aid.to_vec(), snapshot))
+        .collect();
+    let mut reopened = vesta_profile::restore_with_entropy(
+        &package,
+        vesta_profile::ApduTransport::T0,
+        |_| panic!(),
+        &instances,
+        &packages,
+    )
+    .unwrap();
+    assert_eq!(call_array_service(&mut reopened, true, 0x45, 0), [3]);
+}
+
+#[test]
+fn shareable_abort_clears_private_references_in_both_frames() {
+    assert!(call_array_service(
+        &mut install(&shared_array_package()).unwrap(),
+        false,
+        0x41,
+        0
+    )
+    .is_empty());
+}
+
+#[test]
+fn shareable_reports_the_lifetime_of_foreign_transient_arrays() {
+    let mut image = install(&shared_array_package()).unwrap();
+    for event in [1, 2] {
+        assert_eq!(call_array_service(&mut image, false, 0x42, event), [event]);
+    }
+}
+
+#[test]
+fn shareable_returning_a_global_array_releases_the_callers_heap() {
+    let mut image = install(&shared_array_package()).unwrap();
+    assert!(call_array_service(&mut image, false, 0x43, 0).is_empty());
+    for app in &image.applets {
+        app.suspension_checkpoint().unwrap();
+    }
 }

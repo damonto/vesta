@@ -5627,3 +5627,84 @@ fn initialized_digest_and_aead_factories_work_before_and_after_reset() {
         assert_eq!(app.process(&[0x80, 4, 0, 0, 2], false), Ok(vec![49, 13]));
     }
 }
+
+#[test]
+fn security_interface_dispatches_on_the_applet_or_throws_on_null() {
+    let mut base = fixture("2.1_NoBERTLV");
+    let end = base.split_off(base.len() - 9);
+    base.extend(include_bytes!("fixtures/security-imports.der"));
+    base.extend(end);
+    let image = install(&base).unwrap();
+    let applet = &image.applets[0];
+    assert_eq!(applet.process(&[0x80, 1, 0, 0], false), Err(0x6201));
+    assert_eq!(applet.process(&[0x80, 2, 0, 0], false), Err(0x6202));
+    assert_eq!(applet.process(&[0x80, 3, 0, 0], false), Err(0x6203));
+    assert_eq!(applet.process(&[0x80, 4, 0, 0], false), Err(0x6204));
+    assert_eq!(applet.process(&[0x80, 5, 0, 0], false), Err(0x6203));
+    assert_eq!(applet.process(&[0x80, 6, 0, 0], false), Err(0x6206));
+}
+
+#[test]
+fn applet_implements_key_encryption_and_extends_key_agreement() {
+    let mut base = fixture("2.1_NoBERTLV");
+    let end = base.split_off(base.len() - 9);
+    base.extend(include_bytes!("fixtures/agreement-imports.der"));
+    base.extend(end);
+    let image = install(&base).unwrap();
+    for (ins, status) in [(1, 0x622a), (2, 0x6202), (3, 0x6203)] {
+        assert_eq!(
+            image.applets[0].process(&[0x80, ins, 0, 0], false),
+            Err(status)
+        );
+    }
+}
+
+#[test]
+fn optional_api_constructors_preserve_reason_and_initialize_objects() {
+    let mut base = fixture("2.1_NoBERTLV");
+    let end = base.split_off(base.len() - 9);
+    base.extend(include_bytes!("fixtures/optional-constructors.der"));
+    base.extend(end);
+    let image = install(&base).unwrap();
+    for command in 1..=6 {
+        assert_eq!(
+            image.applets[0].process(&[0x80, command, 0, 0], false),
+            Err(0x6200 + u16::from(command))
+        );
+    }
+}
+
+#[test]
+fn abstract_engine_constructors_and_overrides_link() {
+    let mut base = fixture("2.1_NoBERTLV");
+    let end = base.split_off(base.len() - 9);
+    base.extend(include_bytes!("fixtures/engine-imports.der"));
+    base.extend(end);
+    let image = install(&base).unwrap();
+    for ins in 1..=7 {
+        assert_eq!(
+            image.applets[0].process(&[0x80, ins, 0, 0], false),
+            Err(0x6200 + u16::from(ins))
+        );
+    }
+    let applet = &image.applets[0];
+    let saved = applet.modified_fields().unwrap();
+    applet.reset_transient_memory();
+    applet.restore_fields(&saved).unwrap();
+    assert_eq!(applet.process(&[0x80, 8, 0, 0], false), Err(0x6209));
+}
+
+#[test]
+fn extension_exceptions_retain_class_identity_and_reason() {
+    let mut base = fixture("2.1_NoBERTLV");
+    let end = base.split_off(base.len() - 9);
+    base.extend(include_bytes!("fixtures/extension-exceptions.der"));
+    base.extend(end);
+    let image = install(&base).unwrap();
+    for ins in 1..=5 {
+        assert_eq!(
+            image.applets[0].process(&[0x80, ins, 0, 0], false),
+            Err(0x6300 + u16::from(ins))
+        );
+    }
+}

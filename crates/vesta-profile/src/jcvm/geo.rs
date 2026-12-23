@@ -256,7 +256,7 @@ impl Call {
                     cx.abort_transaction()?;
                     // Aborting clears references to objects allocated in the transaction.
                     if listener
-                        .allocation()
+                        .allocation_in(cx.environment.current)
                         .is_some_and(|id| cx.deleted.contains(&id))
                     {
                         cx.raised = Some(ExceptionClass::NullPointer);

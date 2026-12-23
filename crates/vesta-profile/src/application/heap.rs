@@ -242,6 +242,14 @@ impl Heap<'_> {
                         {
                             return Err(Error::Encoding);
                         }
+                        if let Some(engine) = declared.engine_type() {
+                            if !object.class.is_some_and(|c| {
+                                self.interfaces
+                                    .reference_assignable(MethodType::Helper(c), engine)
+                            }) {
+                                return Err(Error::Encoding);
+                            }
+                        }
                         if declared == FieldType::Aid
                             && (object.class.is_none() || object.class != self.interfaces.aid_class)
                         {
@@ -416,11 +424,7 @@ impl HeapMap {
         let new = slots.0[old as usize - 1];
         if matches!(declared, FieldType::Object | FieldType::Interface(_)) {
             pack_object(ty, new).expect("compaction only decreases indices")
-        } else if matches!(
-            declared,
-            FieldType::Aid | FieldType::Pin | FieldType::OwnerPin
-        ) && ty == FieldType::Object
-        {
+        } else if declared.allows_object_index() && ty == FieldType::Object {
             -new
         } else {
             new

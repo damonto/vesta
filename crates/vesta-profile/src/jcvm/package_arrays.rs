@@ -257,7 +257,13 @@ impl PackageArrays {
         self.arrays
             .get(&id)
             .filter(|a| ty == FieldType::Object || a.matches_package_field(ty, table))
-            .and_then(|a| Some(RootIdentity::Array(a.package_id.clone()?, a.kind)))
+            .and_then(|a| {
+                Some(RootIdentity::Array(
+                    a.package_id.clone()?,
+                    a.kind,
+                    a.lifetime,
+                ))
+            })
             .ok_or(Error::Encoding)
     }
 

@@ -625,6 +625,11 @@ fn null_receivers_throw_before_field_and_method_access() {
         [6, 0x80, 7, 1],  // ISOException.throwIt()
         [6, 0, 0, 42],    // private helper(short)
         [3, 0x80, 10, 2], // APDU.getNAD()
+        [3, 0x82, 16, 1], // KeyPair.genKeyPair()
+        [3, 0x82, 16, 2], // KeyPair.getPrivate()
+        [3, 0x82, 16, 3], // KeyPair.getPublic()
+        [1, 0x82, 16, 0], // KeyPair
+        [6, 0x82, 16, 1], // KeyPair(PublicKey, PrivateKey)
     ];
     let helper = MethodSignature {
         invocation: Invocation::Private,
@@ -636,6 +641,7 @@ fn null_receivers_throw_before_field_and_method_access() {
         pool: &pool,
         imports: Imports {
             framework: 0x80,
+            security: Some(0x82),
             scalar_int: true,
             java_lang: Some(0x81),
             ..Imports::default()
@@ -650,10 +656,14 @@ fn null_receivers_throw_before_field_and_method_access() {
         constructor_offset: None,
     };
     for body in [
-        &[1, 0x85, 0, 0x3b][..],   // read
-        &[1, 4, 0x89, 0],          // write
-        &[1, 0x2b, 0xaf, 0, 0x3b], // implicit receiver replaced by null
-        &[1, 0x8b, 0, 2, 0x3b],    // getBuffer
+        &[1, 0x85, 0, 0x3b][..],           // read
+        &[1, 4, 0x89, 0],                  // write
+        &[1, 0x2b, 0xaf, 0, 0x3b],         // implicit receiver replaced by null
+        &[1, 0x8b, 0, 2, 0x3b],            // getBuffer
+        &[0x8f, 0, 11, 1, 1, 0x8c, 0, 12], // null key arguments
+        &[1, 0x8b, 0, 8],
+        &[1, 0x8b, 0, 9, 0x3b],
+        &[1, 0x8b, 0, 10, 0x3b],
         &[1, 0x8b, 0, 7, 0x3b],    // getNAD
         &[1, 1, 2, 2, 0x8b, 0, 3], // null receiver, null buffer and invalid range
         &[1, 0x19, 0x8b, 0, 4],    // virtual call with an argument
@@ -2174,6 +2184,66 @@ fn transient_array_length_and_type_checks_observe_the_selected_context() {
 }
 
 #[test]
+fn is_transient_reports_foreign_library_array_lifetime() {
+    let method = Program::link(
+        Entry::Method(MethodSignature {
+            invocation: Invocation::Static,
+            arguments: [MethodType::Object].into(),
+            result: Some(MethodType::Short),
+        }),
+        &[1, 0x10, 0x18, 0x8d, 0, 0, 0x78],
+        &[[6, 0x80, 8, 10]], // JCSystem.isTransient(Object)
+        0x80,
+        0,
+        0,
+    )
+    .unwrap();
+    let field = LibraryFields::new(b"library", vec![(0, FieldType::ByteArray)], vec![0]);
+    for lifetime in [Lifetime::Persistent, Lifetime::Reset, Lifetime::Deselect] {
+        let owner = Default::default();
+        let peer = Default::default();
+        let mut arrays = vec![HeapArray {
+            lifetime,
+            ..Default::default()
+        }];
+        let aids = [b"owner".to_vec(), b"reader".to_vec()];
+        let dirty = false.into();
+        let fields = InstanceFields {
+            slots: &[],
+            objects: &mut vec![],
+            arrays: &mut arrays,
+            engines: &mut vec![],
+            pins: &mut vec![],
+        };
+        let mut cx = method.instance_execution(
+            fields,
+            &dirty,
+            AppletEnvironment {
+                aids: &aids,
+                package_arrays: Some(&owner),
+                ..Default::default()
+            },
+            &mut [],
+            0,
+        );
+        library_fields::access(&mut cx, &field, 0, Some(Value::Array(0, ArrayKind::Byte))).unwrap();
+        cx.environment.current = 1;
+        cx.environment.package_arrays = Some(&peer);
+        let reference = library_fields::access(&mut cx, &field, 0, None)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(reference, Value::ForeignArray(..)));
+        let value = cx
+            .invoke(&method, &[reference])
+            .unwrap()
+            .unwrap()
+            .short()
+            .unwrap();
+        assert_eq!(value, lifetime as i16);
+    }
+}
+
+#[test]
 fn array_equals_checks_the_receiver_context_only() {
     let entry = Entry::Method(MethodSignature {
         invocation: Invocation::Static,
@@ -2629,4 +2699,157 @@ fn single_use_crypto_known_answers_and_errors() {
     cipher(0x8b, 3, 2).invoke(&mut cx, &[enc]).ok().unwrap();
     report(&mut cx, ExceptionClass::Crypto, 5);
     assert_eq!((cx.objects.len(), cx.arrays.len()), (1, 1));
+}
+
+/// Link a package method and call it from a client whose NullPointerException
+/// handler returns -1. The normal path returns the library result unchanged.
+fn run_imported_short_method(code: &[u8], pool: &[[u8; 4]]) -> i16 {
+    let descriptor = [crate::cap::DescriptorType::Primitive(4)];
+    let signature = ScalarMethod::signature(&descriptor, false, 0x81, None).unwrap();
+    let provider = ScalarMethod::link_program(
+        &signature,
+        LibraryMethodBody {
+            code,
+            ..Default::default()
+        },
+        false,
+        pool,
+        &[],
+        LibraryFieldLayout {
+            java_lang: 0x81,
+            ancestry: Some(Shared::default()),
+            ..Default::default()
+        },
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    let method = ScalarMethod {
+        class_refs: None,
+        descriptor: descriptor.into(),
+        signature: signature.clone(),
+        programs: vec![provider].into(),
+        entry: 0,
+    };
+    let mut table = InterfaceTable::default();
+    table
+        .static_imports
+        .insert((0x8200, 0), Shared::new(method));
+    let linkage = Linkage {
+        declaring_class: None,
+        interfaces: &Shared::new(table),
+        helper_fields: &BTreeMap::new(),
+        pool: &[[6, 0x82, 0, 0], [1, 0x81, 7, 0]],
+        imports: Imports {
+            framework: 0x80,
+            java_lang: Some(0x81),
+            ..Default::default()
+        },
+        class_offset: 0,
+        field_count: 0,
+        field_types: None,
+        static_fields: &[],
+        internal_methods: &[],
+        constructor_offset: None,
+    };
+    let caller = Program::link_with_locations(
+        Entry::Method(signature),
+        &[1, 0, 0x8d, 0, 0, 0x78, 0x3b, 2, 0x78],
+        &linkage,
+        0,
+        &[[0, 2, 0x80, 3, 0, 6, 0, 1]],
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    let mut arrays = Vec::new();
+    let fields = InstanceFields {
+        slots: &[],
+        arrays: &mut arrays,
+        engines: &mut vec![],
+        objects: &mut vec![],
+        pins: &mut vec![],
+    };
+    let dirty = false.into();
+    let mut context = caller.instance_execution(fields, &dirty, Default::default(), &mut [], 0);
+    caller
+        .execute(&mut context, &[])
+        .unwrap()
+        .unwrap()
+        .short()
+        .unwrap()
+}
+
+#[test]
+fn imported_method_throws_to_callers_handler() {
+    assert_eq!(run_imported_short_method(&[1, 0, 1, 0x93], &[]), -1);
+}
+
+#[test]
+fn imported_method_returns_from_finally_subroutine() {
+    // Initialize local 0, call a finally block twice, then return the counter.
+    let code = [
+        1, 2, 3, 0x2f, 0x71, 0, 8, 0x71, 0, 5, 0x1c, 0x78, 0x2c, 0x59, 0, 1, 0x72, 1,
+    ];
+    assert_eq!(run_imported_short_method(&code, &[]), 2);
+}
+
+#[test]
+fn imported_method_can_use_an_object_array_locally() {
+    // Allocate Object[1], store and read null at 0, return the array length.
+    let code = [
+        3, 1, 4, 0x91, 0, 0, 0x2b, 0x18, 3, 1, 0x37, 0x18, 3, 0x24, 0x3b, 0x18, 0x92, 0x78,
+    ];
+    assert_eq!(run_imported_short_method(&code, &[[1, 0x81, 0, 0]]), 1);
+}
+
+#[test]
+fn imported_method_allocates_and_initializes_plain_objects() {
+    // Two completed allocations compare unequal by reference.
+    let code = [
+        3, 0, 0x8f, 0, 0, 0x3d, 0x8c, 0, 1, 0x8f, 0, 0, 0x3d, 0x8c, 0, 1, 0x69, 4, 3, 0x78, 4, 0x78,
+    ];
+    let pool = [[1, 0x81, 0, 0], [6, 0x81, 0, 0]];
+    assert_eq!(run_imported_short_method(&code, &pool), 1);
+}
+
+#[test]
+fn volatile_array_getter_checks_selected_and_triggered_contexts() {
+    let mut program = process(&[0x7a]).unwrap();
+    program.ops = vec![
+        Op::UiccVolatileArray,
+        Op::ArrayLength,
+        Op::Return(Some(MethodType::Short)),
+    ];
+    assert!(shareable::peer_instruction(&Op::UiccVolatileArray));
+    for (current, allowed) in [(0, true), (1, true), (2, false)] {
+        let mut arrays = Vec::new();
+        let mut engines = Vec::new();
+        let mut objects = Vec::new();
+        let mut pins = Vec::new();
+        let dirty = false.into();
+        let mut cx = program.instance_execution(
+            InstanceFields {
+                slots: &[],
+                arrays: &mut arrays,
+                engines: &mut engines,
+                objects: &mut objects,
+                pins: &mut pins,
+            },
+            &dirty,
+            AppletEnvironment {
+                current,
+                volatile_array_contexts: 0b11,
+                ..Default::default()
+            },
+            &mut [],
+            0,
+        );
+        let result = program.execute(&mut cx, &[Value::This, Value::Apdu]);
+        if allowed {
+            assert!(matches!(result, Ok(Some(Value::Short(256)))));
+        } else {
+            assert!(result.is_err());
+            assert!(cx.raised == Some(ExceptionClass::Security));
+            assert!(cx.arrays.is_empty());
+        }
+    }
 }
