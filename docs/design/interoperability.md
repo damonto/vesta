@@ -93,3 +93,28 @@ python3 crates/vesta-testkit/tools/check-linux.py \
 ~~~
 
 Use the single order selector `local` for all controlled orders. Use distinct export ports for concurrent harness processes. To check notification delivery against server-side session closure, capture the wrapper's output and pass the file with `--peer-log`. Supply `--signing-identity` to validate the signing certificate as well. [Controlled order checks](../../crates/vesta-testkit/tools/check-controlled.py)
+
+## SGP.22 v3.1 with the Go terminal
+
+From the Vesta repository, build both binaries and prepare a fresh lab as described above. Use a Python environment with pySim and its osmo-smdpp server dependencies, and the Linux USB/IP and PC/SC setup used by check-linux.py. Set PYSIM to the absolute path of the pySim checkout. The recorded run used pySim revision `aa5048dd4e9370f1524099bf750d372ac9b601b5`.
+
+~~~sh
+cargo build --locked -p vesta-host
+(cd ../euicc-go && go build -o /tmp/euicc-v31 ./cmd/euicc)
+python3 crates/vesta-testkit/tools/check-euicc-go-v3.py \
+  --euicc /tmp/euicc-v31 --vesta target/debug/vesta \
+  --identity "$lab/ov3-card/identity" --test-profile "$lab/smdpp-data/upp/VESTA.der"
+PYTHONPATH="$PYSIM" python crates/vesta-testkit/tools/check-euicc-peer.py \
+  --euicc /tmp/euicc-v31 --vesta target/debug/vesta --lab "$lab" --pysim "$PYSIM"
+~~~
+
+| Scenario | Checks |
+| --- | --- |
+| Card management | v3.1 card information, CI selection and rejection, configured addresses and reset across restart |
+| Profile switching | SEP enable/disable, MEP-A1, A2 and B port assignment after cold reopen |
+| Download | CLI consent, BPP installation and installation receipt delivery |
+| Discovery and RPM | Signed cascaded discovery, RPM following a download, card-default and ICCID-specific polling, remote profile list and metadata update, card-signed result verified by the peer |
+| Device change | Online polling, failed installation on the destination, recovery and cold reopen of the original card |
+| Stored activation code | Source deletion, withheld code during failed notification delivery, retry after restart and successful destination installation |
+
+The peer uses isolated test certificates and a temporary local CA and CRL. It routes the two test hostnames through a process-local CONNECT proxy.
