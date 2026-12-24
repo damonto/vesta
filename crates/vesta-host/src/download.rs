@@ -88,7 +88,8 @@ fn unexpected_metadata(mut data: &[u8]) -> Reason {
             | 0x9f21,
         ))
         | Err(_) => Reason::Input,
-        Ok(_) => Reason::UnknownMetadata,
+        Ok(_) if vesta_card::RSP_V3 => Reason::UnknownMetadata,
+        Ok(_) => Reason::Input,
     }
 }
 
@@ -157,6 +158,9 @@ impl Metadata {
         } else {
             ProfilePolicyRules::default()
         };
+        if !vesta_card::RSP_V3 && !f.is_empty() {
+            return Err(Reason::Input);
+        }
         let vendor_services = if f.starts_with(&[0xbf, 0x22]) {
             let value = next(&mut f, 0xbf22)?.value;
             validate_vendor_services(value)?;
@@ -516,7 +520,11 @@ mod tests {
                 fields.insert(index, unknown.to_vec());
                 assert_eq!(
                     Metadata::parse(&wrap(0xbf25, &fields.concat())).err(),
-                    Some(Reason::UnknownMetadata)
+                    Some(if vesta_card::RSP_V3 {
+                        Reason::UnknownMetadata
+                    } else {
+                        Reason::Input
+                    })
                 );
             }
         }
@@ -537,7 +545,10 @@ mod tests {
     #[test]
     fn estimated_profile_size_accepts_wide_canonical_integers() {
         for size in [&[0][..], &[0, 128], &[1, 0, 0, 0, 0], &[0, 255, 0, 0, 0, 0]] {
-            assert!(with_optional_fields(&wrap(0x9f21, size)).is_ok());
+            assert_eq!(
+                with_optional_fields(&wrap(0x9f21, size)).is_ok(),
+                vesta_card::RSP_V3
+            );
         }
         for invalid in [&[][..], &[0xff], &[0, 0x7f]] {
             assert_eq!(
@@ -553,7 +564,16 @@ mod tests {
             let entry = [wrap(0x80, bits), wrap(0x81, b"notify.example")].concat();
             with_optional_fields(&wrap(0xb6, &wrap(0x30, &entry)))
         };
-        for (bits, mask) in [(&[0][..], 0), (&[1, 0x0e], 0x0e), (&[0, 0x81], 0x81)] {
+        for (bits, mask) in [
+            (&[0][..], 0),
+            (&[4, 0xf0], 0xf0),
+            (&[1, 0x0e], 0x0e),
+            (&[0, 0x81], 0x81),
+        ] {
+            if !vesta_card::RSP_V3 && mask & 0x0f != 0 {
+                assert!(matches!(subscriptions(bits), Err(Reason::Input)));
+                continue;
+            }
             assert_eq!(
                 subscriptions(bits).unwrap().subscriptions.unwrap(),
                 [(mask, "notify.example".into())]
@@ -574,6 +594,10 @@ mod tests {
         let list = [entry(&oid, &[0xc1, 2, 3, 4]), entry(&[42, 3], &long)].concat();
         for valid in [&[][..], list.as_slice()] {
             let fields = [wrap(0xbf22, valid), wrap(0xbf23, valid)].concat();
+            if !vesta_card::RSP_V3 {
+                assert!(matches!(with_optional_fields(&fields), Err(Reason::Input)));
+                continue;
+            }
             let meta = with_optional_fields(&fields).unwrap();
             assert_eq!(meta.vendor_services.as_deref(), Some(valid));
         }
@@ -600,7 +624,9 @@ mod tests {
         assert_eq!(with_optional_fields(&[]).unwrap().class, 2);
         for class in 0..=2 {
             let mut fields = wrap(0x95, &[class]);
-            fields.extend(wrap(0xbe, &wrap(0x81, b"Hello")));
+            if vesta_card::RSP_V3 {
+                fields.extend(wrap(0xbe, &wrap(0x81, b"Hello")));
+            }
             assert_eq!(with_optional_fields(&fields).unwrap().class, class);
         }
         assert!(matches!(
@@ -610,7 +636,10 @@ mod tests {
         let zh = [wrap(0x80, b"zh-Hant"), wrap(0x81, "你好".as_bytes())].concat();
         for language in [b"x-private".as_slice(), b"i-klingon", b"de-DE-u-co-phonebk"] {
             let fields = [wrap(0x80, language), wrap(0x81, b"hi")].concat();
-            assert!(with_optional_fields(&wrap(0xbe, &fields)).is_ok());
+            assert_eq!(
+                with_optional_fields(&wrap(0xbe, &fields)).is_ok(),
+                vesta_card::RSP_V3
+            );
         }
         for language in [b"1".as_slice(), b"en-x", b"en-a", b"en-123456789"] {
             let fields = [wrap(0x80, language), wrap(0x81, b"hi")].concat();
@@ -620,7 +649,7 @@ mod tests {
             ));
         }
         let message = wrap(0xbe, &zh);
-        assert!(with_optional_fields(&message).is_ok());
+        assert_eq!(with_optional_fields(&message).is_ok(), vesta_card::RSP_V3);
         assert!(with_optional_fields(&message.repeat(2)).is_err());
         for invalid in [
             vec![],
@@ -645,6 +674,10 @@ mod tests {
         for bits in [&[0][..], &[7, 0x80], &[6, 0x40], &[6, 0xc0]] {
             let mut fields = wrap(0x9b, address.as_bytes());
             fields.extend(wrap(0x9f1f, bits));
+            if !vesta_card::RSP_V3 {
+                assert!(matches!(with_optional_fields(&fields), Err(Reason::Input)));
+                continue;
+            }
             let meta = with_optional_fields(&fields).unwrap();
             assert_eq!(meta.hri_server_address.as_deref(), Some(address));
             assert_eq!(meta.service_description.unwrap().der_value(), bits);

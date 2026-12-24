@@ -162,7 +162,7 @@ impl CardSigners {
             v3.filter(|id| !id.is_empty()),
         ) {
             (Some(ci), None) => (ci, false),
-            (None, Some(ci)) => (ci, true),
+            (None, Some(ci)) if vesta_card::RSP_V3 => (ci, true),
             _ => return None,
         };
         self.get(SignerId {

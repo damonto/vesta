@@ -327,9 +327,11 @@ fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
     drop(host);
     let mut host = host_with_test_identity(&path);
     let channel = initialize(&mut host);
-    let reply = store(&mut host, channel, "bf2200");
-    let info = der::single(reply.strip_suffix(&[0x90, 0]).unwrap(), 0xbf22).unwrap();
-    assert_eq!(field(info, 0x8d), [7, 0x80]);
+    if vesta_card::RSP_V3 {
+        let reply = store(&mut host, channel, "bf2200");
+        let info = der::single(reply.strip_suffix(&[0x90, 0]).unwrap(), 0xbf22).unwrap();
+        assert_eq!(field(info, 0x8d), [7, 0x80]);
+    }
     let extra = wrap(
         0xa2,
         &[
@@ -338,22 +340,21 @@ fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
         ]
         .concat(),
     );
-    let root_fields = [wrap(0x81, roots[0].as_bytes()), extra].concat();
+    let mut root_fields = wrap(0x81, roots[0].as_bytes());
+    if vesta_card::RSP_V3 {
+        root_fields.extend(extra);
+    }
     // The SGP.26 identity adds its named verification authority on this open.
     let authority = [
         wrap(0x80, &hex("f54172bdf98a95d65cbeb88a38a1c11d800a85c3")),
         wrap(0x81, b"Test CI"),
     ]
     .concat();
-    let expected = wrap(
-        0xbf3c,
-        &[
-            wrap(0x80, domain.as_bytes()),
-            root_fields.clone(),
-            wrap(0xa4, &wrap(0x30, &authority)),
-        ]
-        .concat(),
-    );
+    let mut fields = [wrap(0x80, domain.as_bytes()), root_fields.clone()].concat();
+    if vesta_card::RSP_V3 {
+        fields.extend(wrap(0xa4, &wrap(0x30, &authority)));
+    }
+    let expected = wrap(0xbf3c, &fields);
     // With both 253-byte addresses present, the first continuation is 6100.
     fn check_address_response(host: &mut Host, channel: u8, mut expected: &[u8]) {
         let mut reply = store(host, channel, "bf3c00");

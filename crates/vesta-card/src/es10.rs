@@ -142,6 +142,9 @@ impl Card {
         }
         // SGP.22 §5.7.2 assigns 6A88 to an unrecognised command tag.
         let tag = tag.ok_or(Sw::UNKNOWN)?;
+        if !RSP_V3 && matches!(tag, 0xbf44 | 0xbf45 | 0xbf4b | 0xbf4d | 0xbf60 | 0xbf62) {
+            return Err(Sw::UNKNOWN);
+        }
         self.require_lpa(tag)?;
         let data = match tag {
             0xbf3e if value == [0x5c, 1, 0x5a] => tlv(0x5a, &self.eid),
@@ -208,7 +211,7 @@ impl Card {
 
     fn info(&self, full: bool) -> Result<Vec<u8>> {
         // SGP.22 §4.3 requires a signing CI in at least one list on a v3 card.
-        if self.signing_ids.is_empty() && self.signing_ids_v3.is_empty() {
+        if self.signing_ids.is_empty() && (!crate::RSP_V3 || self.signing_ids_v3.is_empty()) {
             return Err(Sw::CONDITIONS);
         }
         // Bits 18 and 20–23 cover Info1, cancellation, metadata updates and v3 contexts.
@@ -246,19 +249,31 @@ impl Card {
             let res = extended_resources(&[0], self.free_nvm_bytes, self.free_ram_bytes);
             write_tlv(&mut data, 0x84, &res);
             // DER named bit strings end at the last set bit (X.690 §11.2.2).
+            let mut bits = self.uicc_capabilities;
+            if !RSP_V3 {
+                // SGP.22 v2.1 Annex H reserves bits 8/9 and ends at multipleCsimSupport(18).
+                bits[1] &= 0x3f;
+                bits[2] &= 0xe0;
+                bits[3] = 0;
+            }
             let mut value = [0; 5];
-            let count = self
-                .uicc_capabilities
-                .iter()
-                .rposition(|&byte| byte != 0)
-                .map_or(0, |last| {
-                    value[0] = self.uicc_capabilities[last].trailing_zeros() as u8;
-                    last + 1
-                });
-            value[1..1 + count].copy_from_slice(&self.uicc_capabilities[..count]);
+            let count = bits.iter().rposition(|&byte| byte != 0).map_or(0, |last| {
+                value[0] = bits[last].trailing_zeros() as u8;
+                last + 1
+            });
+            value[1..1 + count].copy_from_slice(&bits[..count]);
             write_tlv(&mut data, 0x85, &value[..1 + count]);
             write_tlv(&mut data, 0x87, &[2, 3, 0]);
-            write_tlv(&mut data, 0x88, capabilities);
+            if crate::RSP_V3 {
+                write_tlv(&mut data, 0x88, capabilities);
+            } else {
+                // SGP.22 v2.1 §5.7.8: additionalProfile and testProfileSupport.
+                write_tlv(
+                    &mut data,
+                    0x88,
+                    &[4, 0x10 | (u8::from(has_profile_capacity) << 7)],
+                );
+            }
         }
         for (tag, ids) in [(0xa9, &self.verification_ids), (0xaa, &self.signing_ids)] {
             let mut list = Vec::new();
@@ -281,6 +296,11 @@ impl Card {
             }
             write_tlv(&mut data, 0x04, &[0xff; 3]);
             write_tlv(&mut data, 0x0c, self.sas_accreditation_number.as_bytes());
+        }
+        if !crate::RSP_V3 {
+            return Ok(data);
+        }
+        if full {
             self.certification.encode(&mut data);
             if let Some(tre) = &self.tre {
                 tre.encode(&mut data);
@@ -388,7 +408,11 @@ impl Card {
         if invalid_criterion || (manager.is_some() && criterion.is_none()) {
             return Ok(tlv(0x81, &[1]));
         }
-        let include = |tag, default| tags.as_ref().map_or(default, |q| q.contains(tag));
+        let include = |tag, default| {
+            let supported =
+                RSP_V3 || matches!(tag, 0x4f | 0x5a | 0x90..=0x95 | 0x99 | 0xb6..=0xb8 | 0x9f70);
+            supported && tags.as_ref().map_or(default, |q| q.contains(tag))
+        };
         if include(0x9f70, true)
             && core::iter::once(&self.port)
                 .chain(&self.other_ports)
@@ -449,11 +473,20 @@ impl Card {
                 .filter(|_| include(0xb6, false))
             {
                 let mut config = Vec::new();
-                for (mask, address) in subscriptions {
-                    let mut item = if *mask == 0 {
+                for (stored_mask, address) in subscriptions {
+                    // v2.1 NotificationEvent defines install, enable, disable and delete.
+                    let mask = if RSP_V3 {
+                        *stored_mask
+                    } else {
+                        *stored_mask & 0xf0
+                    };
+                    if mask == 0 && *stored_mask != 0 {
+                        continue;
+                    }
+                    let mut item = if mask == 0 {
                         tlv(0x80, &[0])
                     } else {
-                        tlv(0x80, &[mask.trailing_zeros() as u8, *mask])
+                        tlv(0x80, &[mask.trailing_zeros() as u8, mask])
                     };
                     write_tlv(&mut item, 0x81, address.as_bytes());
                     write_tlv(&mut config, 0x30, &item);
@@ -572,10 +605,13 @@ impl Card {
         if tag != 0x82 {
             return Err(DATA);
         }
+        let supported = if RSP_V3 { 0xf8 } else { 0xe0 };
         let mask = match bits {
             [0] => 0,
             [unused, mask]
-                if mask & 7 == 0 && *unused == mask.trailing_zeros() as u8 && *unused < 8 =>
+                if mask & !supported == 0
+                    && *unused == mask.trailing_zeros() as u8
+                    && *unused < 8 =>
             {
                 *mask
             }
@@ -684,7 +720,7 @@ impl Card {
                 let (0x82, [port]) = only(input)? else {
                     return Err(DATA);
                 };
-                if tag != 0xbf31 || self.mep_mode != lsi::MepMode::A1 {
+                if !RSP_V3 || tag != 0xbf31 || self.mep_mode != lsi::MepMode::A1 {
                     return Err(DATA);
                 }
                 requested_port = Some(*port);
@@ -716,6 +752,21 @@ impl Card {
         let Some(i) = index else {
             return Ok(tlv(0x80, &[1]));
         };
+        if !RSP_V3 {
+            // SGP.22 v2.1 §§5.7.16–18 operate on a single enabled profile.
+            // A persisted MEP layout may require a v3 command to change it.
+            if tag != 0xbf33
+                && (self.mep_mode.dedicated_isdr()
+                    || self
+                        .profiles
+                        .iter()
+                        .any(|p| p.enabled && !p.enabled_on(command_port)))
+            {
+                return Ok(tlv(0x80, &[127]));
+            }
+            let code = self.manage_profile_at_port(tag, i, refresh)?;
+            return Ok(tlv(0x80, &[if code <= 5 { code } else { 127 }]));
+        }
         if let Some(target) = peer {
             self.select_port(target)?;
             let result = if self.port.terminal_profile.is_empty() {
@@ -836,7 +887,7 @@ impl Card {
         if tag != 0xbf33 && !self.enterprise_permits_switch(target, self.port.number, enable) {
             return Ok(6);
         }
-        if (enable || tag == 0xbf33)
+        if (enable || RSP_V3 && tag == 0xbf33)
             && target.class != 0
             && active.is_some_and(|p| p.class == 0)
             && (tag == 0xbf33 || self.port.prior_operational_iccid != Some(target.wire_iccid()))
@@ -850,13 +901,17 @@ impl Card {
             self.remove_profile(i);
         } else {
             // MEP-A1 signals the target port's REFRESH via LSI COMMAND on port 0.
-            let qualifier = self.port.terminal_refresh().filter(|_| {
-                !self.mep_mode.dedicated_isdr()
-                    || self
-                        .other_ports
-                        .iter()
-                        .any(|p| p.number == 0 && p.supports_session_request())
-            });
+            let qualifier = self
+                .port
+                .terminal_refresh()
+                .or((!RSP_V3).then_some(4))
+                .filter(|_| {
+                    !self.mep_mode.dedicated_isdr()
+                        || self
+                            .other_ports
+                            .iter()
+                            .any(|p| p.number == 0 && p.supports_session_request())
+                });
             match (refresh, qualifier) {
                 (true, Some(qualifier)) => {
                     self.port.refresh_qualifier = qualifier;

@@ -127,6 +127,10 @@ fn check_configured_roots(scenario: &str, primary: &str, v3: bool, verification_
     }
     for tag in [0x20, 0x22] {
         let info = host.transmit(&[0x80, 0xe2, 0x91, 0, 3, 0xbf, tag, 0, 0]);
+        if v3 && !vesta_card::RSP_V3 {
+            assert_eq!(info, [0x69, 0x85]);
+            continue;
+        }
         let mut response = info.as_slice();
         let mut fields = next(&mut response, 0xbf00 | u16::from(tag)).unwrap().value;
         assert_eq!(response, [0x90, 0]);
@@ -144,15 +148,19 @@ fn check_configured_roots(scenario: &str, primary: &str, v3: bool, verification_
     let mut fields = next(&mut response, 0xbf3c).unwrap().value;
     assert_eq!(response, [0x90, 0]);
     next(&mut fields, 0x81).unwrap();
-    let mut authorities = next(&mut fields, 0xa4).unwrap().value;
-    end(fields).unwrap();
-    for id in &verification {
-        let mut entry = next(&mut authorities, 0x30).unwrap().value;
-        assert_eq!(next(&mut entry, 0x80).unwrap().value, id);
-        assert!(!next(&mut entry, 0x81).unwrap().value.is_empty());
-        end(entry).unwrap();
+    if vesta_card::RSP_V3 {
+        let mut authorities = next(&mut fields, 0xa4).unwrap().value;
+        end(fields).unwrap();
+        for id in &verification {
+            let mut entry = next(&mut authorities, 0x30).unwrap().value;
+            assert_eq!(next(&mut entry, 0x80).unwrap().value, id);
+            assert!(!next(&mut entry, 0x81).unwrap().value.is_empty());
+            end(entry).unwrap();
+        }
+        end(authorities).unwrap();
+    } else {
+        end(fields).unwrap();
     }
-    end(authorities).unwrap();
     drop(host);
     std::fs::remove_file(db).unwrap();
 }
@@ -263,16 +271,36 @@ fn exercise_signed_session(
         0x30,
         &[wrap(0x80, &[0x2a, 3]), wrap(0xa1, &wrap(2, &[7]))].concat(),
     );
-    let device = wrap(
-        0xa0,
-        &[
-            device_info,
-            wrap(0x82, &[6, 0x40]),       // operationType: RPM
-            wrap(0xa3, &wrap(0x81, &[])), // matchingIdSource: activation code
-            wrap(0xa4, &extension),
-        ]
-        .concat(),
-    );
+    let v3_request = vesta_card::RSP_V3
+        || stapling.is_some()
+        || id.signers.primary().id().v3
+        || (peer == Peer::Dp && malformed.is_none());
+    let cancel_reason = if vesta_card::RSP_V3 { 25 } else { 0 };
+    let device = if !v3_request {
+        wrap(
+            0xa0,
+            &wrap(
+                0xa1,
+                &[
+                    wrap(0x80, &[1, 2, 3, 4]),
+                    wrap(0xa1, &wrap(0x86, &[9, 0, 0])),
+                    wrap(0x82, &[1; 8]),
+                ]
+                .concat(),
+            ),
+        )
+    } else {
+        wrap(
+            0xa0,
+            &[
+                device_info,
+                wrap(0x82, &[6, 0x40]),       // operationType: RPM
+                wrap(0xa3, &wrap(0x81, &[])), // matchingIdSource: activation code
+                wrap(0xa4, &extension),
+            ]
+            .concat(),
+        )
+    };
     let request_with_keys =
         |backend: &mut rsp::Handler<'_>, legacy: Option<&[u8]>, v3: Option<&[u8]>| {
             let response = backend.exchange(&wrap(0xbf2e, &[])).unwrap();
@@ -285,16 +313,23 @@ fn exercise_signed_session(
                     wrap(0x81, challenge),
                     wrap(0x83, address.as_bytes()),
                     wrap(0x84, &[1; 16]),
-                    wrap(
-                        0xa5,
-                        &[
-                            wrap(0x80, &[3, 1, 0]),
-                            wrap(0x81, &[if used { 0xff } else { 0 }]),
-                            v3.map(|kid| wrap(0x82, kid)).unwrap_or_default(),
+                    if v3_request {
+                        [
+                            wrap(
+                                0xa5,
+                                &[
+                                    wrap(0x80, &[3, 1, 0]),
+                                    wrap(0x81, &[if used { 0xff } else { 0 }]),
+                                    v3.map(|kid| wrap(0x82, kid)).unwrap_or_default(),
+                                ]
+                                .concat(),
+                            ),
+                            wrap(0x86, &[3, 0x18]),
                         ]
-                        .concat(),
-                    ),
-                    wrap(0x86, &[3, 0x18]),
+                        .concat()
+                    } else {
+                        Vec::new()
+                    },
                 ]
                 .concat(),
             );
@@ -327,6 +362,11 @@ fn exercise_signed_session(
     let primary = id.servers.primary();
     let binding = primary.binding().unwrap();
     let verification_id = primary.root().subject_key_id().unwrap().as_slice();
+    if v3_request && !vesta_card::RSP_V3 {
+        let req = request_with_keys(&mut backend, Some(signing_id), None);
+        assert_eq!(backend.exchange(&req), Err(vesta_card::Sw::DATA));
+        return;
+    }
     let request = if matches!(
         peer,
         Peer::Ov3Dp | Peer::IndependentDp | Peer::IndependentDs
@@ -347,12 +387,19 @@ fn exercise_signed_session(
         // An LPA without certChainV3Support forwards an empty legacy field.
         let empty = request_with_keys(&mut backend, Some(&[]), Some(signing_id));
         let response = backend.exchange(&empty).unwrap();
+        if !vesta_card::RSP_V3 {
+            assert_eq!(
+                response,
+                wrap(0xbf38, &wrap(0xa1, &[tx, wrap(2, &[7])].concat()))
+            );
+            return;
+        }
         let mut choice = next(&mut response.as_slice(), 0xbf38).unwrap().value;
         next(&mut choice, 0xa0).unwrap();
         end(choice).unwrap();
         request_with_keys(&mut backend, None, Some(signing_id))
     } else {
-        if peer == Peer::BrainpoolDp {
+        if peer == Peer::BrainpoolDp && vesta_card::RSP_V3 {
             let wrong_group = request_with_keys(&mut backend, None, Some(signing_id));
             assert_eq!(
                 backend.exchange(&wrong_group).unwrap(),
@@ -398,7 +445,10 @@ fn exercise_signed_session(
     end(fields).unwrap();
     if let Some(invalid) = malformed {
         assert_eq!(backend.exchange(invalid), Err(vesta_card::Sw::DATA));
-        let cancel = wrap(0xbf41, &[tx.as_slice(), &wrap(0x81, &[25])].concat());
+        let cancel = wrap(
+            0xbf41,
+            &[tx.as_slice(), &wrap(0x81, &[cancel_reason])].concat(),
+        );
         assert_eq!(
             backend.exchange(&cancel).unwrap(),
             wrap(0xbf41, &wrap(0x81, &[5]))
@@ -426,6 +476,10 @@ fn exercise_signed_session(
             raw[0] ^= 1;
         }
         let verify = wrap(0xbf45, &[signed2, wrap(0x5f37, &raw)].concat());
+        if !vesta_card::RSP_V3 {
+            assert_eq!(backend.exchange(&verify), Err(vesta_card::Sw::UNKNOWN));
+            return;
+        }
         let result = if expected == 0 {
             wrap(0x80, &[])
         } else {
@@ -438,7 +492,19 @@ fn exercise_signed_session(
         );
     }
     if !discovery {
-        let signed2 = wrap(0x30, &[tx.clone(), wrap(1, &[0xff]), wrap(5, &[])].concat());
+        let signed2 = wrap(
+            0x30,
+            &[
+                tx.clone(),
+                wrap(1, &[0xff]),
+                if vesta_card::RSP_V3 {
+                    wrap(5, &[])
+                } else {
+                    Vec::new()
+                },
+            ]
+            .concat(),
+        );
         let key = std::fs::read(lab.join(if separate_roots {
             "dp-pb-key.pem"
         } else {
@@ -486,7 +552,10 @@ fn exercise_signed_session(
         .unwrap();
         end(ok).unwrap();
         end(envelope).unwrap();
-        let cancel = wrap(0xbf41, &[tx.as_slice(), &wrap(0x81, &[25])].concat());
+        let cancel = wrap(
+            0xbf41,
+            &[tx.as_slice(), &wrap(0x81, &[cancel_reason])].concat(),
+        );
         let result = backend.exchange(&cancel).unwrap();
         let mut choice = next(&mut result.as_slice(), 0xbf41).unwrap().value;
         let mut fields = next(&mut choice, 0xa0).unwrap().value;
@@ -498,7 +567,7 @@ fn exercise_signed_session(
             [
                 tx.as_slice(),
                 &wrap(0x81, primary.oid()),
-                &wrap(0x82, &[25])
+                &wrap(0x82, &[cancel_reason])
             ]
             .concat()
         );
@@ -527,6 +596,13 @@ fn exercise_signed_session(
         wrap(0xbf38, &wrap(0xa1, &[tx.clone(), wrap(2, &[4])].concat()))
     );
     for invalid in [vec![], wrap(0x80, &[]), wrap(0x80, &[1; 17])] {
+        if !vesta_card::RSP_V3 {
+            assert_eq!(
+                backend.exchange(&no_challenge(&invalid)),
+                Err(vesta_card::Sw::DATA)
+            );
+            continue;
+        }
         assert_eq!(
             backend.exchange(&no_challenge(&invalid)).unwrap(),
             wrap(

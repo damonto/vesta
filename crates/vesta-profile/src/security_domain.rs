@@ -1133,6 +1133,15 @@ impl MemoryQuota {
         Ok(())
     }
 
+    /// GP Amendment C §9: a zero memory quota imposes no limit.
+    pub(crate) fn normalize(self) -> Self {
+        Self {
+            volatile: self.volatile.filter(|limit| *limit != 0),
+            nonvolatile: self.nonvolatile.filter(|limit| *limit != 0),
+            ..self
+        }
+    }
+
     pub(crate) fn validate(self) -> Result<()> {
         if self
             .volatile
@@ -1204,6 +1213,7 @@ impl<'a> ApplicationSystemParameters<'a> {
                 _ => return Err(Error::Unsupported),
             }
         }
+        params.quota = params.quota.normalize();
         params.quota.validate()?;
         Ok(Some(params))
     }

@@ -475,5 +475,5 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rsp-v3"))]
 mod interruption_test;

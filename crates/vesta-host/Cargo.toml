@@ -7,6 +7,11 @@ edition.workspace = true
 name = "vesta"
 path = "src/main.rs"
 
+[features]
+default = ["rsp-v2"]
+rsp-v2 = ["vesta-card/rsp-v2"]
+rsp-v3 = ["vesta-card/rsp-v3"]
+
 [dependencies]
 clap = { workspace = true, features = ["std", "derive", "help", "usage", "error-context"] }
 vesta-card.workspace = true

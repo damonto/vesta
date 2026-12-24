@@ -226,7 +226,12 @@ fn authenticated_bpp_errors_are_signed_and_atomic() {
     // Out-of-order transport commands preserve the context for CancelSession.
     assert_eq!(store(&mut host, &[0xa3, 4]), [0x69, 0x85]);
     for tag in [0xbf21, 0xbf38, 0xbf45] {
-        assert_eq!(store(&mut host, &wrap(tag, &[])), [0x69, 0x85]);
+        let status = if tag == 0xbf45 && !vesta_card::RSP_V3 {
+            [0x6a, 0x88]
+        } else {
+            [0x69, 0x85]
+        };
+        assert_eq!(store(&mut host, &wrap(tag, &[])), status);
     }
     let bad_mac = wrap(0xa0, &wrap(0x87, &[0; 24]));
     let reply = store(&mut host, &bad_mac);
@@ -256,7 +261,12 @@ fn vendor_metadata_and_domain_reservations_share_installation_space() {
         0xbf22,
         &wrap(0x30, &[0x80, 3, 0x88, 0x37, 16, 0xa1, 2, 5, 0]),
     );
-    check_installation_space(&lab, &upp, &vendor, "vendor");
+    let fields = if vesta_card::RSP_V3 {
+        vendor.as_slice()
+    } else {
+        &[]
+    };
+    check_installation_space(&lab, &upp, fields, "vendor");
 }
 
 #[test]
@@ -396,6 +406,7 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
 
 #[test]
 #[ignore = "set VESTA_TEST_LAB to the output of prepare-lab.py"]
+#[cfg(feature = "rsp-v3")]
 fn service_metadata_install_query_and_reopen() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let path = std::env::temp_dir().join(format!("vesta-services-{}.db", std::process::id()));

@@ -1608,6 +1608,73 @@ fn transient_array_factory_requires_its_declared_return_type() {
 }
 
 #[test]
+fn stripped_interface_does_not_publish_ambiguous_word_types() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/compact-counter.der"
+    ));
+    let class = read_class_component(
+        &block[component_range(block, 6)],
+        1,
+        0x81,
+        Some(0x80),
+        InterfaceImports::default(),
+    )
+    .unwrap();
+    let applet = class.classes.values().find(|c| c.extends_applet).unwrap();
+    let &(slot, offset) = applet.virtuals.iter().find(|v| v.0 == 8).unwrap();
+    // Both byte and short parameters use sload and occupy one frame word.
+    // A boolean, byte or short result uses the same sreturn instruction.
+    for (parameter, result) in [
+        (MethodType::Short, Some(MethodType::Int)),
+        (MethodType::Int, Some(MethodType::Short)),
+    ] {
+        let entry = Entry::Method(MethodSignature {
+            invocation: Invocation::Virtual(slot),
+            arguments: Shared::from([MethodType::This, parameter]),
+            result,
+        });
+        let entries = [(offset, entry)];
+        assert_eq!(
+            stripped_interfaces::link(
+                applet,
+                &class.interface_ids,
+                class.parents.clone(),
+                Some(&block[component_range(block, 10)]),
+                0x8102,
+                entries.iter(),
+                &mut InterfaceTable::default(),
+            ),
+            Err(Error::Unsupported)
+        );
+    }
+}
+
+#[test]
+fn stripped_applet_rejects_invalid_export_and_implementation_slots() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/compact-counter.der"
+    ));
+    let class = component_range(block, 6);
+    let export = component_range(block, 10);
+    assert_eq!(&block[export.clone()], &[1, 0, 0, 0, 0]);
+    assert_eq!(&block[class.start + 24..class.start + 28], &[0, 0, 1, 8]);
+    for (at, value) in [
+        (export.start + 2, 3),    // exports the applet class
+        (export.start + 4, 1),    // static method on a local interface
+        (class.start + 27, 9),    // virtual slot absent from the class
+        (class.start + 27, 0x80), // package-private implementation
+    ] {
+        let mut corrupt = block.to_vec();
+        corrupt[at] = value;
+        assert_eq!(
+            Package::link(&corrupt).err(),
+            Some(Error::Encoding),
+            "offset {at}"
+        );
+    }
+}
+
+#[test]
 fn application_export_tokens_resolve_only_public_shareable_interfaces() {
     let block = load_block(include_bytes!(
         "../../../vesta-testkit/fixtures/javacard/shareable.der"

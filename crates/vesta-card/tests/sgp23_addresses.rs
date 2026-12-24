@@ -63,6 +63,10 @@ fn configured_ci_names_follow_supported_verification_keys() {
         .verification_authorities
         .extend([([1; 20], "First".into()), ([2; 20], "Second".into())]);
     card.verification_ids.push([2; 20]);
+    if cfg!(feature = "rsp-v2") {
+        get(&mut card, channel, "", None);
+        return;
+    }
     let mut expected = vec![0xbf, 0x3c, 60, 0x81, ROOT.len() as u8];
     expected.extend(ROOT.bytes());
     expected.extend([0xa4, 32, 0x30, 30, 0x80, 20]);
@@ -85,6 +89,18 @@ fn allowed_ci_follows_default_address_updates() {
     // after each response, including an unsupported CI and an empty address.
     let (mut card, channel) = initialized("");
     card.verification_ids.extend([[1; 20], [2; 20]]);
+    if cfg!(feature = "rsp-v2") {
+        let mut request = vec![0xbf, 0x3f, DP1.len() as u8 + 24, 0x80, DP1.len() as u8];
+        request.extend(DP1.bytes());
+        request.extend([0x81, 20]);
+        request.extend([1; 20]);
+        assert_eq!(
+            sgp23::store_data(&mut card, channel, &request),
+            [0x6a, 0x80]
+        );
+        get(&mut card, channel, "", None);
+        return;
+    }
     for (new_dp, ci, result, expected_dp, expected_ci) in [
         (DP1, Some(1), 0, DP1, Some(1)),
         (DP2, Some(3), 8, DP1, Some(1)),

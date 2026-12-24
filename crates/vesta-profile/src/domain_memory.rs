@@ -57,6 +57,7 @@ impl DomainParameters {
                 }
             }
         }
+        let quota = quota.normalize();
         quota.validate()?;
         Ok(Self { grant, quota })
     }

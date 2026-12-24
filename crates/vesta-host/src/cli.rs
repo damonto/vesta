@@ -7,8 +7,14 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::fmt::Write;
 use std::path::PathBuf;
 
+const VERSION: &str = if vesta_card::RSP_V3 {
+    concat!(env!("CARGO_PKG_VERSION"), " (SGP.22 3.1.0)")
+} else {
+    concat!(env!("CARGO_PKG_VERSION"), " (SGP.22 2.1.0)")
+};
+
 #[derive(Parser)]
-#[command(name = "vesta", arg_required_else_help = true)]
+#[command(name = "vesta", version = VERSION, arg_required_else_help = true)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -95,7 +101,7 @@ fn parser() -> clap::Command {
         .unwrap();
     }
     command.override_help(format!(
-        "Usage: vesta COMMAND [ARGUMENTS]\n\nCard and profiles\n{card}\nSIM, USIM and CSIM credentials\n{credentials}\nARA access rules\n{ara}\nRun 'vesta COMMAND --help' for arguments and options.\n"
+        "Usage: vesta COMMAND [ARGUMENTS]\n\nCard and profiles\n{card}\nSIM, USIM and CSIM credentials\n{credentials}\nARA access rules\n{ara}\nRun 'vesta --version' for the compiled RSP edition or 'vesta COMMAND --help' for options.\n"
     ))
 }
 

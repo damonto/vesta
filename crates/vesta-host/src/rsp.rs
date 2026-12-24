@@ -118,10 +118,13 @@ pub struct Handler<'a> {
     pub report_storage_changed: bool,
 }
 fn failure_outcome(command: u32, reason: Reason) -> Vec<u8> {
-    wrap(
-        0xa1,
-        &[uint(0x80, command), uint(0x81, reason as u32)].concat(),
-    )
+    let code = reason as u32;
+    let code = if !vesta_card::RSP_V3 && (16..127).contains(&code) {
+        Reason::Unknown as u32
+    } else {
+        code
+    };
+    wrap(0xa1, &[uint(0x80, command), uint(0x81, code)].concat())
 }
 
 fn append_pe_status(statuses: &mut Vec<u8>, pe: vesta_profile::PeStatus) {
@@ -317,6 +320,9 @@ fn ordered_management_notification(
         }
         None => return Err("missing Profile notification signing credential".into()),
     };
+    if !vesta_card::RSP_V3 && signer.id().v3 {
+        return Err("Profile notification requires its v3 signing credential".into());
+    }
     let euicc_certificate = signer.euicc.to_der()?;
     let issuers = signer.issuers.encoded(0xa1)?;
     for address in addresses {
@@ -444,6 +450,42 @@ fn server_options(mut fields: &[u8]) -> Result<ServerOptions<'_>> {
     end(fields)?;
     Ok(options)
 }
+// SGP.22 v2.1 §§4.5.2, 5.7.13 and Annex A.
+fn legacy_authentication_context(mut common: &[u8]) -> Result<()> {
+    if common.first() == Some(&0x80) {
+        std::str::from_utf8(next(&mut common, 0x80)?.value).map_err(|_| Sw::DATA)?;
+    }
+    let mut device = next(&mut common, 0xa1)?.value;
+    end(common)?;
+    if next(&mut device, 0x80)?.value.len() != 4 {
+        return Err(Sw::DATA);
+    }
+    let mut capabilities = next(&mut device, 0xa1)?.value;
+    for tag in 0x80..=0x87 {
+        if capabilities.first() == Some(&tag)
+            && next(&mut capabilities, tag.into())?.value.len() != 3
+        {
+            return Err(Sw::DATA);
+        }
+    }
+    // Forward well-formed extensions from newer terminals in the signed
+    // DeviceInfo. They do not grant any card-side capability (§2.8).
+    while !capabilities.is_empty() {
+        if matches!(skip_der_object(&mut capabilities)?, Some(0x80..=0x87)) {
+            return Err(Sw::DATA);
+        }
+    }
+    if device.first() == Some(&0x82) && next(&mut device, 0x82)?.value.len() != 8 {
+        return Err(Sw::DATA);
+    }
+    while !device.is_empty() {
+        if matches!(skip_der_object(&mut device)?, Some(0x80 | 0xa1 | 0x82)) {
+            return Err(Sw::DATA);
+        }
+    }
+    Ok(())
+}
+
 fn protocol_error(tag: u16, tx: &[u8], reason: u32) -> Vec<u8> {
     wrap(
         tag,
@@ -452,18 +494,18 @@ fn protocol_error(tag: u16, tx: &[u8], reason: u32) -> Vec<u8> {
 }
 impl Handler<'_> {
     fn notifications(&self, tag: u16, mut v: &[u8]) -> Result<Vec<u8>> {
+        let mut mask: u8 = if vesta_card::RSP_V3 { 0xff } else { 0xf0 };
         if tag == 0xbf30 {
             let seq = notification_filter(next(&mut v, 0x80)?.value)?;
             end(v)?;
             let mut delete = sql(crate::schema::DeleteRows::prepare(
                 self.db,
-                "notifications WHERE seq=?",
+                "notifications WHERE seq=?1 AND (event & ?2) != 0",
             ))?;
-            let rows = sql(delete.execute_count(params![seq]))?;
+            let rows = sql(delete.execute_count(params![seq, mask]))?;
             return Ok(wrap(tag, &uint(0x80, u32::from(rows == 0))));
         }
         let mut seq = None;
-        let mut mask = 255u8;
         if !v.is_empty() {
             if tag == 0xbf2b {
                 let inner = next(&mut v, 0xa0)?;
@@ -482,7 +524,7 @@ impl Handler<'_> {
                 (_, 0x81) => {
                     // All SGP.22 v3.1 events occupy the first octet. Additional
                     // bits in a well-formed filter match no locally stored event.
-                    mask = named_bits(f.value)?.first().copied().unwrap_or(0);
+                    mask &= named_bits(f.value)?.first().copied().unwrap_or(0);
                 }
                 _ => return Err(Sw::DATA),
             }
@@ -531,7 +573,8 @@ impl Handler<'_> {
         let mut fields = signed.value;
         let tx = match next(&mut fields, 0x80) {
             Ok(tx) if (1..=16).contains(&tx.value.len()) => tx,
-            _ => return Ok(protocol_error(0xbf38, &[], 8)),
+            _ if vesta_card::RSP_V3 => return Ok(protocol_error(0xbf38, &[], 8)),
+            _ => return Err(Sw::DATA),
         };
         let Some(challenge) = challenge else {
             return Ok(protocol_error(0xbf38, tx.value, 4));
@@ -539,6 +582,13 @@ impl Handler<'_> {
         let echo = next(&mut fields, 0x81)?;
         let addr = next(&mut fields, 0x83)?;
         let server = next(&mut fields, 0x84)?;
+        if !vesta_card::RSP_V3 {
+            if kid.is_none() || ctx.tag != 0xa0 || other_certs.is_some() || crls.is_some() {
+                return Err(Sw::DATA);
+            }
+            end(fields)?;
+            legacy_authentication_context(ctx.value)?;
+        }
         let options = server_options(fields)?;
         if server.value.len() != 16 {
             return Err(Sw::DATA);
@@ -674,7 +724,7 @@ impl Handler<'_> {
         }
         // rpmPending informs the LPA about a separate operation. It remains
         // part of the authenticated SmdpSigned2 even on a single-port card.
-        if fields.first() == Some(&0x05) {
+        if vesta_card::RSP_V3 && fields.first() == Some(&0x05) {
             end(next(&mut fields, 0x05)?.value)?;
         }
         end(fields)?;
@@ -1119,7 +1169,10 @@ impl Handler<'_> {
                 }
                 let reason = next(&mut body, 0x81)?;
                 end(body)?;
-                if !matches!(parse_int(reason.value)?, 0..=5 | 16..=25 | 27..=30 | 127) {
+                let code = parse_int(reason.value)?;
+                if !(matches!(code, 0..=5 | 127)
+                    || vesta_card::RSP_V3 && matches!(code, 16..=25 | 27..=30))
+                {
                     return Err(Sw::DATA);
                 }
                 if self.session.tx.is_empty() {
@@ -1208,6 +1261,9 @@ impl vesta_card::RspBackend for Handler<'_> {
         card: &mut vesta_card::Card,
         value: &[u8],
     ) -> Result<Vec<u8>> {
+        if !vesta_card::RSP_V3 {
+            return Err(Sw::UNKNOWN);
+        }
         if self.session.port.is_some_and(|port| port != self.port) {
             self.discard_session();
             return Err(Sw::CONDITIONS);
@@ -1220,6 +1276,9 @@ impl vesta_card::RspBackend for Handler<'_> {
     }
 
     fn load_rpm_package(&mut self, card: &mut vesta_card::Card, value: &[u8]) -> Result<Vec<u8>> {
+        if !vesta_card::RSP_V3 {
+            return Err(Sw::UNKNOWN);
+        }
         let result = self.process_rpm(card, value);
         self.storage_result(result)
     }
@@ -1235,6 +1294,10 @@ impl vesta_card::RspBackend for Handler<'_> {
         free_nvm: u32,
         lpa_capabilities: u8,
     ) -> Result<Vec<u8>> {
+        if !vesta_card::RSP_V3 && matches!(raw, [0xbf, 0x44 | 0x45 | 0x4b | 0x4d | 0x60 | 0x62, ..])
+        {
+            return Err(Sw::UNKNOWN);
+        }
         self.free_nvm_bytes = free_nvm;
         let auth_step = matches!(raw, [0xbf, 0x21 | 0x38 | 0x45 | 0x4d | 0x60 | 0x62, ..]);
         let session_step =

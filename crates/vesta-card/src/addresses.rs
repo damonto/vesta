@@ -96,6 +96,9 @@ impl Addresses {
             0x81,
             roots.next().map_or(&[], |s| s.as_bytes()),
         );
+        if !crate::RSP_V3 {
+            return fields;
+        }
         let mut additional = Vec::new();
         for root in roots {
             wire::put(&mut additional, 0x0c, root.as_bytes());
@@ -135,7 +138,7 @@ impl Addresses {
             None
         } else {
             let (tag, value) = wire::single(input)?;
-            if tag != 0x81 {
+            if !crate::RSP_V3 || tag != 0x81 {
                 return Err(Sw::DATA);
             }
             Some(value.try_into().map_err(|_| Sw::DATA)?)

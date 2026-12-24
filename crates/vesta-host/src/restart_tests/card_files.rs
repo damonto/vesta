@@ -592,7 +592,11 @@ fn terminal_resize_respects_sharing_and_persists_the_new_size() {
         let entries = der::single(info, 0xa0).unwrap();
         assert_eq!(
             der::single(entries, 0xe3).unwrap(),
-            der::uint(0x9f25, expected)
+            if vesta_card::RSP_V3 {
+                der::uint(0x9f25, expected)
+            } else {
+                Vec::new()
+            }
         );
     };
     let mut host = reopen();

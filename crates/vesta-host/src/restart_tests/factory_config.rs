@@ -135,6 +135,7 @@ fn factory_umpc_combines_only_the_selected_ports_timeout() {
 }
 
 #[test]
+#[cfg(feature = "rsp-v3")]
 #[ignore = "requires the SGP.26 Variant C laboratory"]
 fn annex_m_values_on_the_isdr_interface() {
     let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
@@ -242,7 +243,7 @@ fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
                         actual.push((field.tag, field.value));
                     }
                 }
-                if tag == 0xbf20 {
+                if tag == 0xbf20 || !vesta_card::RSP_V3 {
                     assert!(actual.is_empty());
                 } else {
                     let (tag, mut certification) = actual[0];
@@ -307,10 +308,14 @@ fn factory_certification_data_survives_each_layout_and_validates_on_reopen() {
                     assert!(cert.replace(field.value).is_none());
                 }
             }
-            let mut cert = cert.unwrap();
-            assert_eq!(der::next(&mut cert, 0x80).unwrap().value, label.as_bytes());
-            assert_eq!(der::next(&mut cert, 0x81).unwrap().value, url.as_bytes());
-            der::end(cert).unwrap();
+            if vesta_card::RSP_V3 {
+                let mut cert = cert.unwrap();
+                assert_eq!(der::next(&mut cert, 0x80).unwrap().value, label.as_bytes());
+                assert_eq!(der::next(&mut cert, 0x81).unwrap().value, url.as_bytes());
+                der::end(cert).unwrap();
+            } else {
+                assert!(cert.is_none());
+            }
             if mode.is_none() {
                 open_isdr(&mut host);
                 let reply = command(&mut host, 0xbf22, &[]);
@@ -414,9 +419,14 @@ fn euicc_info2_advertises_csim_and_java_card() {
         der::next(&mut fields, tag).unwrap();
     }
     let capabilities = der::next(&mut fields, 0x85).unwrap().value;
-    assert_eq!(capabilities.len(), 5);
-    assert_eq!(capabilities[0], 0); // iotMinimal(31) uses the final bit.
-    assert_eq!(capabilities[4] & 0x1f, 0x1f);
+    if vesta_card::RSP_V3 {
+        assert_eq!(capabilities.len(), 5);
+        assert_eq!(capabilities[0], 0); // iotMinimal(31) uses the final bit.
+        assert_eq!(capabilities[4] & 0x1f, 0x1f);
+    } else {
+        assert_eq!(capabilities.len(), 4);
+        assert_eq!(capabilities[3] & 0x1f, 0);
+    }
     assert_ne!(capabilities[1] & 0x10, 0); // csimSupport(3)
     assert_ne!(capabilities[2] & 0x02, 0); // javacard(14)
     drop(host);
@@ -458,7 +468,12 @@ fn additional_euicc_info_survives_reopen_and_only_appears_in_info2() {
                         assert_eq!(der::next(&mut fields, 0x93).unwrap().value, [3, 1, 0]);
                     }
                 }
-                assert_eq!(additional, if tag == 0xbf22 { info } else { None });
+                let expected = if tag == 0xbf22 && vesta_card::RSP_V3 {
+                    info
+                } else {
+                    None
+                };
+                assert_eq!(additional, expected);
                 if tag == 0xbf22 {
                     assert_eq!(outer.raw, host.card.info2().unwrap());
                 }
@@ -488,7 +503,9 @@ fn factory_default_dp_and_ci_restore_after_clear_and_restart() {
         fields
     };
     let mut factory = configured(der::wrap(0x80, server.as_bytes()));
-    factory.extend(der::wrap(0x83, &key));
+    if vesta_card::RSP_V3 {
+        factory.extend(der::wrap(0x83, &key));
+    }
     let query = |host: &mut Host, fields: &[u8]| {
         assert_eq!(
             command(host, 0xbf3c, &[]),
@@ -668,6 +685,16 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
     assert!(host.card.profiles()[0].enabled);
     assert!(!host.card.profiles()[1].enabled);
     open_isdr(&mut host);
+    if !vesta_card::RSP_V3 {
+        assert_eq!(
+            command(&mut host, 0xbf34, &[0x82, 2, 4, 0x10]),
+            [0x6a, 0x80]
+        );
+        drop(host);
+        assert_eq!(Host::open(&path, None).unwrap().card.profiles().len(), 2);
+        std::fs::remove_file(path).unwrap();
+        return;
+    }
     assert_eq!(
         command(&mut host, 0xbf34, &[0x82, 2, 4, 0x10]),
         [0xbf, 0x34, 3, 0x80, 1, 0, 0x91, 11]
@@ -789,10 +816,11 @@ fn configured_root_ds_order_survives_reopen() {
         der::wrap(0x0c, b"third.test"),
     ]
     .concat();
-    let expected = der::wrap(
-        0xbf3c,
-        &[der::wrap(0x81, b"first.test"), der::wrap(0xa2, &additional)].concat(),
-    );
+    let mut fields = der::wrap(0x81, b"first.test");
+    if vesta_card::RSP_V3 {
+        fields.extend(der::wrap(0xa2, &additional));
+    }
+    let expected = der::wrap(0xbf3c, &fields);
     for _ in 0..2 {
         let mut host = Host::open(&path, None).unwrap();
         open_isdr(&mut host);
