@@ -99,6 +99,42 @@ impl Session {
         }
     }
 }
+fn log_prepare_download_replay(
+    key: &EcKey<Private>,
+    public: &[u8],
+    binding: &openssl::x509::X509,
+    session: &Session,
+) -> std::result::Result<(), crate::Error> {
+    if !log::log_enabled!(log::Level::Debug) {
+        return Ok(());
+    }
+    let auth = session
+        .authenticated
+        .as_ref()
+        .ok_or("missing authenticated server")?;
+    let issuers = auth.server.issuers();
+    let mut chain = Vec::new();
+    for cert in &issuers[..issuers.len().saturating_sub(1)] {
+        chain.extend_from_slice(&cert.to_der()?);
+    }
+    let signer = auth.signer.id();
+    let pkey = openssl::pkey::PKey::from_ec_key(key.clone())?;
+    let pem = zeroize::Zeroizing::new(pkey.private_key_to_pem_pkcs8()?);
+    log::debug!(
+        "PrepareDownload replay tx.bin={:02X?} ephemeral-key.pem={:02X?} ephemeral-otpk.bin={public:02X?} \
+         binding.der={:02X?} server-address.txt={:02X?} server-auth.der={:02X?} \
+         server-intermediates.der={chain:02X?} signer-ci.bin={:02X?} signer-v3.txt={}",
+        session.tx,
+        pem.as_slice(),
+        binding.to_der()?,
+        session.server_address,
+        auth.server.auth.to_der()?,
+        signer.ci,
+        u8::from(signer.v3),
+    );
+    Ok(())
+}
+
 pub struct Handler<'a> {
     pub port: u8,
     pub file_control: vesta_card::InstallerFileControl,
@@ -768,6 +804,9 @@ impl Handler<'_> {
             }
         };
         let (key, public) = ephemeral(&binding)?;
+        if let Err(error) = log_prepare_download_replay(&key, &public, &binding, self.session) {
+            log::debug!("Failed to log PrepareDownload replay: {error}");
+        }
         let euicc = wrap(
             0x30,
             &[

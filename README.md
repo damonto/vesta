@@ -12,7 +12,7 @@ target/debug/vesta init card.db 89049032123451234512345678901235
 target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
-By default, `serve` reports the listening address and reader attachment and detachment on stderr. Add `--debug` to trace USB/IP transfers, CCID frames, APDU commands and status words, database transactions, profile installation and individual Java Card instructions. Use the CCID sequence and transfer ID to match a queued command to its response and elapsed time. File-access logs show the selected path and rule decision. Download logs show the BPP phase and remaining bytes. SQLite logs show executed statements with bound values, statement timings and transaction boundaries. Debug logs include full, unredacted payloads and can contain PINs and profile contents. This example saves the trace to `vesta.log`.
+By default, `serve` reports the listening address and reader attachment and detachment on stderr. Add `--debug` to trace USB/IP transfers, CCID frames, APDU commands and status words, database transactions, profile installation and individual Java Card instructions. Use the CCID sequence and transfer ID to match a queued command to its response and elapsed time. File-access logs show the selected path and rule decision. Download logs show the BPP phase and remaining bytes. SQLite logs show executed statements with bound values, statement timings and transaction boundaries. Debug logs include full, unredacted payloads and can contain PINs and profile contents. During PrepareDownload, the replay record also includes the ephemeral private key and associated certificates. This example saves the trace to `vesta.log`.
 
 ```sh
 target/debug/vesta serve card.db --listen-address 127.0.0.1:3240 --debug 2>vesta.log
