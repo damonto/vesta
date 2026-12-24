@@ -42,6 +42,7 @@ def local_tls(directory):
         ca = (
             cert(name, issuer)
             .add_extension(x509.BasicConstraints(True, 0), True)
+            .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True)
             .add_extension(ski, False)
             .sign(issuer, hashes.SHA256())
         )
@@ -57,7 +58,9 @@ def local_tls(directory):
                 x509.SubjectAlternativeName([x509.DNSName("dp.vesta.test"), x509.DNSName("ds.vesta.test")]),
                 False,
             )
-            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), True)
+            .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(leaf.public_key()), False)
             .add_extension(x509.CRLDistributionPoints([point]), False)
             .add_extension(aki, False)
             .sign(issuer, hashes.SHA256())

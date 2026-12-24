@@ -299,12 +299,11 @@ def main():
         def cli(*command, interactive=False):
             env = dict(
                 os.environ,
-                SSL_CERT_FILE=str(tmp / "ca.pem"),
                 NO_PROXY="localhost,127.0.0.1",
                 HTTPS_PROXY=proxy,
                 XDG_STATE_HOME=str(tmp / "state"),
             )
-            identity = (
+            rsp_options = (
                 []
                 if command[:2]
                 in (
@@ -313,9 +312,9 @@ def main():
                     ("profile", "disable"),
                     ("card", "set-default"),
                 )
-                else ["--identity", "12345678"]
+                else ["--identity", "12345678", "--test-ci", str(tmp / "ca.pem")]
             )
-            args_cli = [str(args.euicc), "--driver", "ccid", *identity, *command]
+            args_cli = [str(args.euicc), "--driver", "ccid", *rsp_options, *command]
             if interactive:
                 args_cli = ["script", "-qec", shlex.join(args_cli), "/dev/null"]
             return subprocess.check_output(
