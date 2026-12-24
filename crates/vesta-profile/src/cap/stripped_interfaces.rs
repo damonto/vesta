@@ -1,9 +1,7 @@
 //! Local Shareable interfaces in a compact CAP without Descriptor (§§6.9, 6.13).
 use super::*;
 
-/// Build the ABI from the concrete applet's implementation table. An sreturn
-/// cannot distinguish boolean, byte and short. A reference return can denote a
-/// supertype of the returned object. Neither establishes an export descriptor.
+/// Bind local interface tokens using the applet's virtual method table.
 pub(super) fn link<'a>(
     applet: &ClassInfo,
     interfaces: &[u16],
@@ -42,7 +40,7 @@ pub(super) fn link<'a>(
             .get(&id)
             .ok_or(Error::Unsupported)?;
         let mut targets = Vec::with_capacity(slots.len());
-        let mut declarations = Vec::with_capacity(slots.len());
+        let mut declarations = Some(Vec::with_capacity(slots.len()));
         for (token, &slot) in slots.iter().enumerate() {
             if slot >= 128 {
                 return Err(Error::Encoding);
@@ -56,20 +54,28 @@ pub(super) fn link<'a>(
             let Some((&receiver, args)) = sig.arguments.split_first() else {
                 return Err(Error::Encoding);
             };
-            if sig.invocation != Invocation::Virtual(slot)
-                || receiver != MethodType::This
-                || args.iter().any(|&ty| ty != MethodType::Int)
-            {
+            if sig.invocation != Invocation::Virtual(slot) || receiver != MethodType::This {
                 return Err(Error::Unsupported);
             }
-            let result = match sig.result {
-                None => DescriptorType::Primitive(1),
-                Some(MethodType::Int) => DescriptorType::Primitive(5),
-                _ => return Err(Error::Unsupported),
-            };
-            let mut descriptor = alloc::vec![DescriptorType::Primitive(5); args.len()];
-            descriptor.push(result);
-            declarations.push(descriptor);
+            // Short instructions cover boolean, byte and short. Reference
+            // instructions omit the declared class. Either leaves the interface
+            // declaration incomplete, but its local dispatch slots are known.
+            for ty in args.iter().chain(&sig.result) {
+                match ty {
+                    MethodType::Int => (),
+                    MethodType::Short | MethodType::Object => declarations = None,
+                    _ => return Err(Error::Unsupported),
+                }
+            }
+            if let Some(exact) = &mut declarations {
+                let mut descriptor = alloc::vec![DescriptorType::Primitive(5); args.len()];
+                descriptor.push(DescriptorType::Primitive(if sig.result.is_some() {
+                    5
+                } else {
+                    1
+                }));
+                exact.push(descriptor);
+            }
             targets.push(index);
             let arguments: Vec<_> = core::iter::once(MethodType::Interface(id))
                 .chain(args.iter().copied())
@@ -84,7 +90,9 @@ pub(super) fn link<'a>(
             );
         }
         table.implementations.insert((None, id), targets);
-        table.descriptors.insert(id, declarations);
+        if let Some(declarations) = declarations {
+            table.descriptors.insert(id, declarations);
+        }
     }
     table.exported = exports;
     // Preserve the external constant interfaces already checked by Interfaces::read.

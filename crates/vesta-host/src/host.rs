@@ -37,11 +37,16 @@ pub(crate) fn available_profile_space(db: &Connection, card: &Card) -> Result<u3
             .checked_sub(card.pending_content_reservation())
             .ok_or("pending rollback records exceed available NVM")?,
         |remaining, profile| {
-            let vendor_bytes = profile.details.vendor_services.as_ref().map_or(0, Vec::len);
+            let metadata_bytes = profile.details.vendor_services.as_ref().map_or(0, Vec::len)
+                + profile
+                    .details
+                    .android_carrier_rules
+                    .as_ref()
+                    .map_or(0, Vec::len);
             remaining
                 .checked_sub(profile.image.file_tree().file_growth())
                 .and_then(|n| n.checked_sub(profile.image.profile_memory_charge().nonvolatile))
-                .and_then(|n| n.checked_sub(u32::try_from(vendor_bytes).ok()?))
+                .and_then(|n| n.checked_sub(u32::try_from(metadata_bytes).ok()?))
                 .ok_or_else(|| "profile allocations exceed available NVM".into())
         },
     )

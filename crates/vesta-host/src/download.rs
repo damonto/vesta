@@ -52,6 +52,7 @@ pub struct Metadata {
     pub lpr: Option<vesta_card::LprConfiguration>,
     pub rpm_configuration: Option<vesta_card::RpmConfiguration>,
     pub vendor_services: Option<Vec<u8>>,
+    pub android_carrier_rules: Option<Vec<u8>>,
     pub dp_proprietary_data: Option<Vec<u8>>,
     pub hri_server_address: Option<String>,
     pub service_description: Option<vesta_card::ServiceDescription>,
@@ -85,7 +86,8 @@ fn unexpected_metadata(mut data: &[u8]) -> Reason {
             | 0xbd
             | 0x9f1f
             | 0xbf20
-            | 0x9f21,
+            | 0x9f21
+            | 0xbf76,
         ))
         | Err(_) => Reason::Input,
         Ok(_) if vesta_card::RSP_V3 => Reason::UnknownMetadata,
@@ -158,7 +160,7 @@ impl Metadata {
         } else {
             ProfilePolicyRules::default()
         };
-        if !vesta_card::RSP_V3 && !f.is_empty() {
+        if !vesta_card::RSP_V3 && !f.is_empty() && !f.starts_with(&[0xbf, 0x76]) {
             return Err(Reason::Input);
         }
         let vendor_services = if f.starts_with(&[0xbf, 0x22]) {
@@ -232,12 +234,20 @@ impl Metadata {
             // SGP.22 §5.5.3 leaves the estimate unbounded and discards it after receipt.
             crate::der::unsigned_magnitude(next(&mut f, 0x9f21)?.value)?;
         }
+        let android_carrier_rules = if f.starts_with(&[0xbf, 0x76]) {
+            let records = next(&mut f, 0xbf76)?.value;
+            vesta_profile::ara::validate_carrier_records(records).map_err(|_| Reason::Input)?;
+            Some(records.to_vec())
+        } else {
+            None
+        };
         if !f.is_empty() {
             return Err(unexpected_metadata(f));
         }
         Ok(Self {
             iccid,
             vendor_services,
+            android_carrier_rules,
             rpm_configuration,
             device_change,
             lpr,
@@ -520,6 +530,8 @@ mod tests {
 
     #[test]
     fn configured_dp_data_checks_oid_and_complete_object_size() {
+        let tagged = wrap(0xb8, &wrap(0x80, &[0x88, 0x37, 10]));
+        assert_eq!(dp_proprietary_data(&tagged), Ok(tagged.as_slice()));
         let mut body = wrap(6, &[0x88, 0x37, 10]);
         // 126 bytes of value plus the B8 tag and length.
         body.extend(wrap(0x84, &[0; 119]));
@@ -530,6 +542,8 @@ mod tests {
         assert_eq!(dp_proprietary_data(&wrap(0xb8, &body)), Err(Reason::Input));
         for malformed in [
             vec![],
+            vec![0x81, 1, 42],
+            vec![0x80, 1, 0x81],
             vec![6, 0],
             vec![6, 1, 0x81],
             vec![6, 2, 0x80, 1],
@@ -549,6 +563,86 @@ mod tests {
         data.extend(wrap(0x92, b"profile"));
         data.extend(fields);
         Metadata::parse(&wrap(0xbf25, &data))
+    }
+
+    #[test]
+    fn android_carrier_privileges_in_store_metadata() {
+        let reference = wrap(0xe1, &wrap(0xc1, &[0x42; 20]));
+        let permission = wrap(0xe3, &wrap(0xdb, &1u64.to_be_bytes()));
+        let record = wrap(0xe2, &[reference, permission].concat());
+        let rules = wrap(0xbf76, &record);
+        let metadata = with_optional_fields(&rules).unwrap();
+        assert_eq!(
+            metadata.android_carrier_rules.as_deref(),
+            Some(record.as_slice())
+        );
+        assert_eq!(
+            with_optional_fields(&[rules.clone(), rules].concat()).err(),
+            Some(Reason::Input)
+        );
+        assert_eq!(
+            with_optional_fields(&wrap(0xbf76, &[0xe2, 0])).err(),
+            Some(Reason::Input)
+        );
+    }
+
+    #[test]
+    fn carrier_metadata_preserves_package_octets() {
+        for size in [0, 1, 127, 128] {
+            let reference = [wrap(0xc1, &[0x52; 32]), wrap(0xca, &vec![0x42; size])].concat();
+            let record = wrap(
+                0xe2,
+                &[wrap(0xe1, &reference), wrap(0xe3, &wrap(0xdb, &[0; 8]))].concat(),
+            );
+            let result = with_optional_fields(&wrap(0xbf76, &record));
+            if size <= 127 {
+                assert_eq!(result.unwrap().android_carrier_rules, Some(record));
+            } else {
+                assert_eq!(result.err(), Some(Reason::Input));
+            }
+        }
+    }
+
+    #[test]
+    fn carrier_metadata_preserves_permission_position_and_rejects_ambiguous_records() {
+        let cert = wrap(0xc1, &[0x52; 20]);
+        let package = wrap(0xca, b"org.example.test");
+        let permission = wrap(0xe3, &wrap(0xdb, &1u64.to_be_bytes()));
+        let reference = [cert, package].concat();
+        let nested =
+            |access: &[u8]| wrap(0xe2, &wrap(0xe1, &[reference.as_slice(), access].concat()));
+        let embedded = nested(&permission);
+        assert!(vesta_profile::ara::validate_records(&embedded).is_err());
+        let stored = |records: &[u8]| {
+            with_optional_fields(&wrap(0xbf76, records)).map(|meta| meta.android_carrier_rules)
+        };
+        assert_eq!(stored(&embedded), Ok(Some(embedded.clone())));
+        let sibling = wrap(0xe2, &[wrap(0xe1, &reference), permission.clone()].concat());
+        assert_eq!(
+            stored(&[embedded.clone(), sibling].concat()),
+            Err(Reason::Input)
+        );
+        let both = wrap(
+            0xe2,
+            &[
+                wrap(0xe1, &[reference.clone(), permission.clone()].concat()),
+                permission.clone(),
+            ]
+            .concat(),
+        );
+        assert_eq!(stored(&both), Err(Reason::Input));
+        let valid = wrap(
+            0xe2,
+            &[wrap(0xe1, &wrap(0xc1, &[0x63; 32])), permission].concat(),
+        );
+        let mixed = [embedded, valid.clone()].concat();
+        assert_eq!(stored(&mixed), Ok(Some(mixed.clone())));
+        assert_eq!(stored(&[valid.clone(), valid].concat()), Err(Reason::Input));
+        assert_eq!(
+            stored(&nested(&wrap(0xe3, &wrap(0xdb, &[1])))),
+            Err(Reason::Input)
+        );
+        assert_eq!(stored(&nested(&[])), Err(Reason::Input));
     }
 
     #[test]

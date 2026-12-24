@@ -199,7 +199,7 @@ def check_notifications(args, port, sequence, lab, store):
         metadata = switch['operational_metadata'](number, switch['iccids'][number - 1], args.icons,
                                                   events=events, recipient=DP2 if step == 'other' else address)
         receipt, _ = switch['install_order'](store, number, peer / 'smdpp-data/certs', identity,
-                                             linux['EID'], address, metadata, bytes.fromhex('b805060388370a'))
+                                             linux['EID'], address, metadata, bytes.fromhex('b805800388370a'))
         data = asn1_v3.decode('ProfileInstallationResult', receipt)['profileInstallationResultData']
         seq = data['notificationMetadata']['seqNumber']
         assert seq not in receipts
@@ -251,7 +251,7 @@ def check_lifecycle(args, port, session):
     })
     with session() as store:
         receipt, _ = switch['install_order'](store, 1, args.lab / 'smdpp-data/certs', identity,
-                                             linux['EID'], DP1, metadata, bytes.fromhex('b805060388370a'))
+                                             linux['EID'], DP1, metadata, bytes.fromhex('b805800388370a'))
         numbers = switch['check_queue'](store, identity, [('profileInstallationResult', 1, 128)], receipt)
         switch['acknowledge'](store, numbers)
         seq, = numbers
@@ -279,7 +279,7 @@ def check_profiles(args, port, sequence, work, session):
             icon = switch['profile_icon'](args.icons, number)
             (work / f'profile_O{number}.png').write_bytes(icon)
             metadata = switch['operational_metadata'](number, ids[number - 1], work)
-            proprietary = bytes.fromhex('b805060388370a') if number == 1 else b''
+            proprietary = bytes.fromhex('b805800388370a') if number == 1 else b''
             _, aid = switch['install_order'](store, number, args.lab / 'smdpp-data/certs', args.lab / 'identity',
                                              linux['EID'], DP1, metadata, proprietary)
             assert aid not in aids

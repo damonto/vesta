@@ -163,18 +163,64 @@ fn access(mut fields: &[u8], carrier_only: bool) -> Result<()> {
 
 /// Validate the complete E2 record sequence in an FF40 policy.
 pub fn validate_records(records: &[u8]) -> Result<()> {
-    validate(records, &mut BTreeSet::new())
+    validate_policy(records, &mut BTreeSet::new())
 }
 
-fn validate<'a>(mut rest: &'a [u8], targets: &mut BTreeSet<&'a [u8]>) -> Result<()> {
+/// Check the BF76 bytes stored for GetProfilesInfo. The eUICC returns these
+/// records verbatim. Only the terminal interprets their carrier permissions.
+pub fn validate_carrier_records(mut rest: &[u8]) -> Result<()> {
+    if rest.len() > u16::MAX as usize {
+        return Err(Error::Limit);
+    }
+    let mut targets = BTreeSet::new();
+    while !rest.is_empty() {
+        let mut record = required(&mut rest, 0xe2)?;
+        let mut reference = required(&mut record, 0xe1)?;
+        let digest = required(&mut reference, 0xc1)?;
+        if !matches!(digest.len(), 20 | 32) {
+            return Err(Error::Encoding);
+        }
+        let package = if reference.first() == Some(&0xca) {
+            let value = required(&mut reference, 0xca)?;
+            if value.len() > 127 {
+                return Err(Error::Encoding);
+            }
+            Some(value)
+        } else {
+            None
+        };
+        // Android specifies E3 beside E1. Some issuers put E3 inside E1.
+        // Keep its position: moving it would change Android's accessType.
+        // Require exactly one complete permission object in either encoding.
+        let fields = if reference.is_empty() {
+            &mut record
+        } else if record.is_empty() {
+            &mut reference
+        } else {
+            return Err(Error::Encoding);
+        };
+        access(required(fields, 0xe3)?, true)?;
+        if !fields.is_empty() {
+            return Err(Error::Encoding);
+        }
+        if !targets.insert((digest, package)) {
+            return Err(Error::Conflict);
+        }
+    }
+    Ok(())
+}
+
+fn validate_policy<'a>(mut rest: &'a [u8], targets: &mut BTreeSet<&'a [u8]>) -> Result<()> {
     if rest.len() > u16::MAX as usize {
         return Err(Error::Limit);
     }
     while !rest.is_empty() {
         let mut record = required(&mut rest, 0xe2)?;
         let target = required(&mut record, 0xe1)?;
-        let parsed = reference(target)?;
-        access(required(&mut record, 0xe3)?, parsed.application.is_none())?;
+        access(
+            required(&mut record, 0xe3)?,
+            reference(target)?.application.is_none(),
+        )?;
         if !record.is_empty() {
             return Err(Error::Encoding);
         }
@@ -281,7 +327,7 @@ impl RuleSet {
     ) -> Result<Self> {
         let mut targets = BTreeSet::new();
         let mut size = master.len();
-        validate(master, &mut targets)?;
+        validate_policy(master, &mut targets)?;
         let mut rules = Self {
             encoded: master.into(),
             master_len: size,
@@ -299,7 +345,7 @@ impl RuleSet {
             }
             size += records.len();
             rules.client_storage += aid.len() + records.len() + 1;
-            validate(records, &mut targets)?;
+            validate_policy(records, &mut targets)?;
             let client = if registered {
                 let start = rules.encoded.len();
                 rules.encoded.extend_from_slice(records);

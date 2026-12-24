@@ -53,7 +53,7 @@ impl<'db> DeleteRows<'db> {
 }
 
 // Outside the range used by hosts with feature-dependent schema versions.
-pub(crate) const VERSION: i32 = 2008;
+pub(crate) const VERSION: i32 = 2009;
 
 pub(crate) fn check_format(db: &Connection) -> Result<(), Error> {
     let stored: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;

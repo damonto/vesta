@@ -1119,7 +1119,7 @@ impl Imports<'_> {
             }
         }
         match (package, token) {
-            (p, 2) if p == self.framework => Ok(MethodType::Interface(class)),
+            (p, 0 | 2) if p == self.framework => Ok(MethodType::Interface(class)),
             (p, 23) if p == self.framework => Ok(MethodType::Resources),
             (p, 0..=2) if Some(p) == self.framework_service => Ok(MethodType::Interface(class)),
             (p, 3..=6) if Some(p) == self.framework_service => Ok(MethodType::Helper(class)),

@@ -42,7 +42,12 @@ pub fn validate_dp_proprietary_data(raw: &[u8]) -> Result<()> {
     let (0xb8, mut items) = wire::single(raw)? else {
         return Err(Sw::DATA);
     };
-    wire::validate_oid(field(&mut items, 6)?)?;
+    // AUTOMATIC TAGS assigns [0] to dpOid. Also accept the universal OID
+    // encoding already supported in installed profiles.
+    let (0x80 | 0x06, oid) = wire::take(&mut items)? else {
+        return Err(Sw::DATA);
+    };
+    wire::validate_oid(oid)?;
     while !items.is_empty() {
         wire::skip_der_object(&mut items)?;
     }

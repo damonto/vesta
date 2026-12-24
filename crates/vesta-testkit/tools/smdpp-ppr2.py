@@ -198,7 +198,7 @@ def main():
             def configured(kind, fields, *args, **kwargs):
                 if kind == "ConfigureISDPRequest":
                     # Annex D CONF_ISDP_PROF1 and CONF_ISDP_PROF2 both use OID 2.999.10.
-                    return bytes.fromhex("bf2407b805060388370a")
+                    return bytes.fromhex("bf2407b805800388370a")
                 return encode(kind, fields, *args, **kwargs)
 
             with patch.object(rsp.asn1, "encode", configured):

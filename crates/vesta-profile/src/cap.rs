@@ -17,6 +17,7 @@ use crate::jcvm::{
 };
 use crate::Shared;
 use alloc::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
@@ -97,10 +98,11 @@ fn aid<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
 }
 
 // VM spec 6.10.3. All offsets are relative to the Method component body.
-fn exception_handlers<'a>(methods: &'a [u8], pool: &[[u8; 4]]) -> Result<&'a [[u8; 8]]> {
+fn exception_handlers<'a>(methods: &'a [u8], pool: &[[u8; 4]]) -> Result<Cow<'a, [[u8; 8]]>> {
     let mut input = methods;
     let count = usize::from(bytes(&mut input, 1)?[0]);
     let handlers = bytes(&mut input, 8 * count)?.as_chunks::<8>().0;
+    let mut canonical = Cow::Borrowed(handlers);
     let first_method = methods.len() - input.len();
     let mut previous = 0;
     for (i, &[a, b, c, d, e, f, g, h]) in handlers.iter().enumerate() {
@@ -117,19 +119,28 @@ fn exception_handlers<'a>(methods: &'a [u8], pool: &[[u8; 4]]) -> Result<&'a [[u
         {
             return Err(Error::Encoding);
         }
-        // JCVM 3.0.5 §6.10.2. The last handler applicable to a
-        // protected range sets stop_bit; a later overlapping handler clears it.
-        let overlaps_later = handlers[i + 1..].iter().any(|next| {
+        // JCVM §6.10.3 defines stop_bit from the succeeding active ranges.
+        // Canonicalize only this derived hint in the linker view.
+        let mut stop = true;
+        for next in &handlers[i + 1..] {
             let next_start = usize::from(u16::from_be_bytes([next[0], next[1]]));
             let next_length = usize::from(u16::from_be_bytes([next[2], next[3]]) & 0x7fff);
-            start < next_start + next_length && next_start < start + length
-        });
-        if (c & 0x80 != 0) == overlaps_later {
-            return Err(Error::Encoding);
+            let next_end = next_start + next_length;
+            if start < next_end && next_start < start + length {
+                stop = false;
+                // A contradictory hint is correctable for equal or enclosing
+                // ranges, where the specification explicitly defines zero.
+                if c & 0x80 != 0 && (next_start > start || next_end < start + length) {
+                    return Err(Error::Encoding);
+                }
+            }
+        }
+        if (c & 0x80 != 0) != stop {
+            canonical.to_mut()[i][2] = (c & 0x7f) | (u8::from(stop) << 7);
         }
         previous = target;
     }
-    Ok(handlers)
+    Ok(canonical)
 }
 
 struct MethodComponent<'a> {
@@ -1678,7 +1689,7 @@ fn stripped_layout(
 // reported location and width against the actual instruction boundaries.
 fn stripped_static_fields(
     image_size: usize,
-    arrays: &[(FieldType, &[u8])],
+    image: &StaticImage,
     pool: &[[u8; 4]],
     methods: &[u8],
     mut locations: Locations<'_>,
@@ -1688,7 +1699,8 @@ fn stripped_static_fields(
         return Ok(Vec::new());
     }
     let mut widths = alloc::vec![None; image_size];
-    for (i, &(ty, _)) in arrays.iter().enumerate() {
+    for i in 0..image.references {
+        let ty = image.arrays.get(i).map_or(FieldType::Object, |a| a.0);
         *widths.get_mut(2 * i).ok_or(Error::Encoding)? = Some(ty);
     }
     while !locations.deltas.is_empty() {
@@ -1704,9 +1716,9 @@ fn stripped_static_fields(
                 Some(op @ (0x7b | 0x7f))
                     if (*op == 0x7b || allow_array_writes)
                         && offset % 2 == 0
-                        && offset / 2 < arrays.len() =>
+                        && offset / 2 < image.references =>
                 {
-                    arrays[offset / 2].0
+                    widths[offset].ok_or(Error::Encoding)?
                 }
                 Some(0x7e | 0x82) => FieldType::Int,
                 Some(0x7b | 0x7f) => return Err(Error::Unsupported),
@@ -2388,16 +2400,19 @@ impl InterfaceTable {
             if let Some(name) = remote {
                 self.remote_interfaces.insert(id, name.clone());
             }
-            let methods: Option<Vec<Vec<DescriptorType>>> = exports.descriptors[&offset]
-                .iter()
-                .map(|method| {
-                    method
-                        .iter()
-                        .copied()
-                        .map(|ty| translate_descriptor(ty, local))
-                        .collect()
-                })
-                .collect();
+            let descriptors = exports.descriptors.get(&offset);
+            let methods: Option<Vec<Vec<DescriptorType>>> = descriptors.and_then(|entries| {
+                entries
+                    .iter()
+                    .map(|method| {
+                        method
+                            .iter()
+                            .copied()
+                            .map(|ty| translate_descriptor(ty, local))
+                            .collect()
+                    })
+                    .collect()
+            });
             self.imported.insert(id, (aid.clone(), offset));
             if let (Some(_), Some(descriptors)) = (remote, &methods) {
                 self.descriptors.insert(id, descriptors.clone());
@@ -2420,6 +2435,15 @@ impl InterfaceTable {
             declarations.push(ImportedInterface { id, methods });
             for (&(_, method), signature) in exports.methods.range((offset, 0)..=(offset, u8::MAX))
             {
+                // Reference loads and returns in a stripped provider do not
+                // establish declared Java types at a package boundary.
+                // Keep the exported interface identity for reference-only uses.
+                if descriptors.is_none()
+                    && (signature.result == Some(MethodType::Object)
+                        || signature.arguments.contains(&MethodType::Object))
+                {
+                    continue;
+                }
                 let Some(arguments) = signature
                     .arguments
                     .iter()
@@ -2919,9 +2943,20 @@ impl Package {
         imports_table.import_usim_access(usim_access, &mut external_interfaces);
         // ETSI TS 102 241 and TS 31.130 Annex B. The USIM constants
         // interface extends the UICC constants interface. Neither has methods.
+        let uicc_constants = uicc_access.map(|p| u16::from_be_bytes([p, 1]));
         let toolkit_constants = toolkit.map(|p| u16::from_be_bytes([p, 7]));
         let usat_constants = usat.map(|p| u16::from_be_bytes([p, 0]));
-        for id in [toolkit_constants, usat_constants].into_iter().flatten() {
+        // javacard.framework.ISO7816 (export token 0) declares constants only.
+        let iso7816 = u16::from_be_bytes([framework, 0]);
+        for id in [
+            Some(iso7816),
+            uicc_constants,
+            toolkit_constants,
+            usat_constants,
+        ]
+        .into_iter()
+        .flatten()
+        {
             let parents = if Some(id) == usat_constants {
                 toolkit_constants.into_iter().collect()
             } else {
@@ -3113,23 +3148,34 @@ impl Package {
                 }
             }
         }
+        let constant_marker = |id: u16, slots: &[u8]| {
+            let [package, token] = id.to_be_bytes();
+            slots.is_empty()
+                && (id == iso7816
+                    || (Some(package) == usim_access && token <= 1)
+                    || Some(id) == uicc_constants
+                    || Some(id) == toolkit_constants
+                    || (Some(id) == usat_constants && toolkit_constants.is_some()))
+        };
         if (helper_classes.values().any(|info| {
             if info.extends_applet {
                 !owners.contains(&info.offset) || info.parent.is_some()
             } else {
                 Some(info.declared_parent) != java_lang.map(|p| u16::from_be_bytes([p, 0]))
-                    || !info.interfaces.references.is_empty()
+                    || info.interfaces.references.iter().any(|reference| {
+                        let id = u16::from_be_bytes(*reference);
+                        info.interfaces
+                            .declared
+                            .get(&id)
+                            .is_none_or(|slots| !constant_marker(id, slots))
+                    })
                     || info.remote.is_some()
             }
         }) || (stripped.is_some() && !applet_ancestors.is_empty())
             || interfaces.declared.iter().any(|(&id, slots)| {
                 let [package, token] = id.to_be_bytes();
-                let constant_marker = slots.is_empty()
-                    && ((Some(package) == usim_access && token <= 1)
-                        || Some(id) == toolkit_constants
-                        || (Some(id) == usat_constants && toolkit_constants.is_some()));
                 let personalization = Some(package) == globalplatform && matches!(token, 0 | 8);
-                !interface_ids.contains(&id) && !constant_marker && !personalization
+                !interface_ids.contains(&id) && !constant_marker(id, slots) && !personalization
             }))
             && components[11].is_none()
         {
@@ -3188,9 +3234,10 @@ impl Package {
             return Err(Error::Unsupported);
         }
         let methods = component(7)?;
+        let handlers = exception_handlers(methods, entries)?;
         let method_component = MethodComponent {
             body: methods,
-            handlers: exception_handlers(methods, entries)?,
+            handlers: &handlers,
         };
         let mut raw = component(9)?;
         let mut narrow = Locations::read(&mut raw)?;
@@ -3210,7 +3257,7 @@ impl Package {
         if let Some(offset) = select {
             starts.push((offset, Entry::Select));
         }
-        let (field_types, static_fields, member_access, mut helper_fields, mut interface_table) =
+        let (mut field_types, static_fields, member_access, mut helper_fields, mut interface_table) =
             if let Some(descriptor) = components[11] {
                 let types = check_descriptors(
                     descriptor,
@@ -3282,9 +3329,6 @@ impl Package {
                 // array_init supplies the types of initialized static arrays.
                 // Local instance reference slots are known from Class.
                 // Imported instance fields use the provider's layout.
-                if image.references != image.arrays.len() {
-                    return Err(Error::Unsupported);
-                }
                 if let Some((slot, offset)) = applet_class
                     .applet_slot(0)
                     .and_then(|slot| Some((slot, method_offset(slot)?)))
@@ -3413,6 +3457,18 @@ impl Package {
                         narrow,
                         wide,
                     )?;
+                    for &interface in helper.interfaces.declared.keys() {
+                        table
+                            .implementations
+                            .insert((Some(id), interface), Vec::new());
+                        table.parents.entry(interface).or_insert_with(|| {
+                            imports_table
+                                .parents
+                                .get(&interface)
+                                .cloned()
+                                .unwrap_or_default()
+                        });
+                    }
                     table.helper_field_ranges.insert(id, 0..fields.len());
                     helper_fields.insert(id, fields);
                 }
@@ -3428,19 +3484,52 @@ impl Package {
                             wide,
                         )?
                     },
-                    stripped_static_fields(
-                        image_size,
-                        &image.arrays,
-                        entries,
-                        methods,
-                        wide,
-                        true,
-                    )?,
+                    stripped_static_fields(image_size, &image, entries, methods, wide, true)?,
                     access,
                     helper_fields,
                     table,
                 )
             };
+        if stripped.is_some() && modules.len() == 1 {
+            // Refine only previously erased fields and parameters. A helper's
+            // constructor can store an argument whose type comes from its caller.
+            let mut previous = None;
+            let recovered_fields = loop {
+                let fields = stripped_applets::fields::recover(
+                    methods,
+                    &starts,
+                    entries,
+                    &member_access,
+                    imported,
+                    class_offset,
+                )?;
+                if previous.as_ref() == Some(&fields) {
+                    break fields;
+                }
+                stripped_applets::arguments::recover(
+                    methods,
+                    &mut starts,
+                    entries,
+                    &fields,
+                    class_offset,
+                    &static_fields,
+                    imported,
+                )?;
+                previous = Some(fields);
+            };
+            for ((class, slot), ty) in recovered_fields {
+                let layout = if class == class_offset {
+                    field_types.as_mut()
+                } else {
+                    helper_fields.get_mut(&class)
+                };
+                if let Some(field @ FieldType::Object) =
+                    layout.and_then(|f| f.get_mut(usize::from(slot)))
+                {
+                    *field = ty;
+                }
+            }
+        }
         if let Some(package) = framework_service {
             let class = u16::from_be_bytes([package, 7]);
             if entries.contains(&[1, package, 6, 0]) {

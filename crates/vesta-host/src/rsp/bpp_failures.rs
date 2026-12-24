@@ -457,7 +457,33 @@ fn service_metadata_install_query_and_reopen() {
         0xbd,
         &[wrap(0x80, &[42, 7]), wrap(0x81, b"Company")].concat(),
     );
-    let dp = wrap(0xb8, &[6, 2, 42, 3, 0xdf, 0x81, 0x22, 1, 7]);
+    let dp = wrap(0xb8, &[0x80, 2, 42, 3, 0xdf, 0x81, 0x22, 1, 7]);
+    let carrier = wrap(
+        0xbf76,
+        &[
+            wrap(
+                0xe2,
+                &[
+                    wrap(0xe1, &wrap(0xc1, &[42; 20])),
+                    wrap(0xe3, &wrap(0xdb, &[0; 8])),
+                ]
+                .concat(),
+            ),
+            wrap(
+                0xe2,
+                &wrap(
+                    0xe1,
+                    &[
+                        wrap(0xc1, &[7; 32]),
+                        wrap(0xca, b"org.example.carrier"),
+                        wrap(0xe3, &wrap(0xdb, &1u64.to_be_bytes())),
+                    ]
+                    .concat(),
+                ),
+            ),
+        ]
+        .concat(),
+    );
     let mut meta = Metadata::parse(&wrap(
         0xbf25,
         &[
@@ -477,6 +503,7 @@ fn service_metadata_install_query_and_reopen() {
             enterprise.clone(),
             services.clone(),
             device_change.clone(),
+            carrier.clone(),
         ]
         .concat(),
     ))
@@ -566,6 +593,7 @@ fn service_metadata_install_query_and_reopen() {
                     enterprise,
                     services,
                     device_change,
+                    carrier,
                 ]
                 .concat(),
             ),
@@ -588,7 +616,7 @@ fn service_metadata_install_query_and_reopen() {
         select.extend(vesta_card::ISDR);
         assert_eq!(host.transmit(&select), [0x90, 0]);
         // Reverse tag order in request. ProfileInfo has a fixed ASN.1 order.
-        let reply = store(
+        let mut reply = store(
             &mut host,
             &wrap(
                 0xbf2d,
@@ -596,11 +624,16 @@ fn service_metadata_install_query_and_reopen() {
                     0x5c,
                     &[
                         0xbf, 0x20, 0x9f, 0x1f, 0xbe, 0xbd, 0xbc, 0x9b, 0xba, 0xbf, 0x23, 0xbf,
-                        0x22, 0xb8, 0xb6,
+                        0x22, 0xb8, 0xb6, 0xbf, 0x76,
                     ],
                 ),
             ),
         );
+        while let [.., 0x61, le] = reply.as_slice() {
+            let more = host.transmit(&[0, 0xc0, 0, 0, *le]);
+            reply.truncate(reply.len() - 2);
+            reply.extend(more);
+        }
         assert_eq!(reply, [expected.as_slice(), &[0x90, 0]].concat());
         let default = store(&mut host, &wrap(0xbf2d, &[]));
         let mut fields = next(&mut default.as_slice(), 0xbf2d).unwrap().value;

@@ -87,7 +87,17 @@ fn toolkit_parameters_validate_resource_counts_and_ignore_extensions() {
         Ok((None, FileAccess::default()))
     );
     assert_eq!(parse(&[1, 0, 0, 0, 0, 0, 0, 0, 0xfe]), Ok(Some(1)));
-    assert_eq!(parse(&[0; 8]), Err(Error::Encoding));
+    // The parser preserves the wire priority until the installer knows its mode.
+    assert_eq!(parse(&[0; 8]), Ok(Some(0)));
+    assert!(matches!(
+        uicc_parameters(
+            &[0xea, 10, 0x80, 8, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[],
+            DapPolicy::Online(None),
+            true
+        ),
+        Err(Error::Encoding)
+    ));
     assert_eq!(parse(&[1, 0, 0, 1, 2]), Err(Error::Encoding));
     assert_eq!(parse(&[1, 0, 0, 0, 0, 0, 1, 2, 0]), Err(Error::Encoding));
     assert_eq!(parse(&[1, 0, 4, 1, 1, 2, 0, 0, 0, 0]), Ok(Some(1)));
@@ -201,6 +211,57 @@ fn optional_toolkit_parameters_install_one_instance() {
         )
         .unwrap();
         assert_eq!(applets.len(), 1);
+    }
+}
+
+#[test]
+fn saip_maps_reserved_uicc_priority_on_install_and_relink() {
+    let mut pe: &[u8] = include_bytes!("../../../vesta-testkit/fixtures/javacard/registry.der");
+    let mut body = required(&mut pe, 0xa8).unwrap();
+    required(&mut body, 0xa0).unwrap();
+    let records = body;
+    required(&mut body, 0xa1).unwrap();
+    let load = &records[..records.len() - body.len()];
+    let mut record = body.to_vec();
+    let at = record.len() - 8;
+    assert_eq!(
+        &record[at - 4..],
+        &[0xea, 10, 0x80, 8, 0x20, 0, 0, 0, 0, 0, 0, 0]
+    );
+    for (mode, mandated, priority, expected) in [
+        (InstallMode::AdmitProfile(None), true, 0, Ok(1)),
+        (InstallMode::AdmitProfile(None), false, 0, Ok(1)),
+        (InstallMode::RelinkProfile, true, 0, Ok(1)),
+        (InstallMode::AdmitProfile(None), true, 0x20, Ok(0x20)),
+        (InstallMode::AdmitProfile(None), true, 0xff, Ok(0xff)),
+        (InstallMode::ReplayRecord, false, 0, Err(Error::Encoding)),
+    ] {
+        let mut packages = Vec::new();
+        let mut applets = Vec::new();
+        let mut installation = crate::Installation::from(ApduTransport::T0);
+        install(
+            load,
+            true,
+            installation,
+            core::iter::empty(),
+            &mut packages,
+            &mut applets,
+            None,
+        )
+        .unwrap();
+        installation.mode = mode;
+        record[at] = priority;
+        let result = install(
+            &record,
+            mandated,
+            installation,
+            core::iter::empty(),
+            &mut packages,
+            &mut applets,
+            None,
+        );
+        assert_eq!(result.map(|_| applets[0].toolkit_priority()), expected);
+        assert_eq!(record[at], priority);
     }
 }
 

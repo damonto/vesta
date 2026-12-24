@@ -189,7 +189,7 @@ def verify_queries(listing, aids, icons, *, only=None):
         actual = listing(request)
         if sequence == 12:
             # Compare BER directly: older asn1tools decodes OID 2.999.10 incorrectly.
-            assert actual == bytes.fromhex('bf2d0fa00de307b805060388370ae300e300'), actual.hex()
+            assert actual == bytes.fromhex('bf2d0fa00de307b805800388370ae300e300'), actual.hex()
         else:
             names = [TAGS[tag] for tag in (tags or DEFAULT).split()]
             expected = [{name: profile[name] for name in names if name in profile} for profile in selected]

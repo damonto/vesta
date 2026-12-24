@@ -3026,6 +3026,9 @@ fn uicc_parameters(
             &[]
         };
         dap.verify(&[instance, toolkit], signature)?;
+        if matches!(dap, DapPolicy::Online(_)) && config.priority == 0 {
+            return Err(Error::Encoding);
+        }
         Some(config)
     } else {
         None
@@ -3169,7 +3172,12 @@ fn toolkit_parameters(
         ToolkitFormat::Sim if rest.is_empty() => 0,
         ToolkitFormat::Sim => return Err(Error::Encoding),
     };
-    if priority == 0 || timers > 8 || channels > 7 || services > 8 || tar_len % 3 != 0 {
+    if (matches!(format, ToolkitFormat::Sim) && priority == 0)
+        || timers > 8
+        || channels > 7
+        || services > 8
+        || tar_len % 3 != 0
+    {
         return Err(Error::Encoding);
     }
     if !accept_routing && (!minimum.is_empty() || !addresses.is_empty()) {
@@ -3602,10 +3610,20 @@ pub(super) fn install<'sd>(
                             .map(|(toolkit, access)| (Some(toolkit), access)),
                         None => uicc_parameters(uicc, aid, policy, true),
                     };
-                    let (toolkit, file_access) = match parameters {
+                    let (mut toolkit, file_access) = match parameters {
                         Err(Error::Unsupported) if !mandated => continue,
                         result => result?,
                     };
+                    if let Some(config) = toolkit.as_mut().filter(|config| config.priority == 0) {
+                        if !installation.mode.is_profile() {
+                            return Err(Error::Encoding);
+                        }
+                        // ETSI TS 102 226 §8.2.1.3.2.6 reserves 00. For SAIP
+                        // compatibility Vesta schedules it at 01 (highest), both
+                        // on installation and on relink. Only the effective
+                        // priority changes; EA/80 retains its original bytes.
+                        config.priority = 1;
+                    }
                     if linked.interfaces.sim_view_class.is_some() && sim.is_none() {
                         return Err(Error::Encoding);
                     }

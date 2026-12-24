@@ -210,7 +210,15 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
             .map_err(|_| "stored ARA-M exceeds its instance quota")?;
     }
     let ara_client_registry = ara::load_registry(db, &iccid, ara.as_ref(), &image)?;
-    let vendor_bytes = vendor_services.as_ref().map_or(0, Vec::len);
+    let android_carrier_rules: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT records FROM profile_android_carrier_rules WHERE iccid=?",
+            [iccid.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let metadata_bytes = vendor_services.as_ref().map_or(0, Vec::len)
+        + android_carrier_rules.as_ref().map_or(0, Vec::len);
     let client_storage = ara_client_registry.association_bytes()
         + ara.as_ref().map_or(0, |rules| rules.client_storage());
     let isdp_aid: Vec<u8> = row.get("aid")?;
@@ -233,11 +241,12 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
             enterprise_modified: false,
             operator_metadata_modified: false,
             vendor_services,
+            android_carrier_rules,
             dp_proprietary_data,
             hri_server_address,
             service_description,
             size: (upp.len()
-                + vendor_bytes
+                + metadata_bytes
                 + client_storage
                 + row.get::<_, usize>("key_allocation")?
                 + image.file_tree().file_growth() as usize

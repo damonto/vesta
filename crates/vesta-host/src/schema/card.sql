@@ -187,6 +187,10 @@ CREATE TABLE profile_services(
         hri_address TEXT, service_description BLOB,
         CHECK(hri_address IS NOT NULL OR service_description IS NOT NULL));
 
+CREATE TABLE profile_android_carrier_rules(
+        iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
+        records BLOB NOT NULL CHECK(typeof(records)='blob' AND length(records)<=65535));
+
 CREATE TABLE profile_vendor_services(
         iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
         services BLOB NOT NULL);

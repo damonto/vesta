@@ -864,8 +864,9 @@ impl Handler<'_> {
             // StoreMetadata. At this point LoadProfileElements is executing.
             return self.failure(iccid, 5, Reason::Unknown);
         }
-        let vendor_size = data.vendor_services.as_ref().map_or(0, Vec::len);
-        let Some(profile_pool) = (self.free_nvm_bytes as usize).checked_sub(vendor_size) else {
+        let metadata_size = data.vendor_services.as_ref().map_or(0, Vec::len)
+            + data.android_carrier_rules.as_ref().map_or(0, Vec::len);
+        let Some(profile_pool) = (self.free_nvm_bytes as usize).checked_sub(metadata_size) else {
             return self.failure(iccid, 5, Reason::InsufficientMemory);
         };
         let Some(growth_limit) = profile_pool.checked_sub(der.len()) else {
@@ -1002,6 +1003,13 @@ impl Handler<'_> {
                 params![data.iccid.as_slice(), config.as_bytes()],
             ))?;
         }
+        if let Some(records) = &data.android_carrier_rules {
+            sql(crate::schema::execute_one(
+                self.db,
+                "INSERT INTO profile_android_carrier_rules(iccid,records) VALUES(?,?)",
+                params![data.iccid.as_slice(), records],
+            ))?;
+        }
         if let Some(services) = &data.vendor_services {
             sql(crate::schema::execute_one(
                 self.db,
@@ -1081,10 +1089,11 @@ impl Handler<'_> {
                     enterprise_modified: false,
                     operator_metadata_modified: false,
                     vendor_services: data.vendor_services,
+                    android_carrier_rules: data.android_carrier_rules,
                     dp_proprietary_data: data.dp_proprietary_data,
                     hri_server_address: data.hri_server_address,
                     service_description: data.service_description,
-                    size: (der.len() + vendor_size) as u32
+                    size: (der.len() + metadata_size) as u32
                         + image.file_tree().file_growth()
                         + image.profile_memory_charge().nonvolatile,
                 },

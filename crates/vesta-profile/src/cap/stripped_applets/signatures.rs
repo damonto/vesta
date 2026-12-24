@@ -7,6 +7,16 @@ pub(super) fn infer(
     offset: usize,
     invocation: Invocation,
 ) -> Result<MethodSignature> {
+    infer_at_calls(methods, boundaries, offset, invocation, &[])
+}
+
+pub(super) fn infer_at_calls(
+    methods: &[u8],
+    boundaries: &BTreeSet<usize>,
+    offset: usize,
+    invocation: Invocation,
+    calls: &[(usize, u8, [u8; 4])],
+) -> Result<MethodSignature> {
     let end = *boundaries
         .range(offset + 1..)
         .next()
@@ -24,7 +34,9 @@ pub(super) fn infer(
         Invocation::Static => None,
         _ => return Err(Error::Unsupported),
     };
-    let arguments = arguments(code, usize::from(count), receiver)?;
+    let arguments = arguments(code, usize::from(count), receiver, || {
+        call_suffix(methods, boundaries, offset, calls, usize::from(count))
+    })?;
     // Program::link checks every return against this first decoded return.
     let result = loop {
         if code.is_empty() {
@@ -50,10 +62,63 @@ pub(super) fn infer(
     })
 }
 
+// A private method can ignore incoming parameters. The final load or constant
+// in a caller gives a category for its last word. Decode from the Method
+// header so an operand byte cannot be mistaken for a load. The verifier
+// checks the recovered signature against every reachable call.
+fn call_suffix(
+    methods: &[u8],
+    boundaries: &BTreeSet<usize>,
+    offset: usize,
+    calls: &[(usize, u8, [u8; 4])],
+    count: usize,
+) -> Result<Vec<MethodType>> {
+    for &(operand, opcode, entry) in calls {
+        let [6, 0, hi, lo] = entry else { continue };
+        if !matches!(opcode, 0x8c | 0x8d) || usize::from(u16::from_be_bytes([hi, lo])) != offset {
+            continue;
+        }
+        let call = operand.checked_sub(1).ok_or(Error::Encoding)?;
+        let start = *boundaries
+            .range(..call)
+            .next_back()
+            .ok_or(Error::Encoding)?;
+        let mut code = match methods.get(start..call).ok_or(Error::Encoding)? {
+            [flags, _, code @ ..] if flags & 0xf0 == 0 => code,
+            [0x80, _, _, _, code @ ..] => code,
+            _ => continue,
+        };
+        let mut suffix = Vec::new();
+        while !code.is_empty() {
+            let op = bytes(&mut code, 1)?[0];
+            operands(op, &mut code)?;
+            let ty = match op {
+                0x01 | 0x15 | 0x18..=0x1b => Some(MethodType::Object),
+                0x02..=0x08 | 0x10..=0x11 | 0x16 | 0x1c..=0x1f => Some(MethodType::Short),
+                _ => None,
+            };
+            if let Some(ty) = ty {
+                suffix.push(ty);
+            } else {
+                suffix.clear();
+            }
+        }
+        if !suffix.is_empty() {
+            return Ok(suffix.split_off(suffix.len().saturating_sub(count)));
+        }
+    }
+    Err(Error::Unsupported)
+}
+
 // A parameter read on a path from entry without a write to the argument
 // frame constrains its incoming type. Stop that path on an argument write.
 // All edges and types are independently checked by Program::link.
-fn arguments(code: &[u8], count: usize, receiver: Option<MethodType>) -> Result<Vec<MethodType>> {
+fn arguments(
+    code: &[u8],
+    count: usize,
+    receiver: Option<MethodType>,
+    call_arguments: impl FnOnce() -> Result<Vec<MethodType>>,
+) -> Result<Vec<MethodType>> {
     let mut slots = alloc::vec![None; count];
     if let Some(receiver) = receiver {
         *slots.first_mut().ok_or(Error::Encoding)? = Some((0, receiver));
@@ -62,7 +127,24 @@ fn arguments(code: &[u8], count: usize, receiver: Option<MethodType>) -> Result<
     let mut edges = alloc::vec![0];
     let mut seen = BTreeSet::new();
     while remaining != 0 {
-        let mut pc = edges.pop().ok_or(Error::Unsupported)?;
+        let Some(mut pc) = edges.pop() else {
+            let suffix = call_arguments()?;
+            for (index, ty) in (count - suffix.len()..count).zip(suffix) {
+                if index == 0 && receiver.is_some() && ty == MethodType::Object {
+                    continue;
+                }
+                if slots[index]
+                    .replace((index, ty))
+                    .is_some_and(|old| old != (index, ty))
+                {
+                    return Err(Error::Encoding);
+                }
+            }
+            if slots.iter().any(Option::is_none) {
+                return Err(Error::Unsupported);
+            }
+            break;
+        };
         while remaining != 0 && seen.insert(pc) {
             let mut rest = code.get(pc..).ok_or(Error::Encoding)?;
             let opcode = bytes(&mut rest, 1)?[0];
@@ -71,15 +153,9 @@ fn arguments(code: &[u8], count: usize, receiver: Option<MethodType>) -> Result<
             pc = code.len() - rest.len();
 
             // A conditional branch constrains the incoming frame on both
-            // successors. Goto and switch have no fall-through. The default
-            // case is sufficient evidence if it reads the remaining parameters.
+            // successors. Goto and switch have no fall-through.
             if matches!(opcode, 0x60..=0x71 | 0x73..=0x76 | 0x98..=0xa8) {
-                let delta = if opcode <= 0x70 {
-                    isize::from(args[0] as i8)
-                } else {
-                    isize::from(i16::from_be_bytes([args[0], args[1]]))
-                };
-                edges.push(start.checked_add_signed(delta).ok_or(Error::Encoding)?);
+                branch_targets(opcode, args, start, |target| edges.push(target))?;
                 if matches!(opcode, 0x70..=0x71 | 0x73..=0x76 | 0xa8) {
                     break;
                 }
@@ -134,9 +210,156 @@ fn arguments(code: &[u8], count: usize, receiver: Option<MethodType>) -> Result<
         .collect())
 }
 
+// All displacements are relative to the opcode, including each switch case.
+pub(super) fn branch_targets(
+    opcode: u8,
+    args: &[u8],
+    start: usize,
+    mut edge: impl FnMut(usize),
+) -> Result<()> {
+    if !matches!(opcode, 0x60..=0x71 | 0x73..=0x76 | 0x98..=0xa8) {
+        return Ok(());
+    }
+    let delta = if opcode <= 0x70 {
+        isize::from(args[0] as i8)
+    } else {
+        isize::from(i16::from_be_bytes([args[0], args[1]]))
+    };
+    if matches!(opcode, 0x73..=0x76) {
+        let (header, width) = match opcode {
+            0x73 => (6, 2),
+            0x74 => (10, 2),
+            0x75 => (4, 4),
+            _ => (4, 6),
+        };
+        for entry in args[header..].chunks_exact(width) {
+            let target = i16::from_be_bytes([entry[width - 2], entry[width - 1]]);
+            edge(
+                start
+                    .checked_add_signed(isize::from(target))
+                    .ok_or(Error::Encoding)?,
+            );
+        }
+    }
+    edge(start.checked_add_signed(delta).ok_or(Error::Encoding)?);
+    Ok(())
+}
+
+// Applet.install receives a byte array in local zero. Track direct forwarding
+// of that reference at internal calls. A jump, handler or stack operation
+// ends the run of direct argument pushes. Only specialize a formal when
+// every direct call to the method agrees. Program::link checks every use.
+pub(super) fn install_buffers(
+    methods: &[u8],
+    boundaries: &BTreeSet<usize>,
+    modules: &[(&[u8], usize)],
+    calls: &[(usize, u8, [u8; 4])],
+    helpers: &mut [(usize, Entry)],
+) -> Result<()> {
+    let has_reference_parameter = helpers.iter().any(|(_, entry)| {
+        matches!(entry, Entry::Method(sig) if sig.arguments.contains(&MethodType::Object))
+    });
+    if !has_reference_parameter {
+        return Ok(());
+    }
+    let mut depths = BTreeMap::new();
+    for &(_, install) in modules {
+        let end = *boundaries
+            .range(install + 1..)
+            .next()
+            .ok_or(Error::Encoding)?;
+        let header = if methods[install] & 0x80 == 0 { 2 } else { 4 };
+        let start = install + header;
+        let code = methods.get(start..end).ok_or(Error::Encoding)?;
+        let handlers = methods
+            .get(1..1 + usize::from(methods[0]) * 8)
+            .ok_or(Error::Encoding)?;
+        let mut targets: BTreeSet<_> = handlers
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|h| usize::from(u16::from_be_bytes([h[4], h[5]])))
+            .collect();
+        let mut rest = code;
+        let mut overwritten = false;
+        while !rest.is_empty() {
+            let pc = end - rest.len();
+            let op = bytes(&mut rest, 1)?[0];
+            let args = operands(op, &mut rest)?;
+            if matches!(op, 0x2b | 0x2f | 0x33)
+                || matches!(op, 0x28..=0x2a | 0x59..=0x5a | 0x96..=0x97) && args[0] == 0
+            {
+                overwritten = true;
+                break;
+            }
+            branch_targets(op, args, pc, |t| {
+                targets.insert(t);
+            })?;
+            if op == 0x71 {
+                targets.insert(end - rest.len());
+            }
+        }
+        if overwritten {
+            continue;
+        }
+        let mut depth = None;
+        let mut rest = code;
+        while !rest.is_empty() {
+            let pc = end - rest.len();
+            let op = bytes(&mut rest, 1)?[0];
+            let args = operands(op, &mut rest)?;
+            if targets.contains(&pc) {
+                depth = None;
+            }
+            depth = match op {
+                0x18 => Some(0usize),
+                0x15 if args[0] == 0 => Some(0),
+                0x01..=0x23 => depth.map(|n| n + 1),
+                0x8c | 0x8d => {
+                    if let Some(n) = depth {
+                        depths.insert(pc + 1, n);
+                    }
+                    None
+                }
+                _ => None,
+            };
+        }
+    }
+    let mut candidates = BTreeMap::new();
+    for &(operand, op, entry) in calls {
+        let [6, 0, hi, lo] = entry else { continue };
+        if !matches!(op, 0x8c | 0x8d) {
+            continue;
+        }
+        let offset = usize::from(u16::from_be_bytes([hi, lo]));
+        let depth = depths.get(&operand).copied();
+        candidates
+            .entry(offset)
+            .and_modify(|prev| {
+                if *prev != depth {
+                    *prev = None;
+                }
+            })
+            .or_insert(depth);
+    }
+    for (offset, entry) in helpers {
+        let Entry::Method(sig) = entry else { continue };
+        let Some(Some(depth)) = candidates.get(offset) else {
+            continue;
+        };
+        let Some(i) = sig.arguments.len().checked_sub(1 + depth) else {
+            continue;
+        };
+        if sig.arguments[i] == MethodType::Object {
+            Shared::make_mut(&mut sig.arguments)[i] = MethodType::Buffer;
+        }
+    }
+    Ok(())
+}
+
 // JCVM §7.5. Switch counts determine byte length without allocating a table.
 // Program::link resolves CP references, verifies targets, and checks operands.
-fn operands<'a>(opcode: u8, code: &mut &'a [u8]) -> Result<&'a [u8]> {
+pub(super) fn operands<'a>(opcode: u8, code: &mut &'a [u8]) -> Result<&'a [u8]> {
     let count = match opcode {
         0..=0x0f
         | 0x18..=0x27
@@ -212,6 +435,72 @@ mod tests {
     }
 
     #[test]
+    fn specializes_only_an_install_buffer_forwarded_at_every_call() {
+        fn first_parameter(code: &[u8], calls: &[usize]) -> MethodType {
+            let mut methods = alloc::vec![0, 2, 0x30];
+            methods.extend_from_slice(code);
+            let target = methods.len();
+            methods.extend_from_slice(&[2, 0x20, 0x18, 0x1d, 0x25, 0x78]);
+            let boundaries = BTreeSet::from([1, target, methods.len()]);
+            let signature = infer(&methods, &boundaries, target, Invocation::Static).unwrap();
+            let mut helpers = [(target, Entry::Method(signature))];
+            let calls: Vec<_> = calls
+                .iter()
+                .map(|p| (*p + 4, 0x8d, [6, 0, 0, target as u8]))
+                .collect();
+            install_buffers(&methods, &boundaries, &[(&[], 1)], &calls, &mut helpers).unwrap();
+            let Entry::Method(sig) = &helpers[0].1 else {
+                unreachable!()
+            };
+            sig.arguments[0]
+        }
+        // aload_0; sload_1; invokestatic; sreturn.
+        assert!(first_parameter(&[0x18, 0x1d, 0x8d, 0, 0, 0x78], &[2]) == MethodType::Buffer);
+        // A second call passes another reference.
+        assert!(
+            first_parameter(
+                &[0x18, 0x1d, 0x8d, 0, 0, 0x3b, 0x01, 0x03, 0x8d, 0, 0, 0x78],
+                &[2, 8]
+            ) == MethodType::Object
+        );
+        // A branch can supply the reference already on the stack.
+        assert!(
+            first_parameter(
+                &[0x01, 0x1d, 0x60, 4, 0x3b, 0x18, 0x1d, 0x8d, 0, 0, 0x78],
+                &[7]
+            ) == MethodType::Object
+        );
+        // Local zero has been reused.
+        assert!(
+            first_parameter(&[0x01, 0x2b, 0x18, 0x1d, 0x8d, 0, 0, 0x78], &[4])
+                == MethodType::Object
+        );
+    }
+
+    #[test]
+    fn unused_arguments_follow_decoded_call_operands() {
+        let code = [
+            3, 0x30, 0x18, 0x19, 0x1e, 0x8c, 0, 0, 0x7a, 1, 0x30, 0x18, 0x3b, 0x7a,
+        ];
+        let bounds = BTreeSet::from([0, 9, code.len()]);
+        let sig = infer_at_calls(
+            &code,
+            &bounds,
+            9,
+            Invocation::Private,
+            &[(6, 0x8c, [6, 0, 0, 9])],
+        )
+        .unwrap();
+        assert!(
+            sig.arguments.as_ref() == [MethodType::This, MethodType::Object, MethodType::Short]
+        );
+        assert!(matches!(
+            infer(&code, &bounds, 9, Invocation::Private),
+            Err(Error::Unsupported)
+        ));
+    }
+
+    #[test]
     fn reads_argument_slots_independently_of_load_order() {
         // Extended frame: sload_2; iload_0. The int occupies slots zero and one.
         let sig = infer_static(&[0x80, 3, 3, 0, 0x1e, 0x20, 0x3c, 0x78]).unwrap();
@@ -255,6 +544,27 @@ mod tests {
             infer_static(&[1, 0x10, 0x70, 0]),
             Err(Error::Unsupported)
         ));
+    }
+
+    #[test]
+    fn follows_switch_cases_when_default_returns_without_reading_an_argument() {
+        for (opcode, keys) in [
+            (0x73, &[0, 0, 0, 0][..]),
+            (0x74, &[0; 8][..]),
+            (0x75, &[0, 1, 0, 0][..]),
+            (0x76, &[0, 1, 0, 0, 0, 0][..]),
+        ] {
+            let default = (5 + keys.len()) as u8;
+            let constant = if matches!(opcode, 0x74 | 0x76) {
+                0x0a
+            } else {
+                0x03
+            };
+            let mut code = alloc::vec![2, 0x10, constant, opcode, 0, default];
+            code.extend_from_slice(keys);
+            code.extend_from_slice(&[0, default + 2, 0x03, 0x78, 0x1c, 0x78]);
+            assert!(infer_static(&code).unwrap().arguments.as_ref() == [MethodType::Short]);
+        }
     }
 
     #[test]

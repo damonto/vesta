@@ -102,21 +102,21 @@ fn library_export_component_follows_class_visibility() {
 }
 
 #[test]
-fn stripped_descriptor_retains_its_directory_size() {
+fn stripped_descriptor_accepts_original_or_zero_directory_size() {
     let block = load_block(include_bytes!(
         "../../../vesta-testkit/fixtures/javacard/static-fields-stripped.der"
     ));
     assert!(parse_components(block).unwrap().standard[11].is_none());
     PackageCode::link(block, &[]).unwrap();
 
-    let mut invalid = block.to_vec();
+    let mut stripped = block.to_vec();
     let directory = component_range(block, 2);
-    invalid[directory.start + 20..directory.start + 22].fill(0);
-    assert_eq!(load_file_module_aids(&invalid), Err(Error::Encoding));
-    assert!(matches!(
-        PackageCode::link(&invalid, &[]),
-        Err(Error::Encoding)
-    ));
+    stripped[directory.start + 20..directory.start + 22].fill(0);
+    assert_eq!(
+        load_file_module_aids(&stripped),
+        load_file_module_aids(block)
+    );
+    PackageCode::link(&stripped, &[]).unwrap();
 }
 
 #[test]
@@ -1608,7 +1608,47 @@ fn transient_array_factory_requires_its_declared_return_type() {
 }
 
 #[test]
-fn stripped_interface_does_not_publish_ambiguous_word_types() {
+fn stripped_interface_exports_vm_word_calls_without_guessing_java_types() {
+    // The fixture exports short add(short). A converter emits sload/sreturn
+    // for byte and boolean as well. The on-card Export retains the token.
+    let mut block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/applet-counter.der"
+    ))
+    .to_vec();
+    let descriptor = component_range(&block, 11);
+    block.drain(descriptor.start - 3..descriptor.end);
+    let (aid, _, package) = PackageCode::link(&block, &[]).unwrap();
+    let exporter = package.exports();
+    let iface = exporter.exported[&0];
+    assert_eq!(exporter.implementations[&(None, iface)].len(), 1);
+    assert!(!exporter.descriptors.contains_key(&iface));
+
+    let mut client = InterfaceTable {
+        shareable: 0x8002,
+        ..Default::default()
+    };
+    let (imports, _) = client
+        .import_packages(
+            [(0x82, (aid.as_slice().into(), exporter))].into(),
+            Default::default(),
+        )
+        .unwrap();
+    let imported = 0x8200;
+    assert!(ImportedInterface::find(&imports, imported)
+        .unwrap()
+        .methods
+        .is_none());
+    let signature = &client.methods[&(imported, 0)];
+    assert!(signature.arguments.as_ref() == [MethodType::Interface(imported), MethodType::Short]);
+    assert!(signature.result == Some(MethodType::Short));
+    assert_eq!(
+        client.shareable_destination(imported, b"client", exporter, &aid),
+        Some(iface)
+    );
+}
+
+#[test]
+fn stripped_references_preserve_local_slots_and_require_types_for_import() {
     let block = load_block(include_bytes!(
         "../../../vesta-testkit/fixtures/javacard/compact-counter.der"
     ));
@@ -1621,31 +1661,61 @@ fn stripped_interface_does_not_publish_ambiguous_word_types() {
     )
     .unwrap();
     let applet = class.classes.values().find(|c| c.extends_applet).unwrap();
-    let &(slot, offset) = applet.virtuals.iter().find(|v| v.0 == 8).unwrap();
-    // Both byte and short parameters use sload and occupy one frame word.
-    // A boolean, byte or short result uses the same sreturn instruction.
-    for (parameter, result) in [
-        (MethodType::Short, Some(MethodType::Int)),
-        (MethodType::Int, Some(MethodType::Short)),
+    let &(slot, address) = applet.virtuals.iter().find(|v| v.0 == 8).unwrap();
+    for (arguments, result) in [
+        (&[MethodType::This][..], Some(MethodType::Object)),
+        (&[MethodType::This, MethodType::Object][..], None),
+        (
+            &[MethodType::This, MethodType::Object, MethodType::Short][..],
+            None,
+        ),
     ] {
-        let entry = Entry::Method(MethodSignature {
-            invocation: Invocation::Virtual(slot),
-            arguments: Shared::from([MethodType::This, parameter]),
-            result,
-        });
-        let entries = [(offset, entry)];
-        assert_eq!(
-            stripped_interfaces::link(
-                applet,
-                &class.interface_ids,
-                class.parents.clone(),
-                Some(&block[component_range(block, 10)]),
-                0x8102,
-                entries.iter(),
-                &mut InterfaceTable::default(),
-            ),
-            Err(Error::Unsupported)
-        );
+        let entries = [(
+            address,
+            Entry::Method(MethodSignature {
+                invocation: Invocation::Virtual(slot),
+                arguments: arguments.into(),
+                result,
+            }),
+        )];
+        let mut provider = InterfaceTable {
+            shareable: 0x8102,
+            implementations: [((None, 0x8102), Vec::new())].into(),
+            ..Default::default()
+        };
+        stripped_interfaces::link(
+            applet,
+            &class.interface_ids,
+            class.parents.clone(),
+            Some(&block[component_range(block, 10)]),
+            provider.shareable,
+            entries.iter(),
+            &mut provider,
+        )
+        .unwrap();
+        let iface = provider.exported[&0];
+        assert_eq!(provider.implementations[&(None, iface)], [0]);
+        let signature = &provider.methods[&(iface, 0)];
+        assert!(signature.result == result);
+        assert!(signature.arguments[1..] == arguments[1..]);
+        assert!(!provider.descriptors.contains_key(&iface));
+
+        let mut client = InterfaceTable {
+            shareable: 0x8002,
+            ..Default::default()
+        };
+        let aid = b"test-provider";
+        let (imports, _) = client
+            .import_packages(
+                [(0x82, (aid.as_slice().into(), &provider))].into(),
+                Default::default(),
+            )
+            .unwrap();
+        assert!(ImportedInterface::find(&imports, 0x8200)
+            .unwrap()
+            .methods
+            .is_none());
+        assert!(!client.methods.contains_key(&(0x8200, 0)));
     }
 }
 
@@ -1907,7 +1977,7 @@ fn initialized_array_image_validates_counts_types_and_lengths() {
     let pool = [[5, 0, 0, 0]];
     let fields = stripped_static_fields(
         2,
-        &image.arrays,
+        &image,
         &pool,
         &methods,
         Locations {
@@ -1961,7 +2031,9 @@ fn stripped_arrays_require_typed_initializers_and_well_typed_reference_bindings(
     untyped[image_size + 1] = 6;
     untyped[static_start + 1] = 6;
     untyped[static_start + 3] = 3;
-    assert!(matches!(Package::link(&untyped), Err(Error::Unsupported)));
+    let linked = Package::link(&untyped).unwrap();
+    assert_eq!(linked.static_fields.last(), Some(&(4, FieldType::Object)));
+    assert_eq!(&linked.initial_statics[..3], &[1, 2, 0]);
 
     // Omitting the descriptor of a package with an instance reference
     // leaves that field's class or component type unknown.
@@ -2074,7 +2146,7 @@ fn stripped_static_image_links_scalar_accesses_at_verified_locations() {
         deltas: &[],
         previous: 0,
     };
-    let fields = stripped_static_fields(4, &[], &[], &[], empty, true).unwrap();
+    let fields = stripped_static_fields(4, &image, &[], &[], empty, true).unwrap();
     assert_eq!(image.values(&fields).unwrap(), [0, -128, 2, 3]);
 }
 
@@ -2291,7 +2363,7 @@ fn multi_selectable_mapping_must_match_distinct_public_callbacks() {
 }
 
 #[test]
-fn usim_access_constants_link_as_empty_interfaces() {
+fn access_constants_link_as_empty_interfaces() {
     // Add one constants interface to a converter-produced single-class CAP.
     let block = load_block(include_bytes!(
         "../../../vesta-testkit/fixtures/javacard/cla.der"
@@ -2300,12 +2372,15 @@ fn usim_access_constants_link_as_empty_interfaces() {
     let aid = [
         0xa0, 0, 0, 0, 0x87, 0x10, 5, 255, 255, 255, 255, 0x89, 0x13, 0x10, 0, 0,
     ];
-    for minor in [0, 3] {
+    let uicc = [
+        0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x11, 0, 0, 0,
+    ];
+    for (package_aid, minor) in [(aid, 0), (aid, 3), (uicc, 2)] {
         let mut imports = original.standard[4].unwrap().to_vec();
         let package = 0x80 | imports[0];
         imports[0] += 1;
         imports.extend([minor, 1, 16]);
-        imports.extend(aid);
+        imports.extend(package_aid);
         for token in [0, 1, 2] {
             let mut components = original.clone();
             let mut class = original.standard[6].unwrap().to_vec();
@@ -2323,7 +2398,7 @@ fn usim_access_constants_link_as_empty_interfaces() {
             }
             components.standard[2] = Some(&directory);
             let result = Package::link_against(&components, &[]);
-            if token <= 1 {
+            if token == 1 || (token == 0 && package_aid == aid) {
                 let modules = result.unwrap();
                 let id = u16::from_be_bytes([package, token]);
                 assert!(modules[0]
@@ -2573,16 +2648,7 @@ fn exception_table_checks_component_ranges_order_and_class_references() {
     let mut methods = alloc::vec![2, 0, 19, 0, 1, 0, 20, 0, 1, 0, 19, 0x80, 1, 0, 21, 0, 0];
     methods.extend([1, 0x10, 0x7a, 0x7a, 0x7a]);
     assert_eq!(exception_handlers(&methods, &pool).unwrap().len(), 2);
-    for (index, replacement) in [
-        (2, 1),
-        (3, 0x80),
-        (4, 0),
-        (4, 4),
-        (6, 22),
-        (8, 2),
-        (11, 0),
-        (14, 19),
-    ] {
+    for (index, replacement) in [(2, 1), (4, 0), (4, 4), (6, 22), (8, 2), (14, 19)] {
         let saved = core::mem::replace(&mut methods[index], replacement);
         assert!(matches!(
             exception_handlers(&methods, &pool),
@@ -2594,6 +2660,32 @@ fn exception_table_checks_component_ranges_order_and_class_references() {
         exception_handlers(&methods[..16], &pool),
         Err(Error::Encoding)
     ));
+}
+
+#[test]
+fn split_catch_regions_check_every_overlapping_handler() {
+    let mut methods = alloc::vec![4];
+    for (start, handler, catch) in [(40, 50, 1), (44, 50, 1), (40, 52, 0), (44, 52, 0)] {
+        methods.extend([0, start, 0x80, 3, 0, handler, 0, catch]);
+    }
+    methods.resize(56, 0);
+    let pool = [[0; 4], [1, 0x80, 2, 0]];
+    // Also omit the last hint. All three corrections are uniquely determined.
+    methods[27] = 0;
+    let mut expected = methods.clone();
+    expected[3] = 0;
+    expected[11] = 0;
+    expected[27] = 0x80;
+    let corrected = exception_handlers(&methods, &pool).unwrap();
+    assert_eq!(corrected.as_ref().as_flattened(), &expected[1..33]);
+    assert!(matches!(corrected, Cow::Owned(_)));
+    assert!(matches!(
+        exception_handlers(&expected, &pool),
+        Ok(Cow::Borrowed(_))
+    ));
+    // A partial intersection is not an enclosing try block.
+    methods[18] += 1;
+    assert_eq!(exception_handlers(&methods, &pool), Err(Error::Encoding));
 }
 
 #[test]
@@ -2727,5 +2819,42 @@ fn cap_header_distinguishes_bad_magic_from_unavailable_runtime() {
             Package::link(&other_version),
             Err(Error::RequiredRuntime)
         ));
+    }
+}
+
+#[test]
+fn stripped_helper_records_its_constant_interfaces() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/compact-counter.der"
+    ));
+    let mut parsed = parse_components(block).unwrap();
+    let mut imports = parsed.standard[4].unwrap().to_vec();
+    let package = 0x80 | imports[0];
+    imports[0] += 1;
+    imports.extend([
+        2, 1, 16, 0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x11, 0, 0, 0,
+    ]);
+    let mut class = parsed.standard[6].unwrap().to_vec();
+    let helper = 28;
+    class[helper] += 2;
+    class.extend([package, 1, 0, 0x81, 0, 0]);
+    let mut directory = parsed.standard[2].unwrap().to_vec();
+    let count = directory.len() - 3;
+    directory[count] = imports[0];
+    for (tag, data) in [(4, &imports), (6, &class)] {
+        directory[2 * tag - 2..2 * tag].copy_from_slice(&(data.len() as u16).to_be_bytes());
+        parsed.standard[tag] = Some(data);
+    }
+    parsed.standard[2] = Some(&directory);
+    let modules = Package::link_against(&parsed, &[]).unwrap();
+    for id in [u16::from_be_bytes([package, 1]), 0x8100] {
+        assert_eq!(
+            modules[0]
+                .interfaces
+                .implementations
+                .get(&(Some(helper as u16), id))
+                .map(Vec::as_slice),
+            Some([].as_slice())
+        );
     }
 }

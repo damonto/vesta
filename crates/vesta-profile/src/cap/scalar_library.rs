@@ -116,7 +116,10 @@ pub(super) fn link(
     let pool = constant_pool(component(5)?, header.import_count)?;
     let body = component(7)?;
     let handlers = exception_handlers(body, pool)?;
-    let component_methods = MethodComponent { body, handlers };
+    let component_methods = MethodComponent {
+        body,
+        handlers: &handlers,
+    };
     let mut library_class_array_signatures = false;
     let mut dependencies = crate::jcvm::LibraryDependencies::default();
     let imported_constructor = |package: u8, class: u8, token: u8| {

@@ -60,13 +60,7 @@ pub(super) fn matches_method(
         (3, 10, 5) => &[P(11), P(4), P(4), P(1)],
         (3, 10, 9) => &[P(4), P(1)],
         (3, 10, 12..=14 | 17) => &[P(2)],
-        // Util
-        (6, 16, 0) => &[P(11), P(4), P(11), P(4), P(4), P(3)],
-        (6, 16, 1 | 2) => &[P(11), P(4), P(11), P(4), P(4), P(4)],
-        (6, 16, 3 | 7) => &[P(11), P(4), P(4), P(3), P(4)],
-        (6, 16, 4) => &[P(11), P(4), P(4)],
-        (6, 16, 5) => &[P(3), P(3), P(4)],
-        (6, 16, 6) => &[P(11), P(4), P(4), P(4)],
+        (6, 16, token) => util_descriptor(token)?,
         // Exceptions with a reason code
         (6, 4 | 5 | 7 | 11..=14, 1) | (6, 15, 2) => &[P(4), P(1)],
         (3, 4 | 5 | 7 | 11..=15, 1) => &[P(4)],
@@ -79,4 +73,16 @@ pub(super) fn matches_method(
         _ => return None,
     };
     Some(descriptor == expected)
+}
+
+pub(super) fn util_descriptor(token: u8) -> Option<&'static [DescriptorType]> {
+    Some(match token {
+        0 => &[P(11), P(4), P(11), P(4), P(4), P(3)],
+        1 | 2 => &[P(11), P(4), P(11), P(4), P(4), P(4)],
+        3 | 7 => &[P(11), P(4), P(4), P(3), P(4)],
+        4 => &[P(11), P(4), P(4)],
+        5 => &[P(3), P(3), P(4)],
+        6 => &[P(11), P(4), P(4), P(4)],
+        _ => return None,
+    })
 }

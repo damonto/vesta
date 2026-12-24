@@ -331,6 +331,14 @@ pub(super) fn validate(
     Ok(())
 }
 
+pub(crate) fn interface_arguments(
+    package: u8,
+    class: u8,
+    token: u8,
+) -> core::result::Result<&'static [MethodType], Error> {
+    Ok(Call::interface(package, class, token)?.args())
+}
+
 impl Call {
     pub(super) fn builder(package: u8, token: u8) -> Self {
         Self {

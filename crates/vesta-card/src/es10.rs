@@ -9,9 +9,9 @@ pub(super) const CAT_BUSY: u8 = 5;
 struct ProfileInfoTags(u32);
 
 impl ProfileInfoTags {
-    const SUPPORTED: [u16; 22] = [
+    const SUPPORTED: [u16; 23] = [
         0x4f, 0x5a, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x99, 0x9b, 0xb6, 0xb7, 0xb8, 0xba, 0xbc,
-        0xbd, 0x9f1f, 0x9f24, 0x9f25, 0x9f70, 0xbf20, 0xbf22,
+        0xbd, 0x9f1f, 0x9f24, 0x9f25, 0x9f70, 0xbf20, 0xbf22, 0xbf76,
     ];
 
     fn mask(tag: u16) -> u32 {
@@ -411,8 +411,8 @@ impl Card {
             return Ok(tlv(0x81, &[1]));
         }
         let include = |tag, default| {
-            let supported =
-                RSP_V3 || matches!(tag, 0x4f | 0x5a | 0x90..=0x95 | 0x99 | 0xb6..=0xb8 | 0x9f70);
+            let supported = RSP_V3
+                || matches!(tag, 0x4f | 0x5a | 0x90..=0x95 | 0x99 | 0xb6..=0xb8 | 0x9f70 | 0xbf76);
             supported && tags.as_ref().map_or(default, |q| q.contains(tag))
         };
         if include(0x9f70, true)
@@ -561,6 +561,11 @@ impl Card {
             }
             if include(0x9f25, false) {
                 wire::put_der_uint(&mut fields, 0x9f25, u64::from(entry.details.size));
+            }
+            if manager.is_none() && include(0xbf76, false) {
+                if let Some(records) = &entry.details.android_carrier_rules {
+                    write_tlv(&mut fields, 0xbf76, records);
+                }
             }
             // Bound the remote result even for an owner with many installed Profiles.
             if manager.is_some() && list.len() + fields.len() > Self::MAX_RPM_RESULTS {

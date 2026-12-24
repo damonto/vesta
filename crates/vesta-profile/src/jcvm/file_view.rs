@@ -690,6 +690,10 @@ impl SearchRequest<'_> {
     }
 }
 
+pub(crate) fn interface_arguments(token: u8) -> crate::Result<&'static [MethodType]> {
+    Ok(Method::interface(token)?.args())
+}
+
 impl Method {
     pub(super) fn factory(self) -> bool {
         matches!(

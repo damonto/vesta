@@ -1,7 +1,60 @@
 //! Link independent applet classes when only the on-card CAP components are present.
 use super::*;
 
+pub(super) mod arguments;
+pub(super) mod fields;
 mod signatures;
+
+fn handler_targets(methods: &[u8]) -> Result<BTreeSet<usize>> {
+    let mut data = methods;
+    let count = usize::from(bytes(&mut data, 1)?[0]);
+    Ok(bytes(&mut data, count * 8)?
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|handler| usize::from(u16::from_be_bytes([handler[4], handler[5]])))
+        .collect())
+}
+
+fn method_code(methods: &[u8], start: usize, end: usize) -> Result<&[u8]> {
+    match methods.get(start..end) {
+        Some([flags, _, code @ ..]) if flags & !0x4f == 0 => Ok(code),
+        Some([0x80 | 0xc0, _, _, _, code @ ..]) => Ok(code),
+        _ => Err(Error::Encoding),
+    }
+}
+
+// Inference can trust an incoming local only if no instruction overwrites it.
+// An int occupies two adjacent VM words, including for in-place increments.
+fn scan_locals<T>(
+    code: &[u8],
+    end: usize,
+    targets: &mut BTreeSet<usize>,
+    locals: &mut BTreeMap<usize, T>,
+) -> Result<()> {
+    let mut rest = code;
+    while !rest.is_empty() {
+        let pc = end - rest.len();
+        let op = bytes(&mut rest, 1)?[0];
+        let args = signatures::operands(op, &mut rest)?;
+        signatures::branch_targets(op, args, pc, |at| {
+            targets.insert(at);
+        })?;
+        if op == 0x71 {
+            targets.insert(end - rest.len());
+        }
+        let slot = match op {
+            0x28..=0x2a | 0x59..=0x5a | 0x96..=0x97 => usize::from(args[0]),
+            0x2b..=0x36 => usize::from((op - 0x2b) % 4),
+            _ => continue,
+        };
+        locals.remove(&slot);
+        if matches!(op, 0x2a | 0x33..=0x36 | 0x5a | 0x97) {
+            locals.remove(&(slot + 1));
+        }
+    }
+    Ok(())
+}
 
 pub(super) struct Installers<'a> {
     pub(super) owners: Vec<u16>,
@@ -45,7 +98,11 @@ impl<'a> Installers<'a> {
         // Only relocated operands can identify a 'new' or 'invokespecial'.
         // Both have a two-byte CP index. Skip any handler catch_type_index.
         let code_start = 1 + 8 * usize::from(*methods.first().ok_or(Error::Encoding)?);
-        Locations::read(&mut relocations)?;
+        let mut narrow = Locations::read(&mut relocations)?;
+        let mut narrow_operands = BTreeSet::new();
+        while !narrow.deltas.is_empty() {
+            narrow_operands.insert(narrow.next_position()?);
+        }
         let mut wide = Locations::read(&mut relocations)?;
         let mut references = Vec::new();
         while !wide.deltas.is_empty() {
@@ -81,12 +138,12 @@ impl<'a> Installers<'a> {
                 continue;
             };
             let class = u16::from_be_bytes([hi, lo]);
-            let adjacent = position == previous + 3
-                || (position == previous + 4 && methods[previous + 2] == 0x3d);
             if !classes.contains_key(&class)
-                || !adjacent
                 || boundaries.range(previous..=position).next().is_some()
             {
+                continue;
+            }
+            if !allocation_receiver(methods, previous, position, target, &narrow_operands)? {
                 continue;
             }
             if allocated
@@ -175,27 +232,14 @@ impl<'a> Installers<'a> {
                 }
             }
         }
-        let mut private = BTreeMap::new();
-        for &(position, opcode, entry) in &references {
-            let (0x8c, [6, 0, hi, lo]) = (opcode, entry) else {
-                continue;
-            };
-            let target = usize::from(u16::from_be_bytes([hi, lo]));
-            if allocated.contains_key(&target) || constructors.contains(&target) {
-                continue;
-            }
-            let caller = boundaries
-                .range(..position)
-                .next_back()
-                .ok_or(Error::Encoding)?;
-            let owner = *declared.get(caller).ok_or(Error::Unsupported)?;
-            if private
-                .insert(target, owner)
-                .is_some_and(|previous| previous != owner)
-            {
-                return Err(Error::Encoding);
-            }
-        }
+        let (private, possible_ctor) = private_methods(
+            &references,
+            &boundaries,
+            &declared,
+            &allocated,
+            &constructors,
+            classes,
+        )?;
         let mut helpers = Vec::new();
         for offset in static_targets {
             if constructors.contains(&offset) {
@@ -219,7 +263,8 @@ impl<'a> Installers<'a> {
             } else {
                 Invocation::Static
             };
-            let signature = signatures::infer(methods, &boundaries, offset, invocation)?;
+            let signature =
+                signatures::infer_at_calls(methods, &boundaries, offset, invocation, &references)?;
             // Without a call opcode only a zero-word frame rules out a receiver.
             if invocation == Invocation::Static
                 && !signature.arguments.is_empty()
@@ -227,13 +272,12 @@ impl<'a> Installers<'a> {
             {
                 return Err(Error::Unsupported);
             }
-            // Without a direct allocation, a void invokespecial target might be
-            // a constructor. Only a value return rules out that interpretation.
-            if private.contains_key(&offset) && signature.result.is_none() {
+            if possible_ctor.contains(&offset) && signature.result.is_none() {
                 return Err(Error::Unsupported);
             }
             helpers.push((offset, Entry::Method(signature)));
         }
+        signatures::install_buffers(methods, &boundaries, modules, &references, &mut helpers)?;
         Ok(Self {
             owners,
             constructors,
@@ -339,6 +383,116 @@ impl<'a> Installers<'a> {
     }
 }
 
+// JCVM §6.10. The receiver from new stays below the arguments. An optional dup
+// preserves a copy. Each getfield_a_this contributes a reference without
+// consuming a stack operand. Relocations identify field operand positions.
+fn allocation_receiver(
+    methods: &[u8],
+    allocation: usize,
+    call: usize,
+    target: usize,
+    narrow_operands: &BTreeSet<usize>,
+) -> Result<bool> {
+    let Some(setup) = methods.get(allocation + 2..call - 1) else {
+        return Ok(false);
+    };
+    let args = setup.strip_prefix(&[0x3d]).unwrap_or(setup);
+    let words = match methods.get(target..).ok_or(Error::Encoding)? {
+        [flags, packed, ..] if flags & 0xf0 == 0 => packed >> 4,
+        [0x80, _, words, _, ..] => *words,
+        _ => return Err(Error::Unsupported),
+    };
+    let (fields, trailing) = args.as_chunks::<2>();
+    let first_operand = call - args.len();
+    Ok(trailing.is_empty()
+        && fields.len() + 1 == usize::from(words)
+        && fields.iter().enumerate().all(|(i, field)| {
+            field[0] == 0xad && narrow_operands.contains(&(first_operand + 2 * i))
+        }))
+}
+
+fn private_methods(
+    references: &[(usize, u8, [u8; 4])],
+    boundaries: &BTreeSet<usize>,
+    declared: &BTreeMap<usize, u16>,
+    allocated: &BTreeMap<usize, u16>,
+    constructors: &[usize],
+    classes: &BTreeMap<u16, ClassInfo>,
+) -> Result<(BTreeMap<usize, u16>, BTreeSet<usize>)> {
+    let mut calls: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut callers: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut external_special = Vec::new();
+    for &(position, opcode, entry) in references {
+        if opcode != 0x8c {
+            continue;
+        }
+        let caller = *boundaries
+            .range(..position)
+            .next_back()
+            .ok_or(Error::Encoding)?;
+        match entry {
+            [6, 0, hi, lo] => {
+                let target = usize::from(u16::from_be_bytes([hi, lo]));
+                callers.entry(target).or_default().push(caller);
+                if !declared.contains_key(&target) {
+                    calls.entry(caller).or_default().push(target);
+                }
+            }
+            [6, package, class, _] if package & 0x80 != 0 => {
+                external_special.push((caller, u16::from_be_bytes([package, class])));
+            }
+            _ => (),
+        }
+    }
+    let mut private = BTreeMap::new();
+    let mut pending: Vec<_> = declared.iter().map(|(&at, &owner)| (at, owner)).collect();
+    while let Some((at, owner)) = pending.pop() {
+        for target in calls.remove(&at).into_iter().flatten() {
+            match private.insert(target, owner) {
+                Some(old) if old != owner => return Err(Error::Encoding),
+                None => pending.push((target, owner)),
+                _ => (),
+            }
+        }
+    }
+    if !calls.is_empty() {
+        return Err(Error::Unsupported);
+    }
+
+    // A normally returning initializer must invoke an initializer on this
+    // or its parent. Mark candidates that could reach such a call,
+    // working backwards through the graph. Program::link subsequently
+    // verifies each private call uses an initialized, compatible receiver.
+    let mut possible_ctor = BTreeSet::new();
+    let mut pending: Vec<_> = allocated.keys().chain(constructors).copied().collect();
+    for (caller, external) in external_special {
+        if let Some(owner) = private.get(&caller) {
+            let parent = classes[owner].declared_parent;
+            if (external == parent || parent & 0x8000 == 0) && possible_ctor.insert(caller) {
+                pending.push(caller);
+            }
+        }
+    }
+    while let Some(target) = pending.pop() {
+        for &caller in callers.get(&target).into_iter().flatten() {
+            let Some(owner) = private.get(&caller) else {
+                continue;
+            };
+            let parent = classes[owner].declared_parent;
+            if declared
+                .get(&target)
+                .is_some_and(|class| class != owner && parent & 0x8000 != 0)
+            {
+                continue;
+            }
+            if possible_ctor.insert(caller) {
+                pending.push(caller);
+            }
+        }
+    }
+    Ok((private, possible_ctor))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,7 +510,7 @@ mod tests {
         )
         .unwrap();
         let classes = BTreeMap::from([(0, class)]);
-        let mut methods = [
+        let methods = [
             0, // Exception handlers
             2, 0x30, 0x8f, 0, 0, 0x3d, 0x8c, 0, 1, 0x7a, // install at 1
             1, 0x10, 0x18, 0x8c, 0, 3, 0x7a, // constructor at 11
@@ -366,7 +520,7 @@ mod tests {
         let pool = [[1, 0, 0, 0], [6, 0, 0, 11], [6, 0, 0, 26], [6, 0x80, 3, 0]];
         let relocations = [0, 0, 0, 4, 4, 4, 7, 7];
         let modules: &[(&[u8], usize)] = &[(&[], 1)];
-        let link = |code: &[u8]| {
+        let link = |code: &[u8]| -> Result<_> {
             let installers = Installers::read(code, &relocations, &pool, modules, &classes)?;
             let mut starts = alloc::vec![(1, Entry::Install), (18, Entry::Process)];
             let access = installers.methods(0, modules, &BTreeMap::new(), &mut starts)?;
@@ -378,7 +532,60 @@ mod tests {
             && matches!(entry, Entry::Method(sig) if sig.invocation == Invocation::Private
                 && sig.arguments.as_ref() == [MethodType::This]
                 && sig.result == Some(MethodType::Short))));
-        methods[29] = 0x7a;
-        assert!(matches!(link(&methods), Err(Error::Unsupported)));
+        let mut void = methods[..28].to_vec();
+        void[24] = 0; // process has no result to pop
+        void.push(0x7a);
+        assert!(link(&void).is_ok());
+
+        // This body could delegate to an initializer on the direct parent.
+        void.truncate(28);
+        void.extend_from_slice(&[0x18, 0x8c, 0, 3, 0x7a]);
+        let relocations = [0, 0, 0, 5, 4, 4, 7, 7, 8];
+        assert!(matches!(
+            Installers::read(&void, &relocations, &pool, modules, &classes),
+            Err(Error::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn matches_relocated_arguments_above_an_allocated_receiver() {
+        let mut code = [0x8f, 0, 0, 0x3d, 0xad, 2, 0xad, 1, 0x8c, 0, 1, 1, 0x30];
+        let narrow = BTreeSet::from([5, 7]);
+        assert!(allocation_receiver(&code, 1, 9, 11, &narrow).unwrap());
+        assert!(!allocation_receiver(&code, 1, 9, 11, &BTreeSet::from([7])).unwrap());
+        code[12] = 0x20;
+        assert!(!allocation_receiver(&code, 1, 9, 11, &narrow).unwrap());
+        code[12] = 0x30;
+        code[4] = 0x83; // explicit getfield consumes a stack operand
+        assert!(!allocation_receiver(&code, 1, 9, 11, &narrow).unwrap());
+    }
+
+    #[test]
+    fn propagates_private_ownership_and_rejects_conflicts_or_missing_roots() {
+        // The last method calls the middle method which calls the first.
+        let boundaries = BTreeSet::from([1, 8, 15, 22]);
+        let mut refs = alloc::vec![(12, 0x8c, [6, 0, 0, 1]), (19, 0x8c, [6, 0, 0, 8])];
+        let mut roots = BTreeMap::from([(15, 7)]);
+        let resolve = |calls: &[_], roots: &_| {
+            private_methods(
+                calls,
+                &boundaries,
+                roots,
+                &BTreeMap::new(),
+                &[],
+                &BTreeMap::new(),
+            )
+        };
+        assert_eq!(
+            resolve(&refs, &roots).unwrap().0,
+            BTreeMap::from([(1, 7), (8, 7)])
+        );
+        assert!(matches!(
+            resolve(&refs, &BTreeMap::new()),
+            Err(Error::Unsupported)
+        ));
+        roots.insert(22, 6);
+        refs.push((26, 0x8c, [6, 0, 0, 1]));
+        assert!(matches!(resolve(&refs, &roots), Err(Error::Encoding)));
     }
 }
