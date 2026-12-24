@@ -2659,6 +2659,11 @@ impl PackageCode {
     }
 
     pub fn link(block: &[u8], installed: &[LoadPackage]) -> Result<(Vec<u8>, [u8; 2], Self)> {
+        log::debug!(
+            "CAP link bytes={} installed_packages={}",
+            block.len(),
+            installed.len()
+        );
         let components = parse_components(block)?;
         if components.standard[3].is_none() {
             return library::link(&components, installed);

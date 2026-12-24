@@ -21,6 +21,7 @@ pub(super) fn parse_components(mut block: &[u8]) -> Result<Components<'_>> {
             word(&mut block)?
         };
         let payload = bytes(&mut block, n)?;
+        log::trace!("CAP component tag={tag} length={n}");
         if tag >= 128 {
             // JCVM §6.2.2: custom data is opaque to this VM. Keep its size
             // until the Directory has been checked, regardless of load order.

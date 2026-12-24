@@ -35,6 +35,7 @@ pub(crate) fn personalise(
     eid: [u8; 16],
     options: Personalisation<'_>,
 ) -> Result<(), Error> {
+    log::debug!("Creating card database {} eid={eid:02X?}", path.display());
     let Personalisation {
         removable,
         roots,
@@ -274,6 +275,7 @@ fn publish(
         }
         let file = options.open(&source)?;
         let mut db = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        crate::logging::trace_database(&db);
         db.pragma_update(None, "foreign_keys", true)?;
         let tx = db.transaction()?;
         initialise(&tx)?;
@@ -302,6 +304,7 @@ fn publish(
             staging.display()
         )
     })?;
+    log::debug!("Published card database {}", target.display());
     Ok(())
 }
 

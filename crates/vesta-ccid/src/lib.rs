@@ -101,6 +101,7 @@ impl<C: ReaderCard> Reader<C> {
     }
 
     fn set_parameters(&mut self, protocol: u8, parameters: Vec<u8>) {
+        log::debug!("CCID negotiate protocol=T{protocol} parameters={parameters:02X?}");
         self.clock_status = 0;
         if self.protocol != protocol {
             self.t0_classes.clear_pending_warning();
@@ -224,6 +225,12 @@ impl<C: ReaderCard> Reader<C> {
     ) -> Option<Vec<u8>> {
         let h: &[u8; 10] = frame.get(..10)?.try_into().ok()?;
         let data = &frame[10..];
+        log::debug!(
+            "CCID request type=0x{:02X} slot={} seq={} frame={frame:02X?}",
+            h[0],
+            h[5],
+            h[6]
+        );
         let mut response = Vec::new();
         let ty = match h[0] {
             0x62 | 0x6f | 0x69 => 0x80, // DataBlock

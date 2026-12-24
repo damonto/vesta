@@ -591,7 +591,7 @@ impl ExceptionClass {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
     GeoInfo,
     EnvelopeHandler,
@@ -1858,7 +1858,7 @@ impl Lifetime {
         }
     }
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum ArrayKind {
     #[default]
@@ -2374,6 +2374,13 @@ impl Execution<'_> {
             };
             let method = method.ok_or(FAULT)?;
             self.call_depth = base_depth + frames.len() as u8;
+            log::trace!(
+                "JCVM resume method={:p} next={} channel={} depth={} result={result:?}",
+                method.ops.as_ptr(),
+                frame.next,
+                self.channel,
+                self.call_depth
+            );
             if let Some(kind) = frame.sensitive {
                 self.sensitive_result = result.as_ref().ok().and_then(|v| v.map(|v| (kind, v)));
             }
@@ -2394,14 +2401,23 @@ impl Execution<'_> {
             } else {
                 frame.stack.extend(result?);
             }
-            result = method.execute_frame(
-                self,
-                frame.locals,
-                frame.stack,
-                frame.next,
-                methods,
-                frame.entry_receiver,
-            );
+            result = method
+                .execute_frame(
+                    self,
+                    frame.locals,
+                    frame.stack,
+                    frame.next,
+                    methods,
+                    frame.entry_receiver,
+                )
+                .inspect_err(|status| {
+                    log::debug!(
+                    "JCVM resumed frame failed method={:p} channel={} depth={} status={status:04X}",
+                    method.ops.as_ptr(),
+                    self.channel,
+                    self.call_depth
+                );
+                });
             if self.proactive.command.is_some()
                 || self.peer_transaction.is_some()
                 || self.waiting_for_t0()
@@ -3212,6 +3228,10 @@ impl Execution<'_> {
         methods: &[Program],
     ) -> Exec<Option<Value>> {
         if self.call_depth == 16 || (self.delegated.is_some() && !method.peer_callable) {
+            log::debug!(
+                "JCVM invocation rejected method={:p} depth={} limit=16 delegated={} peer_callable={}",
+                method.ops.as_ptr(), self.call_depth, self.delegated.is_some(), method.peer_callable
+            );
             return Err(FAULT);
         }
         self.call_depth += 1;

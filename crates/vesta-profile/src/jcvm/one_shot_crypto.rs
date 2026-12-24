@@ -3,13 +3,13 @@ use super::{
     util::UtilError, ExceptionClass, Execution, HeapArray, HeapObject, InterfaceTable, Value,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Signature,
     Cipher,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Handle {
     kind: Kind,
     owner: usize,

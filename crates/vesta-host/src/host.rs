@@ -109,6 +109,7 @@ pub(crate) struct IdentityConfig<'a> {
 
 impl Host {
     fn reset_interface(&mut self, target: Option<u8>) -> Result<Vec<u8>, Error> {
+        log::debug!("Card reset target_port={target:?}");
         let previously_enabled = Self::enabled_profiles(&self.card);
         let old: Vec<_> = self
             .card
@@ -164,12 +165,17 @@ impl Host {
         tx.commit()?;
         self.card.installation_receipt_available = receipt_available;
         self.card.clear_modified_files();
+        log::debug!("Reset committed ATR={atr:02X?}");
         Ok(atr)
     }
 
     fn exchange(&mut self, raw: &[u8]) -> Result<Vec<u8>, Error> {
         let result = self.card_transaction(|card, handler| card.transmit_with(raw, handler));
-        if result.is_err() {
+        if let Err(error) = &result {
+            log::debug!(
+                "APDU transaction failed port={} error={error}",
+                self.card.current_port()
+            );
             // An explicit processing failure rolls back the reset. A power
             // interruption instead leaves the accepted operation for recovery.
             self.cancel_memory_reset()?;
@@ -189,6 +195,10 @@ impl Host {
             .collect();
         let tx = self.db.unchecked_transaction()?;
         let previously_enabled = Self::enabled_profiles(&self.card);
+        log::trace!(
+            "SQLite card transaction started port={}",
+            self.card.current_port()
+        );
         let previous_free = self.card.free_nvm_bytes;
         let mut handler = rsp::Handler {
             port: self.card.current_port(),
@@ -242,6 +252,10 @@ impl Host {
             self.session.reset_port(self.card.current_port());
         }
         self.card.clear_modified_files();
+        log::trace!(
+            "SQLite card transaction committed port={}",
+            self.card.current_port()
+        );
         Ok(reply)
     }
 }

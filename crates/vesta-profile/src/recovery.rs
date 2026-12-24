@@ -70,7 +70,15 @@ impl InstalledProfile {
             entropy: self.entropy,
             mode: InstallMode::ReplayRecord,
         };
+        log::debug!(
+            "Restore profile ICCID={:02X?} records={} instance_snapshots={} package_snapshots={}",
+            self.iccid,
+            records.len(),
+            instances.len(),
+            packages.len()
+        );
         for record in records {
+            log::trace!("Restore GP record={record:02X?}");
             if let Some(aid) = Self::deleted_profile_instance(record)? {
                 self.replay_profile_instance_deletion(aid)?;
             } else if record == &application::DELETE_ARA_MASTER {
@@ -98,6 +106,10 @@ impl InstalledProfile {
         let mut suci_owners = BTreeSet::new();
         for applet in &mut self.applets {
             let fields = instances.get(applet.aid()).ok_or(Error::Encoding)?;
+            log::trace!(
+                "Restore applet AID={:02X?} snapshot={fields:02X?}",
+                applet.aid()
+            );
             applet.restore_registry_fields(fields, applet.installed_online(), &mut occupied)?;
             applet.validate_suci_owners(&mut suci_owners)?;
         }
@@ -120,6 +132,10 @@ impl InstalledProfile {
             for package in &self.packages {
                 if package.exports().scalar_fields.is_some() == library {
                     if let Some(fields) = packages.get(&package.aid) {
+                        log::trace!(
+                            "Restore package AID={:02X?} snapshot={fields:02X?}",
+                            package.aid
+                        );
                         self.restore_package_fields(&package.aid, fields)?;
                     }
                 }

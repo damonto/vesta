@@ -126,6 +126,7 @@ impl Card {
             segment,
             [0xbf, 0x36, ..] | [0xa0..=0xa3, ..] | [0x86..=0x88, ..]
         ) {
+            log::trace!("ES10 download segment bytes={}", segment.len());
             self.require_lpa(0xbf36)?;
             return rsp.exchange_download(
                 segment,
@@ -142,6 +143,7 @@ impl Card {
         }
         // SGP.22 §5.7.2 assigns 6A88 to an unrecognised command tag.
         let tag = tag.ok_or(Sw::UNKNOWN)?;
+        log::trace!("ES10 command tag={tag:04X} value_bytes={}", value.len());
         if !RSP_V3 && matches!(tag, 0xbf44 | 0xbf45 | 0xbf4b | 0xbf4d | 0xbf60 | 0xbf62) {
             return Err(Sw::UNKNOWN);
         }

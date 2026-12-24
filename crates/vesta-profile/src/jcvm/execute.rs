@@ -12,7 +12,20 @@ impl Program {
         args: &[Value],
         methods: &[Program],
     ) -> Exec<Option<Value>> {
+        log::trace!(
+            "JCVM enter method={:p} channel={} depth={} args={args:?} locals={} max_stack_words={}",
+            self.ops.as_ptr(),
+            cx.channel,
+            cx.call_depth,
+            self.locals,
+            self.stack
+        );
         if words(args) != self.arguments {
+            log::debug!(
+                "JCVM argument word count mismatch expected={} actual={}",
+                self.arguments,
+                words(args)
+            );
             return Err(FAULT);
         }
         let mut locals = vec![None; self.locals];
@@ -29,6 +42,14 @@ impl Program {
             methods,
             args.first().copied(),
         )
+        .inspect_err(|status| {
+            log::debug!(
+                "JCVM frame failed method={:p} channel={} depth={} status={status:04X}",
+                self.ops.as_ptr(),
+                cx.channel,
+                cx.call_depth
+            );
+        })
     }
 
     fn invoke_platform<E>(
@@ -70,7 +91,8 @@ impl Program {
         cx: &Execution<'_>,
         class: ExceptionClass,
     ) -> Option<usize> {
-        self.handlers
+        let target = self
+            .handlers
             .iter()
             .find(|handler| {
                 handler.range.contains(&instruction)
@@ -80,7 +102,17 @@ impl Program {
                             .map_or(Value::Exception(class), Value::Object),
                     )
             })
-            .map(|handler| handler.target)
+            .map(|handler| handler.target);
+        log::trace!(
+            "JCVM exception class={class:?} method={:p} instruction={instruction} reason={:04X?} object={:?} handler={target:?}",
+            self.ops.as_ptr(),
+            match cx.raised_object {
+                Some(id) => cx.object_exception_reason(id).map(|slot| slot.get() as u16),
+                None => cx.reasons.get(class as usize).copied(),
+            },
+            cx.raised_object
+        );
+        target
     }
 
     pub(super) fn execute_frame(
@@ -97,13 +129,24 @@ impl Program {
             .t0_owner
             .is_some_and(|owner| owner.borrow().strong_count() != 0)
         {
+            log::debug!(
+                "JCVM frame blocked by pending T=0 transfer method={:p} instruction={pc}",
+                self.ops.as_ptr()
+            );
             return Err(FAULT);
         }
         let mut seen_deletions = 0;
         while cx.remaining > 0 {
             cx.remaining -= 1;
             let instruction = pc;
-            let op = self.ops.get(pc).ok_or(FAULT)?;
+            let op = self.ops.get(pc).ok_or_else(|| {
+                log::debug!(
+                    "JCVM instruction out of bounds method={:p} instruction={pc} length={}",
+                    self.ops.as_ptr(),
+                    self.ops.len()
+                );
+                FAULT
+            })?;
             pc += 1;
             if seen_deletions != cx.deleted.len() {
                 for value in locals
@@ -121,6 +164,13 @@ impl Program {
                 }
                 seen_deletions = cx.deleted.len();
             }
+            log::trace!(
+                "JCVM execute method={:p} instruction={instruction} channel={} depth={} remaining={} stack={stack:?} locals={locals:?}",
+                self.ops.as_ptr(),
+                cx.channel,
+                cx.call_depth,
+                cx.remaining
+            );
             let mut sensitive_kind = sensitive::Kind::returned_by(op);
             let receiver = op.receiver(&stack, &locals);
             let denied_array = cx.array_access_denied(op, &stack);
@@ -2084,6 +2134,7 @@ impl Program {
                     } else {
                         None
                     };
+                    log::trace!("JCVM return value={value:?}");
                     return Ok(value);
                 }
             }
@@ -2126,6 +2177,11 @@ impl Program {
                             .ok_or(FAULT)?,
                     )
                 };
+                log::trace!(
+                    "JCVM suspend method={:p} next={pc} channel={} depth={} proactive_command={} peer_transaction={} waiting_for_t0={}",
+                    self.ops.as_ptr(), cx.channel, cx.call_depth, cx.proactive.command.is_some(),
+                    cx.peer_transaction.is_some(), cx.waiting_for_t0()
+                );
                 cx.suspended_frames.push(SuspendedFrame {
                     entry_receiver,
                     method,
@@ -2156,9 +2212,21 @@ impl Program {
                 pc = target;
             }
             if words(&stack) > self.stack {
+                log::debug!(
+                    "JCVM stack limit exceeded method={:p} instruction={instruction} words={} limit={}",
+                    self.ops.as_ptr(),
+                    words(&stack),
+                    self.stack
+                );
                 return Err(FAULT);
             }
         }
+        log::debug!(
+            "JCVM instruction budget exhausted method={:p} next={pc} channel={} depth={}",
+            self.ops.as_ptr(),
+            cx.channel,
+            cx.call_depth
+        );
         Err(FAULT)
     }
 }

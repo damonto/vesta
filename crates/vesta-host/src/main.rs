@@ -10,6 +10,7 @@ mod download;
 mod enterprise;
 mod host;
 mod identity;
+mod logging;
 mod memory_reset;
 mod mms;
 mod personalisation;

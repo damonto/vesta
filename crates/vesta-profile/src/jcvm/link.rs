@@ -1900,6 +1900,17 @@ impl Program {
         } else if matches!(entry, Entry::Select | Entry::Deselect) {
             program.verify_lifecycle()?;
         }
+        if log::log_enabled!(log::Level::Trace) {
+            // The operation buffer stays with the method when its Program is moved.
+            // Map instruction indices to bytecodes without retaining another copy.
+            let method_id = program.ops.as_ptr();
+            for (offset, index) in offsets {
+                log::trace!(
+                    "JCVM link method={method_id:p} class={class_offset} method_offset={method_offset} instruction={index} byte_offset={offset} opcode=0x{:02X}",
+                    code[offset]
+                );
+            }
+        }
         Ok(program)
     }
 }

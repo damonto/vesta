@@ -9,6 +9,7 @@ rsp-v2 = []
 rsp-v3 = []
 
 [dependencies]
+log.workspace = true
 aes.workspace = true
 cbc.workspace = true
 hmac.workspace = true

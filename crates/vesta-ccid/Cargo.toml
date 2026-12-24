@@ -5,4 +5,5 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+log.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }

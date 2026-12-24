@@ -7,6 +7,7 @@ edition.workspace = true
 std = []
 
 [dependencies]
+log.workspace = true
 sha2 = { workspace = true, features = ["compress"] }
 sha1.workspace = true
 md-5 = { version = "0.10", default-features = false }

@@ -735,9 +735,14 @@ impl Card {
         }
         if c.p1 == 4 && c.data == ISDR {
             if self.mep_mode.dedicated_isdr() && self.port.number != 0 {
+                log::debug!(
+                    "SELECT ISD-R denied on port={} (dedicated to port 0)",
+                    self.port.number
+                );
                 return Err(Sw::NOT_FOUND);
             }
             if self.isdr_selected_elsewhere(i) {
+                log::debug!("SELECT ISD-R denied on channel={i}: already selected elsewhere");
                 return Err(Sw::CONDITIONS);
             }
             self.port.channels[i] = Some(Channel {
@@ -774,18 +779,30 @@ impl Card {
         } else {
             self.addressed_factory_file(ch, c)
         };
+        let missing_profile = || {
+            log::debug!(
+                "SELECT requires an enabled profile on port={} selector={:02X?}",
+                self.port.number,
+                c.data
+            );
+            Sw::NOT_FOUND
+        };
         let (path, fid) = match (c.p1, c.data) {
             _ if let Some(file) = &factory_file => (Vec::new(), Some(file.fid())),
             _ if selects_mf(c) => (vec![], None),
             (4, name) if !name.is_empty() => {
-                let profile = profile.ok_or(Sw::NOT_FOUND)?;
+                let profile = profile.ok_or_else(missing_profile)?;
                 let image = &profile.image;
-                let name =
-                    profile
-                        .details
-                        .application_history
-                        .select(image, name, c.p2 & 3, &aid)?;
+                let occurrence = c.p2 & 3;
+                let name = profile.details.application_history
+                    .select(image, name, occurrence, &aid)
+                    .inspect_err(|_| {
+                        log::debug!("SELECT AID={name:02X?} found no matching occurrence={occurrence} current_aid={aid:02X?}");
+                    })?;
                 if terminate && name != aid {
+                    log::debug!(
+                        "SELECT terminate target={name:02X?} differs from active AID={aid:02X?}"
+                    );
                     return Err(Sw::CONDITIONS);
                 }
                 let d = image.adf(name).ok_or(Sw::NOT_FOUND)?;
@@ -793,21 +810,32 @@ impl Card {
                 (d.path.clone(), None)
             }
             _ if ch.platform.is_some() || ch.ara.is_some() || ch.domain.is_some() => {
+                log::debug!("SELECT file unavailable in the selected application on channel={i}");
                 return Err(Sw::NOT_FOUND);
             }
-            _ => resolve(&profile.ok_or(Sw::NOT_FOUND)?.image, ch, c.p1, c.data)?,
+            _ => resolve(
+                &profile.ok_or_else(missing_profile)?.image,
+                ch,
+                c.p1,
+                c.data,
+            )?,
         };
+        log::trace!("SELECT resolved channel={i} directory={path:02X?} fid={fid:04X?} aid={aid:02X?} factory={} terminate={terminate}", factory_file.is_some());
         let mut selection_status = 0x9000;
         if let Some(profile) = profile.filter(|_| factory_file.is_none()) {
             let tree = profile.image.file_tree();
             let life_cycle = if let Some(fid) = fid {
                 let file = tree.entry(&path, fid).ok_or(Sw::NOT_FOUND)?;
                 if tree.file_in_terminated_subtree(&path, file) {
+                    log::debug!(
+                        "SELECT EF={fid:04X} denied: terminated subtree directory={path:02X?}"
+                    );
                     return Err(Sw(0x6900));
                 }
                 Some(file.life_cycle)
             } else {
                 if tree.directory_in_terminated_subtree(&path) {
+                    log::debug!("SELECT DF denied: terminated subtree directory={path:02X?}");
                     return Err(Sw(0x6900));
                 }
                 tree.directory(&path).map(|dir| dir.life_cycle)
@@ -1007,6 +1035,7 @@ impl Card {
         let sfi = command_sfi(c)?;
         if let Some(file) = self.current_factory_file(ch, sfi) {
             if write {
+                log::debug!("Write denied to read-only factory EF={:04X}", file.fid());
                 return Err(Sw(0x6982));
             }
             if !binary {
@@ -1289,10 +1318,13 @@ pub(super) fn check_tree_sharing(
     path: &[u8],
     fid: Option<u16>,
 ) -> Result<()> {
-    other_file_channels(channels, origin)
-        .all(|ch| image.selections_can_share(path, fid, &ch.directory, ch.fid))
-        .then_some(())
-        .ok_or(Sw::CONDITIONS)
+    if let Some(other) = other_file_channels(channels, origin)
+        .find(|ch| !image.selections_can_share(path, fid, &ch.directory, ch.fid))
+    {
+        log::debug!("File sharing denied channel={origin:?} directory={path:02X?} fid={fid:04X?} conflicting_directory={:02X?} conflicting_fid={:04X?}", other.directory, other.fid);
+        return Err(Sw::CONDITIONS);
+    }
+    Ok(())
 }
 
 /// Resolve the address before requiring a Profile. The platform MF remains
@@ -1310,11 +1342,24 @@ pub(super) fn selected_profile_file<'a>(
 
 pub(super) fn selected_fid(image: Option<&InstalledProfile>, ch: &Channel, sfi: u8) -> Result<u16> {
     match sfi {
-        0 => ch.fid.ok_or(Sw(0x6986)),
+        0 => ch.fid.ok_or_else(|| {
+            log::debug!(
+                "File addressing failed: no current EF in directory={:02X?}",
+                ch.directory
+            );
+            Sw(0x6986)
+        }),
         1..=30 => image
             .and_then(|image| image.file_by_sfi(&ch.directory, sfi))
             .map(|f| f.fid)
-            .ok_or(Sw::NOT_FOUND),
+            .ok_or_else(|| {
+                log::debug!(
+                    "SFI={sfi} unresolved directory={:02X?} active_profile={}",
+                    ch.directory,
+                    image.is_some()
+                );
+                Sw::NOT_FOUND
+            }),
         _ => Err(Sw::PARAM),
     }
 }
@@ -1330,16 +1375,26 @@ impl Channel {
         mask: u8,
     ) -> Result<()> {
         let tree = image.file_tree();
+        log::trace!("EF access directory={directory:02X?} fid={:04X} life_cycle={:02X} ins={:02X} mask={mask:02X}", file.fid, file.life_cycle, c.ins);
         if file.is_terminated() || tree.file_in_terminated_subtree(directory, file) {
+            log::debug!("EF access denied: file or ancestor terminated");
             return Err(Sw(0x6900));
         }
         let active = matches!(file.life_cycle, 5 | 7);
         let readable =
             active || matches!(file.life_cycle, 4 | 6) && file.accessible_when_deactivated;
         if !readable && c.ins != 0x44 {
+            log::debug!(
+                "EF access denied by life cycle: accessible_when_deactivated={}",
+                file.accessible_when_deactivated
+            );
             return Err(Sw(0x6984));
         }
         let se = pins.and_then(|pins| self.file_security.se(image, &self.aid, pins));
+        log::trace!(
+            "EF access rule reference={:02X?} security_environment={se:02X?}",
+            file.arr
+        );
         check_access_rule(
             tree,
             directory,
@@ -1359,16 +1414,24 @@ pub(super) fn check_access_rule(
     command: &Command<'_>,
     mask: u8,
 ) -> Result<()> {
-    let (scope, rule) = tree.pin_scope_for_path(path).zip(rule).ok_or(Sw(0x6982))?;
+    let scope = tree.pin_scope_for_path(path);
+    let Some((scope, rule)) = scope.zip(rule) else {
+        log::debug!(
+            "Access rule unavailable directory={path:02X?} pin_scope={scope:02X?} rule={rule:02X?}"
+        );
+        return Err(Sw(0x6982));
+    };
     let header = [command.cla, command.ins, command.p1, command.p2];
-    vesta_profile::access::permits_command(rule, mask, header, |key| {
+    let allowed = vesta_profile::access::permits_command(rule, mask, header, |key| {
         // TS 51.011 §7.3 accepts a disabled CHV1. CHV2 requires a correct
         // presentation or unblock in the current GSM session.
         let allow_disabled = command.cla != 0xa0 || key != 0x81;
-        pins.and_then(|p| p.security_status(scope, key, allow_disabled))
-    })
-    .then_some(())
-    .ok_or(Sw(0x6982))
+        let status = pins.and_then(|p| p.security_status(scope, key, allow_disabled));
+        log::trace!("Access rule PIN key={key:02X} scope={scope:02X?} allow_disabled={allow_disabled} satisfied={status:?}");
+        status
+    });
+    log::trace!("Access rule decision allowed={allowed} header={header:02X?} mask={mask:02X} directory={path:02X?} rule={rule:02X?}");
+    allowed.then_some(()).ok_or(Sw(0x6982))
 }
 
 /// TS 102 221 §11.1.1.2 permits omitting the MF identifier with no response data.
@@ -1400,7 +1463,13 @@ pub(super) fn resolve(
             return Some((path, None));
         }
         let fid = u16::from_be_bytes(id);
-        (!df_only && image.entry(base, fid).is_some()).then(|| (base.to_vec(), Some(fid)))
+        if !df_only && image.entry(base, fid).is_some() {
+            return Some((base.to_vec(), Some(fid)));
+        }
+        log::trace!(
+            "File path component missing parent={base:02X?} fid={fid:04X} df_only={df_only}"
+        );
+        None
     };
     match (mode, selector) {
         (3, []) => Ok((parent().ok_or(Sw::NOT_FOUND)?.to_vec(), None)),

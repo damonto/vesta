@@ -191,7 +191,7 @@ fn platform_aid(aid: &[u8]) -> bool {
     aid == ISDR || aid == ECASD
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlatformDomain {
     Isdr,
     Ecasd,
@@ -888,6 +888,7 @@ impl Card {
                 .find(|p| p.number == number)
                 .ok_or(Sw::PARAM)?;
             core::mem::swap(&mut self.port, next);
+            log::trace!("select port {} -> {number}", next.number);
         }
         Ok(())
     }
@@ -1090,10 +1091,17 @@ impl Card {
             }
         }
         self.pin_sets.push(pins);
+        log::debug!(
+            "register profile ICCID={:02X?} ISD-P={:02X?} enabled={}",
+            profile.wire_iccid(),
+            profile.isdp_aid,
+            profile.enabled
+        );
         self.profiles.push(profile);
         Ok(())
     }
     pub fn power_off(&mut self) {
+        log::debug!("power off");
         self.barred_csim.clear();
         for port in core::iter::once(&mut self.port).chain(self.other_ports.iter_mut()) {
             port.clear_session();
@@ -1148,6 +1156,7 @@ impl Card {
 
     pub fn power_on(&mut self) -> Vec<u8> {
         let cold = !self.powered;
+        log::debug!("power on cold={cold}");
         self.powered = true;
         for number in 0..=self.other_ports.len() as u8 {
             self.select_port(number).expect("configured port");
@@ -1183,6 +1192,7 @@ impl Card {
     }
 
     fn reset_port_session(&mut self) {
+        log::debug!("reset session port={}", self.port.number);
         self.suspension.after_reset();
         self.port.clock = self.port.clock.map(vesta_profile::CardClock::restart);
         self.port.reset_requested = false;
@@ -1605,6 +1615,12 @@ impl Card {
             return Err(Sw(0x6a84));
         }
         ch.segment.extend_from_slice(c.data);
+        log::trace!(
+            "STORE DATA channel={i} block={} accumulated_bytes={} final={}",
+            c.p2,
+            ch.segment.len(),
+            c.p1 == 0x91
+        );
         if c.p1 == 0x11 {
             ch.next_block = ch.next_block.wrapping_add(1);
             return Ok(Vec::new());
@@ -1615,6 +1631,11 @@ impl Card {
     }
 
     fn switch_profile(&mut self, target: usize, enable: bool) {
+        log::debug!(
+            "switch profile port={} ICCID={:02X?} enable={enable}",
+            self.port.number,
+            self.profiles[target].wire_iccid()
+        );
         self.end_profile_sessions();
         if let Some(previous) = crate::CardProfile::active_on(&self.profiles, self.port.number) {
             for app in &previous.image.applets {

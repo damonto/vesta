@@ -17,6 +17,14 @@ impl Urb {
     fn read(stream: &mut impl Read) -> io::Result<Self> {
         let mut header = [0; 48];
         stream.read_exact(&mut header)?;
+        log::trace!(
+            "USB/IP URB command={} seq={} direction={} endpoint={} length={} header={header:02X?}",
+            be32(&header, 0),
+            be32(&header, 4),
+            be32(&header, 12),
+            be32(&header, 16),
+            be32(&header, 24)
+        );
         if be32(&header, 8) != DEVICE_ID {
             return Err(invalid("incorrect USB/IP device ID"));
         }
@@ -32,6 +40,7 @@ impl Urb {
                 if dir == 0 {
                     out.resize(len, 0);
                     stream.read_exact(&mut out)?;
+                    log::trace!("USB/IP URB seq={} OUT data={out:02X?}", be32(&header, 4));
                 }
             }
             _ => return Err(invalid("unknown URB command")),
@@ -132,8 +141,15 @@ fn card_loop(
                 cancelled,
             } => {
                 if cancelled.load(Ordering::Acquire) {
+                    log::debug!("CCID transfer id={id} cancelled before card execution");
                     continue;
                 }
+                let started = log::log_enabled!(log::Level::Debug).then(Instant::now);
+                log::debug!(
+                    "CCID transfer id={id} protocol=T{} APDU={:02X?}",
+                    u8::from(!t0),
+                    command.as_slice()
+                );
                 let data = if t0 {
                     classes.transmit(
                         &mut Cancellable {
@@ -145,6 +161,12 @@ fn card_loop(
                 } else {
                     card.transmit(&command)
                 };
+                if let Some(started) = started {
+                    log::debug!(
+                        "CCID transfer id={id} elapsed_us={} response={data:02X?}",
+                        started.elapsed().as_micros()
+                    );
+                }
                 let _ = events.send(Event::Finished(id, classes, data));
             }
             CardOperation::Delivered(data) => card.response_delivered(&data),
@@ -174,6 +196,10 @@ impl CardPort {
             frame,
             |reader, voltage| {
                 let (id, cancelled) = reader.card.begin();
+                log::debug!(
+                    "CCID queue activation seq={} id={id} voltage={voltage}",
+                    frame[6]
+                );
                 reader
                     .card
                     .enqueue(CardOperation::Activate(id, voltage, cancelled));
@@ -182,6 +208,7 @@ impl CardPort {
             |reader, command| {
                 reader.clock_status = 0;
                 let (id, cancelled) = reader.card.begin();
+                log::debug!("CCID queue transfer seq={} id={id}", frame[6]);
                 let classes = reader.t0_classes;
                 reader.t0_classes.clear_pending_warning();
                 reader.card.enqueue(CardOperation::Transfer {
@@ -270,6 +297,7 @@ impl Device {
             .iter_mut()
             .find(|m| m.kind == ReplyKind::Waiting(id))
         else {
+            log::debug!("CCID discarded late card response id={id}");
             return;
         };
         reader.card.pending = None;
@@ -281,6 +309,7 @@ impl Device {
                 message.data.extend(data);
             }
             Err(error) => {
+                log::debug!("CCID response validation failed id={id} error={error:02X}");
                 message.kind = ReplyKind::Other;
                 message.data[7] = 0x40;
                 message.data[8] = error;
@@ -333,6 +362,7 @@ fn event_loop(
         }
         let event = if let Some((id, deadline)) = timer {
             if Instant::now() >= deadline {
+                log::trace!("CCID time extension id={id}");
                 device.extend();
                 device.flush_card(stream, &mut reader.card)?;
                 timer = Some((id, Instant::now() + waiting_interval(reader)));

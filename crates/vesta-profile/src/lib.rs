@@ -1057,7 +1057,7 @@ pub type EntropySource = fn(&mut [u8]) -> core::result::Result<(), EntropyUnavai
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EntropyUnavailable;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum InstallMode {
     AdmitProfile(Option<security_domain::LoadMemory>),
     Live,
@@ -1325,6 +1325,7 @@ impl<'a> Interpreter<'a> {
     fn report_status(&mut self, error: &Error, offset: Option<u32>) {
         let mut status = PeStatus::for_error(error, self.identification);
         status.offset = offset;
+        log::debug!("SAIP element error={error:?} status={status:?}");
         (self.report)(status);
     }
 }
@@ -1339,6 +1340,10 @@ fn interpret_profile(
     interpreter: &mut Interpreter<'_>,
 ) -> Result<InstalledProfile> {
     let package_size = der.len();
+    log::debug!(
+        "SAIP interpreter mode={:?} bytes={package_size}",
+        installation.mode
+    );
     if der.len() > 8 * 1024 * 1024 {
         return Err(Error::InsufficientMemory);
     }
@@ -1371,6 +1376,7 @@ fn interpret_profile(
         .required(&mut header, 0x83)?
         .try_into()
         .map_err(|_| Error::Encoding)?;
+    log::debug!("SAIP header major={major} ICCID={header_iccid:02X?}");
     // TCA §8.2.1 and SGP.22 §4.4.2: Consumer policy comes from
     // ES8+.StoreMetadata. Consume the optional M2M OCTET STRING as opaque data.
     if header.first() == Some(&0x84) {
@@ -1507,6 +1513,7 @@ fn interpret_profile(
         interpreter.position.mark(fields);
         let (identification, mandated, header_tail) = element_header(&mut fields)?;
         interpreter.identification = Some(identification);
+        log::trace!("SAIP element offset={previous_pe_bytes} tag={pe:04X} id={identification} mandated={mandated} fields={fields:02X?}");
         interpreter.position.finish_sequence(header_tail, 1)?;
         if pe_types.insert(identification, pe).is_some() {
             return Err(Error::Conflict);
@@ -1627,6 +1634,13 @@ fn interpret_profile(
             }
             img.packages = packages;
             Applet::finish_registry(&mut img.applets);
+            log::debug!(
+                "SAIP complete ICCID={:02X?} files={} packages={} applets={}",
+                img.iccid,
+                img.files.len(),
+                img.packages.len(),
+                img.applets.len()
+            );
             return Ok(img);
         }
         let previous_directories = img.directories.len();

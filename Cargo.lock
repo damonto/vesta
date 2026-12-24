@@ -657,6 +657,7 @@ dependencies = [
  "cmac",
  "hmac",
  "iri-string",
+ "log",
  "sha1",
  "sha2",
  "subtle",
@@ -668,6 +669,7 @@ dependencies = [
 name = "vesta-ccid"
 version = "0.1.0"
 dependencies = [
+ "log",
  "zeroize",
 ]
 
@@ -680,6 +682,7 @@ dependencies = [
  "httparse",
  "iri-string",
  "keccak",
+ "log",
  "openssl",
  "oxilangtag",
  "roxmltree",
@@ -698,6 +701,7 @@ dependencies = [
  "cmac",
  "des",
  "hmac",
+ "log",
  "md-5",
  "ripemd",
  "sha1",

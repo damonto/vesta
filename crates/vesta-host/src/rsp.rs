@@ -167,8 +167,18 @@ fn interpreter_failure(final_status: u8, statuses: &[u8]) -> Vec<u8> {
     )
 }
 
+#[track_caller]
 pub(crate) fn sql<T>(v: rusqlite::Result<T>) -> Result<T> {
-    v.map_err(|_| Sw(0x6581))
+    match v {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            log::debug!(
+                "SQLite error at {}: {error}; SW=6581",
+                std::panic::Location::caller()
+            );
+            Err(Sw(0x6581))
+        }
+    }
 }
 pub(crate) fn parse_int(v: &[u8]) -> Result<u32> {
     let magnitude = unsigned_magnitude(v)?;
@@ -487,6 +497,7 @@ fn legacy_authentication_context(mut common: &[u8]) -> Result<()> {
 }
 
 fn protocol_error(tag: u16, tx: &[u8], reason: u32) -> Vec<u8> {
+    log::debug!("RSP protocol error tag={tag:04X} transaction={tx:02X?} reason={reason}");
     wrap(
         tag,
         &wrap(0xa1, &[wrap(0x80, tx), uint(2, reason)].concat()),
@@ -678,6 +689,12 @@ impl Handler<'_> {
             card_sig,
             ..Default::default()
         };
+        log::debug!(
+            "AuthenticateServer accepted port={} transaction={:02X?} server={}",
+            self.port,
+            tx.value,
+            String::from_utf8_lossy(addr.value)
+        );
         Ok(response)
     }
     // SGP.22 §5.7.24. Every outcome consumes the authenticated SM-DS session.
@@ -769,6 +786,11 @@ impl Handler<'_> {
             public,
             binding,
         });
+        log::debug!(
+            "PrepareDownload accepted port={} transaction={:02X?}",
+            self.port,
+            tx.value
+        );
         Ok(wrap(0xbf21, &wrap(0xa0, &[euicc, sign].concat())))
     }
     fn next_sequence(&self) -> Result<u64> {
@@ -780,6 +802,7 @@ impl Handler<'_> {
         command: u32,
         reason: Reason,
     ) -> Result<Vec<u8>> {
+        log::debug!("Installation failed command={command} reason={reason:?} iccid={iccid:02X?}");
         let seq = self.next_sequence()?;
         self.record_installation(seq, iccid, failure_outcome(command, reason))
     }
@@ -816,6 +839,11 @@ impl Handler<'_> {
         let sig = self.session.signer()?.sign(&pir).map_err(|_| Sw(0x6581))?;
         let result = wrap(0xbf37, &[pir, sig].concat());
         sql(store_notification(self.db, seq, 128, &meta, &result))?;
+        log::debug!(
+            "Installation notification staged port={} transaction={:02X?} seq={seq} iccid={iccid:02X?} outcome={outcome:02X?}",
+            self.port,
+            self.session.tx,
+        );
         *self.session = Session::default();
         Ok(result)
     }
@@ -830,7 +858,8 @@ impl Handler<'_> {
     ) -> Result<Vec<u8>> {
         let iccid = Some(data.iccid);
         // ES6 can change the reference rule between StoreMetadata and the final segment.
-        if metadata_rejection(self.db, &data, capabilities)?.is_some() {
+        if let Some(reason) = metadata_rejection(self.db, &data, capabilities)? {
+            log::debug!("LoadProfileElements metadata recheck rejected iccid={iccid:02X?} reason={reason:?}");
             // Table 4a reserves the specific metadata rejection codes for
             // StoreMetadata. At this point LoadProfileElements is executing.
             return self.failure(iccid, 5, Reason::Unknown);
@@ -1078,6 +1107,11 @@ impl Handler<'_> {
         lpa_capabilities: u8,
     ) -> Result<Vec<u8>> {
         let (tag, _, _) = header(raw)?;
+        log::debug!(
+            "RSP command port={} tag={tag:04X} bytes={}",
+            self.port,
+            raw.len()
+        );
         if matches!(tag, 0xbf28 | 0xbf2b | 0xbf30) {
             let mut input = raw;
             let v = take(&mut input)?;
@@ -1123,16 +1157,35 @@ impl Handler<'_> {
                         return self.failure(None, command, Reason::InsufficientMemory);
                     };
                     download.isdp_aid = Some(aid);
+                    log::debug!(
+                        "BPP ConfigureISDP accepted port={} isdp_aid={aid:02X?}",
+                        self.port
+                    );
                     Ok(vec![])
                 }
                 Ok(Progress::Metadata(data)) => {
                     let iccid = data.iccid;
                     match metadata_rejection(self.db, data, capabilities)? {
                         Some(reason) => self.failure(Some(iccid), 2, reason),
-                        None => Ok(vec![]),
+                        None => {
+                            log::debug!(
+                                "BPP StoreMetadata accepted port={} iccid={iccid:02X?} class={} provider={:?} name={:?}",
+                                self.port,
+                                data.class,
+                                data.provider,
+                                data.name,
+                            );
+                            Ok(vec![])
+                        }
                     }
                 }
                 Ok(Progress::Complete(aid, data, der)) => {
+                    log::debug!(
+                        "BPP LoadProfileElements complete port={} isdp_aid={aid:02X?} iccid={:02X?} profile_bytes={}",
+                        self.port,
+                        data.iccid,
+                        der.len(),
+                    );
                     self.finish(id, aid, *data, &der, terminal_profile, capabilities)
                 }
                 Ok(Progress::More) => Ok(vec![]),
@@ -1294,8 +1347,19 @@ impl vesta_card::RspBackend for Handler<'_> {
         free_nvm: u32,
         lpa_capabilities: u8,
     ) -> Result<Vec<u8>> {
+        log::trace!(
+            "RSP exchange port={} session_port={:?} transaction={:02X?} challenge_pending={} authenticated={} prepared={} downloading={} free_nvm={free_nvm} lpa_capabilities={lpa_capabilities:02X}",
+            self.port,
+            self.session.port,
+            self.session.tx,
+            self.session.challenge.is_some(),
+            self.session.authenticated.is_some(),
+            self.session.ephemeral.is_some(),
+            self.session.download.is_some(),
+        );
         if !vesta_card::RSP_V3 && matches!(raw, [0xbf, 0x44 | 0x45 | 0x4b | 0x4d | 0x60 | 0x62, ..])
         {
+            log::debug!("RSP command {:02X?} requires rsp-v3", &raw[..2]);
             return Err(Sw::UNKNOWN);
         }
         self.free_nvm_bytes = free_nvm;
@@ -1303,17 +1367,33 @@ impl vesta_card::RspBackend for Handler<'_> {
         let session_step =
             auth_step || matches!(raw, [0xbf, 0x36 | 0x41, ..] | [0xa0..=0xa3 | 0x86..=0x88, ..]);
         if session_step && self.session.port.is_some_and(|p| p != self.port) {
+            log::debug!(
+                "RSP discarded session on port {:?} after command on port {}",
+                self.session.port,
+                self.port
+            );
             self.discard_session();
             return Err(Sw::CONDITIONS);
         }
         // During SBPP delivery, these commands cannot advance installation.
         // Reject them before their error handlers consume the authenticated session (§3.1.5).
         if self.session.download.is_some() && auth_step {
+            log::debug!(
+                "RSP rejected authentication command during active BPP delivery on port {}",
+                self.port
+            );
             return Err(Sw::CONDITIONS);
         }
         let r = self.route(raw, terminal_profile, lpa_capabilities);
-        if r.is_err() && auth_step {
-            *self.session = Session::default();
+        if let Err(sw) = &r {
+            log::debug!(
+                "RSP command failed port={} sw={:04X} discard_auth_session={auth_step}",
+                self.port,
+                sw.0
+            );
+            if auth_step {
+                *self.session = Session::default();
+            }
         }
         self.storage_result(r)
     }

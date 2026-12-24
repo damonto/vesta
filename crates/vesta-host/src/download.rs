@@ -264,6 +264,7 @@ pub(crate) fn dp_proprietary_data(raw: &[u8]) -> InstallResult<&[u8]> {
 
 pub(crate) use vesta_card::validate_vendor_services;
 
+#[derive(Debug)]
 enum Phase {
     Config,
     MetaHeader,
@@ -300,6 +301,10 @@ impl Download {
         let init = next(&mut part, 0xbf23)?;
         end(part)?;
         let remaining = n.checked_sub(init.raw.len()).ok_or(Sw::DATA)?;
+        log::trace!(
+            "BPP header transaction={tx:02X?} declared_bytes={n} initialisation_bytes={} remaining={remaining}",
+            init.raw.len(),
+        );
         Ok(Self {
             bsp: Bsp::start(init.value, tx, key, otpk, binding, eid)?,
             isdp_aid: None,
@@ -321,7 +326,15 @@ impl Download {
             (Phase::KeysOrProfile | Phase::ProfileHeader, 0xa3) | (Phase::ProfileData, 0x86) => {
                 Some(5)
             }
-            _ => None,
+            _ => {
+                log::debug!(
+                    "BPP unexpected segment phase={:?} tag={tag:04X} remaining={} block_remaining={}",
+                    self.phase,
+                    self.remaining,
+                    self.inner,
+                );
+                None
+            }
         }
     }
     /// The metadata buffer contains only bytes whose MAC has been verified.
@@ -337,10 +350,23 @@ impl Download {
         next(&mut available, 0x5a).ok()?.value.try_into().ok()
     }
     pub fn push(&mut self, raw: &[u8], free_nvm: usize) -> InstallResult<Progress<'_>> {
-        self.remaining = self
-            .remaining
-            .checked_sub(raw.len())
-            .ok_or(Reason::Structure)?;
+        log::trace!(
+            "BPP segment phase={:?} wire_bytes={} package_remaining={} block_remaining={} staged_metadata={} staged_profile={} free_nvm={free_nvm}",
+            self.phase,
+            raw.len(),
+            self.remaining,
+            self.inner,
+            self.metadata.len(),
+            self.plain.len(),
+        );
+        self.remaining = self.remaining.checked_sub(raw.len()).ok_or_else(|| {
+            log::debug!(
+                "BPP segment exceeds package remaining={} received={}",
+                self.remaining,
+                raw.len()
+            );
+            Reason::Structure
+        })?;
         let (tag, h, len) = header(raw)?;
         match (&self.phase, tag) {
             (Phase::Config, 0xa0) | (Phase::KeysOrProfile, 0xa2) => {
@@ -379,6 +405,11 @@ impl Download {
                     || len > self.remaining
                     || (tag == 0xa3 && len != self.remaining)
                 {
+                    log::debug!(
+                        "BPP invalid block header tag={tag:04X} header_bytes={h} received={} declared={len} package_remaining={}",
+                        raw.len(),
+                        self.remaining,
+                    );
                     return Err(Reason::Structure);
                 }
                 self.inner = len;
@@ -387,19 +418,43 @@ impl Download {
                 } else {
                     Phase::ProfileData
                 };
+                log::trace!(
+                    "BPP block opened phase={:?} block_bytes={len} package_remaining={}",
+                    self.phase,
+                    self.remaining
+                );
             }
             (Phase::MetaData, 0x88) | (Phase::ProfileData, 0x86) => {
-                self.inner = self.inner.checked_sub(raw.len()).ok_or(Reason::Structure)?;
+                self.inner = self.inner.checked_sub(raw.len()).ok_or_else(|| {
+                    log::debug!(
+                        "BPP segment exceeds block tag={tag:04X} remaining={} received={}",
+                        self.inner,
+                        raw.len()
+                    );
+                    Reason::Structure
+                })?;
                 let data = self.bsp.open(raw, tag).map_err(segment_error)?;
                 if tag == 0x88 {
                     // Bound the actual staging buffer separately from the on-wire BPP.
                     if self.metadata.len() + data.len() > crate::host::PROFILE_CAPACITY as usize {
+                        log::debug!(
+                            "BPP metadata exceeds capacity staged={} additional={} capacity={}",
+                            self.metadata.len(),
+                            data.len(),
+                            crate::host::PROFILE_CAPACITY
+                        );
                         return Err(Reason::InsufficientMemory);
                     }
                     self.metadata
                         .try_reserve(data.len())
                         .map_err(|_| Reason::InsufficientMemory)?;
                     self.metadata.extend_from_slice(&data);
+                    log::trace!(
+                        "BPP metadata appended bytes={} staged={} block_remaining={}",
+                        data.len(),
+                        self.metadata.len(),
+                        self.inner
+                    );
                     if self.inner == 0 {
                         let mut metadata = Metadata::parse(&self.metadata)?;
                         metadata.dp_proprietary_data = self.dp_proprietary_data.take();
@@ -414,12 +469,24 @@ impl Download {
                     }
                 } else {
                     if self.plain.len() + data.len() > free_nvm {
+                        log::debug!(
+                            "BPP profile exceeds capacity staged={} additional={} available={free_nvm}",
+                            self.plain.len(),
+                            data.len(),
+                        );
                         return Err(Reason::InsufficientMemory);
                     }
                     self.plain
                         .try_reserve(data.len())
                         .map_err(|_| Reason::InsufficientMemory)?;
                     self.plain.extend_from_slice(&data);
+                    log::trace!(
+                        "BPP profile appended bytes={} staged={} block_remaining={} package_remaining={}",
+                        data.len(),
+                        self.plain.len(),
+                        self.inner,
+                        self.remaining,
+                    );
                     if self.inner == 0 && self.remaining == 0 {
                         return Ok(Progress::Complete(
                             self.isdp_aid.ok_or(Reason::Structure)?,

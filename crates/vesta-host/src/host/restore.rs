@@ -60,10 +60,12 @@ impl Host {
         identity: Option<IdentityConfig<'_>>,
         allow_multiple_ports: bool,
     ) -> Result<Self, Error> {
+        log::debug!("Opening card database {}", path.display());
         let lock = OpenOptions::new().read(true).write(true).open(path)?;
         lock.try_lock()?;
         let lock = CardLock(lock);
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        crate::logging::trace_database(&db);
         schema::check_format(&db)?;
         let (highest_port, mode) = port_state::layout(&db)?;
         if !allow_multiple_ports && highest_port != 0 {
@@ -141,6 +143,13 @@ impl Host {
         };
         host.recover_pending_content()?;
         host.recover_memory_reset()?;
+        log::debug!(
+            "Restored card eid={eid:02X?} profiles={} ports={} free_nvm={} free_ram={}",
+            host.card.profiles().len(),
+            u16::from(highest_port) + 1,
+            host.card.free_nvm_bytes,
+            host.card.free_ram_bytes
+        );
         Ok(host)
     }
 }

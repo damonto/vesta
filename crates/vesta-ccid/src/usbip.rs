@@ -45,6 +45,10 @@ pub fn serve(
         ));
     }
     let listener = TcpListener::bind(address)?;
+    log::info!(
+        "USB/IP listening on {}",
+        listener.local_addr().unwrap_or(address)
+    );
     let reader = Arc::new(Mutex::new(card));
     for stream in listener.incoming() {
         let stream = match stream {
@@ -62,6 +66,7 @@ pub fn serve(
         // A short handshake deadline and bounded worker count keep stalled local
         // connections from blocking discovery or creating unbounded threads.
         if Arc::strong_count(&reader) >= 17 {
+            log::debug!("USB/IP worker limit reached, dropping connection");
             continue;
         }
         let reader = reader.clone();
@@ -70,6 +75,7 @@ pub fn serve(
             .name("vesta-usbip".into())
             .spawn(move || {
                 if let Err(e) = connection(stream, &reader, pin) {
+                    log::debug!("USB/IP connection ended with {e}");
                     if !matches!(
                         e.kind(),
                         ErrorKind::UnexpectedEof
@@ -92,6 +98,7 @@ fn management_reply(stream: &mut TcpStream, op: u16, status: u32) -> io::Result<
     header[..2].copy_from_slice(&VERSION.to_be_bytes());
     header[2..4].copy_from_slice(&op.to_be_bytes());
     header[4..8].copy_from_slice(&status.to_be_bytes());
+    log::debug!("USB/IP management reply op=0x{op:04X} status={status} header={header:02X?}");
     stream.write_all(&header)
 }
 
@@ -107,6 +114,7 @@ fn device_info() -> [u8; 312] {
     d[302..304].copy_from_slice(&descriptors::PID.to_be_bytes());
     d[304..306].copy_from_slice(&0x0100u16.to_be_bytes());
     d[309..312].copy_from_slice(&[1, 1, 1]);
+    log::trace!("USB/IP device description={d:02X?}");
     d
 }
 
@@ -115,16 +123,19 @@ fn connection<C: ReaderCard + Send>(
     reader: &Mutex<C>,
     pin: Option<Arc<crate::ReaderPin>>,
 ) -> io::Result<()> {
+    log::debug!("USB/IP management connection peer={:?}", stream.peer_addr());
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut header = [0; 8];
     stream.read_exact(&mut header)?;
+    log::debug!("USB/IP management request header={header:02X?}");
     if header[..2] != VERSION.to_be_bytes() || header[4..] != [0; 4] {
         return Err(invalid("bad USB/IP management header"));
     }
     match u16::from_be_bytes([header[2], header[3]]) {
         0x8005 => {
+            log::debug!("USB/IP list devices");
             management_reply(&mut stream, 5, 0)?;
             stream.write_all(&1u32.to_be_bytes())?;
             stream.write_all(&device_info())?;
@@ -133,6 +144,7 @@ fn connection<C: ReaderCard + Send>(
         0x8003 => {
             let mut id = [0; 32];
             stream.read_exact(&mut id)?;
+            log::debug!("USB/IP import bus_id={id:02X?}");
             if id[..BUS_ID.len()] != *BUS_ID || id[BUS_ID.len()..].iter().any(|b| *b != 0) {
                 return management_reply(&mut stream, 3, 4); // ST_NODEV
             }
@@ -144,7 +156,10 @@ fn connection<C: ReaderCard + Send>(
             management_reply(&mut stream, 3, 0)?;
             stream.write_all(&device_info())?;
             stream.set_read_timeout(None)?;
-            session::run(stream, &mut *reader, pin)
+            log::info!("USB/IP reader attached");
+            let result = session::run(stream, &mut *reader, pin);
+            log::info!("USB/IP reader detached");
+            result
         }
         _ => Err(invalid("unknown USB/IP management operation")),
     }
@@ -227,6 +242,9 @@ fn completion(
         // USB/IP 1.1.1 RET_SUBMIT uses -1 for non-isochronous URBs.
         header[32..36].copy_from_slice(&u32::MAX.to_be_bytes());
     }
+    log::trace!(
+        "USB/IP completion command={command} seq={seq} status={status} actual={actual} header={header:02X?} data={data:02X?}"
+    );
     stream.write_all(&header)?;
     stream.write_all(data)
 }
@@ -353,6 +371,12 @@ impl Device {
                     continue;
                 }
                 let remaining = &message.data[message.sent..];
+                if message.sent == 0 {
+                    log::debug!(
+                        "CCID response type=0x{:02X} slot={} seq={} status=0x{:02X} error=0x{:02X} frame={remaining:02X?}",
+                        remaining[0], remaining[5], remaining[6], remaining[7], remaining[8]
+                    );
+                }
                 let count = u.len.min(remaining.len());
                 let accepted = u.complete(stream, &remaining[..count])?;
                 message.sent += count;

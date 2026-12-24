@@ -15,6 +15,11 @@ impl Card {
         self.transmit_with(raw, &mut Unsupported)
     }
     pub fn transmit_with(&mut self, raw: &[u8], rsp: &mut impl CardBackend) -> Vec<u8> {
+        log::trace!(
+            "APDU command port={} transport={:?} bytes={raw:02X?}",
+            self.port.number,
+            self.transport,
+        );
         self.uicc_command_array.set([0; 256]);
         let mut response = self
             .reconcile_content_transactions()
@@ -87,6 +92,10 @@ impl Card {
             self.remember_empty_t0_response(raw, sw);
         }
         data.extend_from_slice(&sw.to_be_bytes());
+        log::trace!(
+            "APDU response port={} SW={sw:04X} bytes={data:02X?}",
+            self.port.number
+        );
         data
     }
 
@@ -255,7 +264,9 @@ impl Card {
         self.expire_terminal_response(rsp)?;
         // T=0 carries one command in consecutive ENVELOPE TPDUs. An unrelated
         // or malformed command interrupts that transfer even on another channel.
-        let command = Command::parse(raw);
+        let command = Command::parse(raw).inspect_err(|sw| {
+            log::debug!("APDU parse failed SW={:04X}", sw.0);
+        });
         if let Some(reply) = self.resume_applet_send(command.as_ref().ok(), rsp)? {
             if let Some(n) = reply.t0_remaining {
                 return Ok((reply.data, 0x6100 | u16::from(n.min(256) as u8)));
@@ -431,6 +442,11 @@ impl Card {
         };
         let mut error = Sw::NOT_FOUND;
         for candidate in candidates {
+            log::trace!(
+                "SELECT registry candidate AID={:02X?} selectable={}",
+                candidate.aid,
+                candidate.selectable
+            );
             let select = Command {
                 data: &candidate.aid,
                 p2: 0,
@@ -455,6 +471,10 @@ impl Card {
         selection_error: Option<Sw>,
         inside_gba: bool,
     ) -> Result<(Vec<u8>, u16)> {
+        log::trace!(
+            "route APDU port={} channel={} CLA={:02X} INS={:02X} P1={:02X} P2={:02X} Lc={} Le={:?} extended={} enveloped={enveloped} inside_gba={inside_gba}",
+            self.port.number, wire::encoded_channel(c.cla), c.cla, c.ins, c.p1, c.p2, c.data.len(), c.le, c.extended,
+        );
         if c.ins == 0x70 && c.cla & 0x80 == 0 {
             let sm = if c.cla & 0x40 == 0 { 0x0c } else { 0x20 };
             if c.cla & sm != 0 {
@@ -566,6 +586,10 @@ impl Card {
         }
         let other_channels = self.other_applet_channels(i);
         let ch = self.port.channels[i].as_mut().ok_or(Sw(0x6881))?;
+        log::trace!(
+            "selected channel={i} AID={:02X?} FID={:04X?} directory={:02X?} applet={:?} platform={:?} security_domain={} ARA={} pending_response_bytes={}",
+            ch.aid, ch.fid, ch.directory, ch.applet, ch.platform, ch.domain.is_some(), ch.ara.is_some(), ch.pending.len(),
+        );
         // CCID can echo the preceding applet CLA when it fetches T=0 data.
         let fetching_t0_reply = self.transport == ApduTransport::T0 && ch.pending_response_for(&c);
         let fetching_native_reply = fetching_t0_reply && (ch.domain.is_some() || ch.ara.is_some());

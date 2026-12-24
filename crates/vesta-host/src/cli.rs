@@ -16,6 +16,9 @@ const VERSION: &str = if vesta_card::RSP_V3 {
 #[derive(Parser)]
 #[command(name = "vesta", version = VERSION, arg_required_else_help = true)]
 struct Cli {
+    /// Write detailed protocol, card and storage logs, including raw bytes, to stderr.
+    #[arg(long, global = true)]
+    debug: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -101,13 +104,14 @@ fn parser() -> clap::Command {
         .unwrap();
     }
     command.override_help(format!(
-        "Usage: vesta COMMAND [ARGUMENTS]\n\nCard and profiles\n{card}\nSIM, USIM and CSIM credentials\n{credentials}\nARA access rules\n{ara}\nRun 'vesta --version' for the compiled RSP edition or 'vesta COMMAND --help' for options.\n"
+        "Usage: vesta [--debug] COMMAND [ARGUMENTS]\n\n  --debug  Write detailed logs with raw protocol data to stderr.\n\nCard and profiles\n{card}\nSIM, USIM and CSIM credentials\n{credentials}\nARA access rules\n{ara}\nRun 'vesta --version' for the compiled RSP edition or 'vesta COMMAND --help' for options.\n"
     ))
 }
 
 pub(crate) fn run() -> Result<(), Error> {
     let mut matches = parser().get_matches();
     let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
+    crate::logging::init(cli.debug)?;
     match cli.command {
         Command::Init(options) => options.run(),
         Command::Serve(options) => options.run(),

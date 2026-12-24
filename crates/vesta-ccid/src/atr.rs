@@ -61,6 +61,7 @@ impl Activation {
             // TS 102 221 §6.2.0. Start at the lowest voltage. Silence advances
             // one class, while a valid ATR can identify the next class directly.
             let atr = card.power_on_at(applied);
+            log::debug!("ICC power-on voltage={applied:?} ATR={atr:02X?}");
             if atr.is_empty() {
                 available &= !applied.class_bit();
             } else {
