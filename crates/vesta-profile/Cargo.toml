@@ -11,7 +11,7 @@ sha2 = { workspace = true, features = ["compress"] }
 sha1.workspace = true
 md-5 = { version = "0.10", default-features = false }
 ripemd = { version = "0.1", default-features = false }
-sha3 = { version = "0.10", default-features = false }
+sha3 = { version = "0.12", default-features = false }
 sm3 = { version = "0.4", default-features = false }
 subtle.workspace = true
 aes.workspace = true
