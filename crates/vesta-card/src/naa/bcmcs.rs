@@ -1,7 +1,7 @@
 //! BCMCS key management (C.S0065-C §9.4.5 and C.S0023-D §§4.9, 6).
 use super::{files, programming, require_csim_service, verified_adf, ApduTransport, Card, Command};
 use crate::{wire, CsimBackend, CsimService, Result, Sw};
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use alloc::vec::Vec;
 use vesta_profile::InstalledProfile;
 use zeroize::Zeroizing;
@@ -171,12 +171,12 @@ fn authorization_signature(bak: &[u8; 16], time: &[u8], bits: usize) -> [u8; 4] 
         *byte ^= key;
     }
     let mut state = Zeroizing::new([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]);
-    sha1::compress(&mut state, core::slice::from_ref((&*pad).into()));
+    sha1::block_api::compress(&mut state, core::slice::from_ref(&*pad));
     let mut block = [0; 64];
     block[..time.len()].copy_from_slice(time);
     let end = 0x80 >> (bits % 8);
     block[bits / 8] = (block[bits / 8] & !(end | (end - 1))) | end;
-    sha1::compress(&mut state, core::slice::from_ref((&block).into()));
+    sha1::block_api::compress(&mut state, core::slice::from_ref(&block));
     state[0].to_be_bytes()
 }
 

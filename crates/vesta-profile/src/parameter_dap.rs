@@ -1,6 +1,6 @@
 //! ETSI TS 102 226 §8.2.1.3.2.2.3 and §8.2.1.3.2.5.3, TCA §8.6.3.
 use crate::{Error, Result};
-use aes::cipher::{consts::U8, BlockEncrypt, KeyInit};
+use aes::cipher::{consts::U8, BlockCipherEncrypt, KeyInit};
 use alloc::vec::Vec;
 use cmac::Mac;
 use subtle::ConstantTimeEq;
@@ -60,7 +60,7 @@ pub(crate) fn verify_cmac<M: Mac + KeyInit>(key: &[u8], input: &[u8], signature:
     mac.verify_truncated_left(signature).is_ok()
 }
 
-fn verify_des<C: BlockEncrypt<BlockSize = U8> + KeyInit>(
+fn verify_des<C: BlockCipherEncrypt<BlockSize = U8> + KeyInit>(
     key: &[u8],
     padded: &[u8],
     signature: &[u8],

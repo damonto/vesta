@@ -8,7 +8,7 @@ pub(super) fn expand(seed: &[u8; 20]) -> Zeroizing<[u8; 160]> {
     for w in output.as_chunks_mut::<20>().0 {
         let mut state =
             Zeroizing::new([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]);
-        sha1::compress(&mut state, core::slice::from_ref((&*xkey).into()));
+        sha1::block_api::compress(&mut state, core::slice::from_ref(&*xkey));
         for (part, word) in w.as_chunks_mut::<4>().0.iter_mut().zip(state.iter()) {
             part.copy_from_slice(&word.to_be_bytes());
         }

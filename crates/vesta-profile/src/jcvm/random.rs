@@ -1,10 +1,7 @@
 //! RandomData handles use the card's entropy source on every generation.
 use super::super::EntropySource;
 use sha2::{Digest, Sha256};
-use sha3::{
-    digest::{ExtendableOutput, Update, XofReader},
-    Shake256,
-};
+use shake::{ExtendableOutput, Shake256, Update, XofReader};
 
 pub(crate) struct RandomState {
     pub(super) algorithm: u8,
@@ -94,6 +91,14 @@ mod tests {
         let mut first = [0; 32];
         state.set_seed(b"first");
         state.fill(fixed_entropy, &mut first).unwrap();
+        assert_eq!(
+            first,
+            [
+                0x57, 0x89, 0x33, 0xaf, 0x55, 0xa1, 0xa5, 0x66, 0x2e, 0x30, 0xeb, 0x89, 0xc3, 0x72,
+                0x97, 0x2b, 0x2c, 0x38, 0xf3, 0xaa, 0xe2, 0x5f, 0xea, 0xa6, 0x42, 0xb9, 0x69, 0xcc,
+                0x15, 0xb6, 0x3b, 0xc0,
+            ]
+        );
 
         let mut second = [0; 32];
         state.set_seed(b"second");

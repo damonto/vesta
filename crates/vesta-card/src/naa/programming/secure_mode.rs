@@ -2,7 +2,7 @@
 use super::derivation::f3;
 use crate::naa::ProgrammingSession;
 use crate::{ApduTransport, CardProfile, Channel, Command, CsimBackend, Result, Sw};
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;

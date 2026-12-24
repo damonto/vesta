@@ -88,9 +88,11 @@ impl Tuak {
         let mut lanes: [u64; 25] = core::array::from_fn(|i| {
             u64::from_le_bytes(input[8 * i..8 * i + 8].try_into().unwrap())
         });
-        for _ in 0..self.iterations {
-            keccak::f1600(&mut lanes);
-        }
+        keccak::Keccak::new().with_f1600(|f1600| {
+            for _ in 0..self.iterations {
+                f1600(&mut lanes);
+            }
+        });
         for (chunk, lane) in input.as_chunks_mut::<8>().0.iter_mut().zip(&lanes) {
             chunk.copy_from_slice(&lane.to_le_bytes());
         }

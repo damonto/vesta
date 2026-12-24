@@ -3,7 +3,7 @@ use super::{
     accepted_profile, name::ClientName, take, wire, Card, EcatClient, Result, Sw, SystemCommand,
 };
 use crate::CardBackend;
-use aes::cipher::{block_padding::Iso7816, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Iso7816, BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit};
 use alloc::{boxed::Box, vec, vec::Vec};
 use cmac::{Cmac, Mac};
 use hmac::Hmac;
@@ -622,7 +622,7 @@ impl Link {
             }
             plaintext = Zeroizing::new(ciphertext.to_vec());
             cbc::Decryptor::<aes::Aes128>::new((&**key).into(), &Default::default())
-                .decrypt_padded_mut::<Iso7816>(&mut plaintext)
+                .decrypt_padded::<Iso7816>(&mut plaintext)
                 .map_err(|_| AUTH_ERROR)?
         } else {
             body
@@ -655,7 +655,7 @@ impl Link {
             encoded.resize(padded_length(len), 0);
             let ciphertext =
                 cbc::Encryptor::<aes::Aes128>::new((&**key).into(), &Default::default())
-                    .encrypt_padded_mut::<Iso7816>(&mut encoded, len)
+                    .encrypt_padded::<Iso7816>(&mut encoded, len)
                     .expect("buffer includes one full padding block when aligned");
             encoded = wire::tlv(0xa2, ciphertext);
         }

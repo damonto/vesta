@@ -6,7 +6,7 @@ use super::{
 };
 use alloc::{boxed::Box, vec};
 use hmac::digest::DynDigest;
-use hmac::{Hmac, Mac};
+use hmac::{HmacReset, KeyInit};
 use subtle::ConstantTimeEq;
 use util::UtilError;
 
@@ -412,7 +412,7 @@ impl<C: aes::cipher::KeyInit> CbcMac<C> {
     }
 }
 
-impl<C: aes::cipher::BlockEncrypt + Send> MacStream for CbcMac<C> {
+impl<C: aes::cipher::BlockCipherEncrypt + Send> MacStream for CbcMac<C> {
     fn absorb(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
             let count = bytes.len().min(C::block_size() - self.offset);
@@ -423,10 +423,11 @@ impl<C: aes::cipher::BlockEncrypt + Send> MacStream for CbcMac<C> {
             bytes = rest;
             self.offset += count;
             if self.offset == C::block_size() {
-                self.cipher
-                    .encrypt_block(aes::cipher::Block::<C>::from_mut_slice(
-                        &mut self.chain[..C::block_size()],
-                    ));
+                self.cipher.encrypt_block(
+                    (&mut self.chain[..C::block_size()])
+                        .try_into()
+                        .expect("exact cipher block"),
+                );
                 self.offset = 0;
                 self.has_block = true;
             }
@@ -468,7 +469,7 @@ impl MacStream for RetailMac {
     }
 
     fn finish(&mut self, output: &mut [u8]) -> bool {
-        use des::cipher::{BlockDecrypt, BlockEncrypt};
+        use des::cipher::{BlockCipherDecrypt, BlockCipherEncrypt};
         let mut full = zeroize::Zeroizing::new([0; 8]);
         if !self.cbc.finish(&mut full[..]) {
             return false;
@@ -533,12 +534,12 @@ fn engine(alg: &Algorithm, key: &[u8]) -> Result<Box<dyn MacStream>, UtilError> 
         };
     }
     Ok(match alg.id {
-        24 => engine!(Hmac<sha1::Sha1>),
-        25 => engine!(Hmac<sha2::Sha256>),
-        26 => engine!(Hmac<sha2::Sha384>),
-        27 => engine!(Hmac<sha2::Sha512>),
-        28 => engine!(Hmac<md5::Md5>),
-        29 => engine!(Hmac<ripemd::Ripemd160>),
+        24 => engine!(HmacReset<sha1::Sha1>),
+        25 => engine!(HmacReset<sha2::Sha256>),
+        26 => engine!(HmacReset<sha2::Sha384>),
+        27 => engine!(HmacReset<sha2::Sha512>),
+        28 => engine!(HmacReset<md5::Md5>),
+        29 => engine!(HmacReset<ripemd::Ripemd160>),
         1..=8 | 19 | 20 | 47 | 48 | AES_CBC_MAC => return cbc_mac(alg, key, &[]),
         AES_CMAC => match key.len() {
             16 => engine!(cmac::Cmac<aes::Aes128>),

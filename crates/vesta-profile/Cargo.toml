@@ -8,15 +8,16 @@ std = []
 
 [dependencies]
 log.workspace = true
-sha2 = { workspace = true, features = ["compress"] }
+sha2.workspace = true
 sha1.workspace = true
-md-5 = { version = "0.10", default-features = false }
+md-5 = { version = "0.11", default-features = false }
 ripemd = { version = "0.2", default-features = false }
 sha3 = { version = "0.12", default-features = false }
-sm3 = { version = "0.4", default-features = false }
+shake = { version = "0.1", default-features = false }
+sm3 = { version = "0.5", default-features = false }
 subtle.workspace = true
 aes.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
-des = { version = "0.9.0", default-features = false, features = ["zeroize"] }
-hmac = { workspace = true, features = ["reset"] }
+des = { version = "0.9", default-features = false, features = ["zeroize"] }
+hmac.workspace = true
 cmac.workspace = true

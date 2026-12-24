@@ -27,7 +27,7 @@ fn keyed_state(seed: &[u8; 16], block: &[u8; 64]) -> Zeroizing<[u32; 5]> {
     for (word, bytes) in state.iter_mut().zip(seed.as_chunks::<4>().0) {
         *word ^= u32::from_be_bytes(*bytes);
     }
-    sha1::compress(&mut state, core::slice::from_ref(block.into()));
+    sha1::block_api::compress(&mut state, core::slice::from_ref(block));
     state
 }
 

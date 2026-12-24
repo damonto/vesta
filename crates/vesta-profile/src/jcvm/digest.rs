@@ -3,7 +3,9 @@ use md5::Md5;
 use ripemd::Ripemd160;
 use sha1::Sha1;
 use sha2::{
+    block_api::{compress256, compress512},
     digest::{
+        array::Array,
         block_buffer::EagerBuffer,
         consts::{U128, U64},
         DynDigest,
@@ -105,7 +107,9 @@ impl InitialDigest {
             } => {
                 let total = bytes.checked_add(input.len() as u64)?;
                 total.checked_mul(8)?;
-                pending.digest_blocks(input, |blocks| sha2::compress256(words, blocks));
+                pending.digest_blocks(input, |blocks| {
+                    compress256(words, Array::cast_slice_to_core(blocks))
+                });
                 *bytes = total;
             }
             Self::Large {
@@ -115,7 +119,9 @@ impl InitialDigest {
             } => {
                 let total = bytes.checked_add(input.len() as u128)?;
                 total.checked_mul(8)?;
-                pending.digest_blocks(input, |blocks| sha2::compress512(words, blocks));
+                pending.digest_blocks(input, |blocks| {
+                    compress512(words, Array::cast_slice_to_core(blocks))
+                });
                 *bytes = total;
             }
         }
@@ -131,7 +137,7 @@ impl InitialDigest {
                 pending,
             } => {
                 pending.len64_padding_be(*bytes * 8, |block| {
-                    sha2::compress256(words, core::slice::from_ref(block));
+                    compress256(words, core::slice::from_ref(&block.0));
                 });
                 for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(words) {
                     *out = word.to_be_bytes();
@@ -143,7 +149,7 @@ impl InitialDigest {
                 pending,
             } => {
                 pending.len128_padding_be(*bytes * 8, |block| {
-                    sha2::compress512(words, core::slice::from_ref(block));
+                    compress512(words, core::slice::from_ref(&block.0));
                 });
                 for (out, word) in digest.as_chunks_mut::<8>().0.iter_mut().zip(words) {
                     *out = word.to_be_bytes();

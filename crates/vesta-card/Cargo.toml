@@ -14,7 +14,7 @@ aes.workspace = true
 cbc.workspace = true
 hmac.workspace = true
 cmac.workspace = true
-sha1 = { workspace = true, features = ["compress"] }
+sha1.workspace = true
 subtle.workspace = true
 sha2.workspace = true
 vesta-profile.workspace = true

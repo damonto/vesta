@@ -1,7 +1,9 @@
 //! RFC 4186 packets, authenticated attributes and encrypted counter responses.
 use super::{MethodError, MethodResult, INVALID};
 use crate::CardBackend;
-use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{
+    block_padding::NoPadding, BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit,
+};
 use alloc::{vec, vec::Vec};
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
@@ -41,7 +43,7 @@ impl<'a> Attributes<'a> {
         let mut plain = Zeroizing::new(data[4..].to_vec());
         cbc::Decryptor::<aes::Aes128>::new_from_slices(key, &iv[4..])
             .map_err(|_| INVALID)?
-            .decrypt_padded_mut::<NoPadding>(&mut plain)
+            .decrypt_padded::<NoPadding>(&mut plain)
             .map_err(|_| INVALID)?;
         Ok(plain)
     }
@@ -116,7 +118,7 @@ pub(super) fn encrypted_counter(
     }
     cbc::Encryptor::<aes::Aes128>::new_from_slices(key, &iv)
         .map_err(|_| INVALID)?
-        .encrypt_padded_mut::<NoPadding>(&mut block, 16)
+        .encrypt_padded::<NoPadding>(&mut block, 16)
         .map_err(|_| INVALID)?;
     let mut out = vec![129, 5, 0, 0];
     out.extend(iv);

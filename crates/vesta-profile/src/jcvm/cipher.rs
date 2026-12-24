@@ -5,7 +5,7 @@ use super::{
     Value, MAX_OBJECTS,
 };
 use aes::{
-    cipher::{consts::U16, generic_array::GenericArray, BlockDecrypt, BlockEncrypt, KeyInit},
+    cipher::{consts::U16, Block, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
     Aes128, Aes192, Aes256,
 };
 use alloc::vec;
@@ -481,14 +481,14 @@ fn stream<C>(
     algorithm: i16,
     encrypt: bool,
 ) where
-    C: BlockEncrypt<BlockSize = U16> + KeyInit,
+    C: BlockCipherEncrypt<BlockSize = U16> + KeyInit,
 {
     let engine = C::new_from_slice(key).expect("validated cipher key size");
     let mut offset = usize::from(state[32]);
     for byte in data {
         if offset == 0 {
             state.copy_within(..16, 16);
-            engine.encrypt_block(GenericArray::from_mut_slice(&mut state[16..32]));
+            engine.encrypt_block((&mut state[16..32]).try_into().expect("16-byte block"));
             if algorithm == CTR {
                 for digit in state[..16].iter_mut().rev() {
                     *digit = digit.wrapping_add(1);
@@ -575,11 +575,11 @@ fn crypt_blocks(
 
 fn crypt<C>(key: &[u8], data: &mut [u8], chain: &mut [u8; 16], cbc: bool, encrypt: bool)
 where
-    C: BlockEncrypt + BlockDecrypt + KeyInit,
+    C: BlockCipherEncrypt + BlockCipherDecrypt + KeyInit,
 {
     let engine = C::new_from_slice(key).expect("validated cipher key size");
     for bytes in data.chunks_exact_mut(C::block_size()) {
-        let block = GenericArray::from_mut_slice(bytes);
+        let block: &mut Block<C> = bytes.try_into().expect("exact cipher block");
         if encrypt {
             if cbc {
                 for (b, v) in block.iter_mut().zip(*chain) {
