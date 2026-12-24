@@ -16,7 +16,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 openssl = "0.10"
 httparse = "1.10"
 roxmltree = "0.20"
-keccak = { version = "0.1.5", default-features = false }
+keccak = { version = "0.2.4", default-features = false }
 zeroize = { workspace = true, default-features = true, features = ["alloc"] }
 cryptoki = "0.12.1"
 iri-string.workspace = true
