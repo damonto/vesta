@@ -393,6 +393,7 @@ impl Download {
                     );
                 }
                 if tag == 0xa0 {
+                    log::debug!("BPP configureISDP plaintext={:02X?}", buf.as_slice());
                     let mut cfg = buf.as_slice();
                     let data = next(&mut cfg, 0xbf24)?.value;
                     end(cfg)?;

@@ -1,3 +1,4 @@
+mod apdu;
 mod init;
 mod provision;
 mod serve;
@@ -29,6 +30,8 @@ enum Command {
     Init(Box<init::Init>),
     /// Expose a card as a CCID reader over USB/IP.
     Serve(serve::Serve),
+    /// Serve the card as a newline-delimited JSON APDU endpoint on stdin/stdout.
+    Apdu(Box<apdu::Apdu>),
     /// Print the ICCID of an unprotected profile package.
     Inspect {
         #[arg(value_name = "UNPROTECTED_PROFILE.der")]
@@ -115,6 +118,7 @@ pub(crate) fn run() -> Result<(), Error> {
     match cli.command {
         Command::Init(options) => options.run(),
         Command::Serve(options) => options.run(),
+        Command::Apdu(options) => options.run(),
         Command::Credentials(command) => command.run(),
         Command::Ara(command) => command.run(),
         Command::Inspect { path } => {

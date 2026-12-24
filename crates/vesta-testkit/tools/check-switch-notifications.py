@@ -2,6 +2,7 @@
 """Run SGP.23-1 §5.2.6.2.1 on SEP, MEP-A1 and MEP-B using two Variant O SM-DP+ identities."""
 import argparse
 from contextlib import contextmanager
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -71,10 +72,20 @@ def prepare_order(store, certs, identity, address, *, during_auth=None):
     assert 'euiccCiPKIdListForSigningV3' not in info
     assert info['euiccCiPKIdListForSigning'][0] == chain.root_cert_id
     assert chain.root_cert_id in info['euiccCiPKIdListForVerification']
-    ctx = auth['device_context']('04386-AGYFT-A74Y8-3F815')
-    credentials = credential(certs, 'auth'), b'', (FIXTURES / 'crl/good.crl').read_bytes()
-    fields, request = auth['server_request'](info['highestSvn'], chain.root_cert_id, auth['get_challenge'](store),
-                                            ctx, credentials, address=address, legacy=True)
+    signer = credential(certs, 'auth')
+    challenge = auth['get_challenge'](store)
+    if 'highestSvn' in info:
+        ctx = auth['device_context']('04386-AGYFT-A74Y8-3F815')
+        credentials = signer, b'', (FIXTURES / 'crl/good.crl').read_bytes()
+        fields, request = auth['server_request'](info['highestSvn'], chain.root_cert_id, challenge,
+                                                ctx, credentials, address=address, legacy=True)
+    else:
+        fields = dict(transactionId=os.urandom(16), euiccChallenge=challenge, serverAddress=address,
+                      serverChallenge=os.urandom(16))
+        ctx = tlv(0xa0, tlv(0xa1, tlv(0x80, bytes(4)) + tlv(0xa1, b'')))
+        signed = asn1_v3.encode('ServerSigned1', fields)
+        request = tlv(0xbf38, signed + tlv(0x5f37, signer.ecdsa_sign(signed)) +
+                      tlv(4, chain.root_cert_id) + signer.get_cert_as_der() + ctx)
     reply = auth['verify_authentication'](store(request), fields, ctx, chain, identity)
     if during_auth:
         during_auth()

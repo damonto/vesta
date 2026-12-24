@@ -1129,6 +1129,10 @@ impl Handler<'_> {
         }
 
         if tag == 0xbf36 {
+            log::debug!(
+                "BPP start terminal_profile={:02X?} lpa_capabilities={lpa_capabilities:02X}",
+                terminal_profile
+            );
             self.identity.ok_or(Sw::CONDITIONS)?;
             let prepared = self.session.ephemeral.take().ok_or(Sw::CONDITIONS)?;
             match Download::start(
