@@ -16,6 +16,6 @@ sm3 = { version = "0.4", default-features = false }
 subtle.workspace = true
 aes.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
-des = { version = "0.8.1", default-features = false, features = ["zeroize"] }
+des = { version = "0.9.0", default-features = false, features = ["zeroize"] }
 hmac = { workspace = true, features = ["reset"] }
 cmac.workspace = true
