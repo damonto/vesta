@@ -2,6 +2,11 @@
 #![no_std]
 extern crate alloc;
 
+#[cfg(all(feature = "rsp-v2", feature = "rsp-v3"))]
+compile_error!("select one RSP edition; use --no-default-features --features rsp-v3 for v3.1");
+#[cfg(not(any(feature = "rsp-v2", feature = "rsp-v3")))]
+compile_error!("select an RSP edition: rsp-v2 or rsp-v3");
+
 mod addresses;
 mod ara;
 mod backend;
@@ -36,6 +41,9 @@ mod security_domain;
 mod suspension;
 mod uri;
 mod wire;
+
+/// Whether the compiled card protocol is SGP.22 v3.1. The default is v2.1.
+pub const RSP_V3: bool = cfg!(feature = "rsp-v3");
 
 pub use addresses::Addresses;
 pub use ara::{AraClientRegistry, ARA_M_AID};

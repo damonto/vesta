@@ -73,6 +73,15 @@ fn static_array_reference_writes_preserve_optional_packages_on_reopen() {
 }
 
 #[test]
+fn stripped_compact_counter_relinks_both_instances_on_reopen() {
+    check_optional_package_replay(
+        include_bytes!("../../../vesta-testkit/fixtures/javacard/compact-counter.der"),
+        "compact-counter",
+        2,
+    );
+}
+
+#[test]
 fn stripped_marker_interfaces_preserve_optional_packages_on_reopen() {
     let library =
         include_bytes!("../../../vesta-testkit/fixtures/javacard/stripped-marker/base.der");

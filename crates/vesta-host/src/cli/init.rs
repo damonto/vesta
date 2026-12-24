@@ -150,6 +150,9 @@ fn parse_additional_info(input: &str) -> Result<Box<[u8]>, String> {
 
 impl Init {
     pub(super) fn run(&self) -> Result<(), Error> {
+        if !vesta_card::RSP_V3 && self.ports.configuration().is_some() {
+            return Err("multiple eSIM ports require an rsp-v3 build".into());
+        }
         let rat = self
             .rat
             .as_ref()

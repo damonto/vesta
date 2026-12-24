@@ -378,6 +378,11 @@ fn profile_info_selects_each_requested_field_once() {
         let tags = [
             0x5c, 10, 0x9f, 0x25, 0x9f, 0x81, 0x01, 0x95, 0x9f, 0x25, 0x95, 0x01,
         ];
+        let expected = if cfg!(feature = "rsp-v3") {
+            expected
+        } else {
+            vec![0xbf, 0x2d, 7, 0xa0, 5, 0xe3, 3, 0x95, 1, 2, 0x90, 0]
+        };
         assert_eq!(store(&mut card, 0x2d, &tags), expected);
         assert_eq!(store(&mut card, 0x2d, &[0x5c, 2, 0x95, 0x9f]), [0x6a, 0x80]);
     }
@@ -419,7 +424,7 @@ fn profile_info_reports_enabled_ports_only_for_local_mep_profiles() {
             let mut fields = vec![0x5a, 10];
             fields.extend(iccid);
             fields.extend([0x9f, 0x70, 1, u8::from(port.is_some())]);
-            if let Some(port) = port {
+            if let Some(port) = port.filter(|_| cfg!(feature = "rsp-v3")) {
                 fields.extend([0x9f, 0x24, 1, port]);
             }
             entries.extend([0xe3, fields.len() as u8]);
@@ -472,7 +477,10 @@ fn isdr_select_reports_enabled_profiles_across_mep_ports() {
                 if port == 1 && mode != B {
                     assert_eq!(response, [0x6a, 0x82]);
                 } else {
-                    let (len, template): (u8, &[u8]) = if enabled {
+                    let (len, template): (u8, &[u8]) = if !cfg!(feature = "rsp-v3") {
+                        // v2.1 has optional LPAe support here. This card uses LPAd.
+                        (31, &[0xe0, 5, 0x82, 3, 2, 1, 0])
+                    } else if enabled {
                         (35, &[0xe0, 9, 0x82, 3, 2, 1, 0, 3, 2, 5, 0x20])
                     } else {
                         (34, &[0xe0, 8, 0x82, 3, 2, 1, 0, 3, 1, 0])
@@ -520,6 +528,14 @@ fn mep_a1_checks_profile_policy_before_requesting_cross_port_refresh() {
             [0x90, 0]
         );
         select(&mut card);
+        if cfg!(feature = "rsp-v2") {
+            let mut enable = switch_fields(2, 0xff);
+            enable.extend([0x82, 1, 1]);
+            assert_eq!(store(&mut card, 0x31, &enable), [0x6a, 0x80]);
+            assert_eq!(card.profiles()[0].assigned_port(), Some(1));
+            assert!(!card.profiles()[1].enabled);
+            continue;
+        }
         for (tag, id) in [(0x32, 1), (0x31, 2)] {
             let mut value = switch_fields(id, 0xff);
             if tag == 0x31 {
@@ -624,6 +640,7 @@ fn rat_and_forbidden_rules_track_installed_operational_profiles() {
         .any(|t| t == [0x99, 2, 6, 0x40]));
 }
 
+#[cfg(feature = "rsp-v3")]
 #[test]
 fn mep_disable_with_refresh_distinguishes_cat_support_from_initialisation() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
@@ -705,7 +722,7 @@ fn invalid_memory_reset_options_preserve_profiles_and_addresses() {
 }
 
 #[test]
-fn sep_memory_reset_applies_each_combination_of_the_five_options() {
+fn sep_memory_reset_applies_each_supported_combination_of_options() {
     let upp = load_fixture();
     for options in 0..32u8 {
         let mask = options << 3;
@@ -736,6 +753,12 @@ fn sep_memory_reset_applies_each_combination_of_the_five_options() {
         } else {
             vec![0x82, 2, mask.trailing_zeros() as u8, mask]
         };
+        if cfg!(feature = "rsp-v2") && mask & 0x18 != 0 {
+            assert_eq!(store(&mut card, 0x34, &bits), [0x6a, 0x80]);
+            assert_eq!(card.profiles().len(), 4);
+            assert_eq!(card.addresses.default_dp(), Some("user.example"));
+            continue;
+        }
         let deleted_enabled = mask & 0x10 != 0;
         let [sw1, sw2] = if deleted_enabled {
             [0x91, 11]
@@ -801,9 +824,13 @@ fn mep_memory_reset_preserves_a_proactive_session_on_another_port() {
 
     card.select_port(0).unwrap();
     // There is no provisioning profile to delete. The address is still restored.
-    let address_and_provisioning = [0x82, 2, 3, 0x28];
+    let reset_options = if cfg!(feature = "rsp-v3") {
+        [0x82, 2, 3, 0x28]
+    } else {
+        [0x82, 2, 5, 0x20]
+    };
     assert_eq!(
-        store(&mut card, 0x34, &address_and_provisioning),
+        store(&mut card, 0x34, &reset_options),
         [0xbf, 0x34, 3, 0x80, 1, 0, 0x90, 0]
     );
     assert_eq!(card.addresses.default_dp(), Some("factory.example"));
@@ -901,6 +928,32 @@ fn locked_operational_profile_allows_test_and_provisioning_switches() {
     assert!(card.profiles()[2].enabled);
     manage(&mut card, 0x33, 1, 3); // deletion now prohibited by PPR2
     assert_eq!(card.profiles().len(), 4);
+}
+
+#[test]
+fn deleting_a_disabled_profile_during_test_mode_depends_on_rsp_edition() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    let upp = load_fixture();
+    add_profile(&mut card, &upp, 1, 2, true, 0);
+    add_profile(&mut card, &upp, 2, 0, false, 0);
+    card.power_on();
+    assert_eq!(
+        card.transmit(&[0x80, 0xaa, 0, 0, 5, 0xa9, 3, 0x83, 1, 7]),
+        [0x90, 0]
+    );
+    manage(&mut card, 0x31, 2, 0);
+    if cfg!(feature = "rsp-v2") {
+        // v2.1 §5.7.17 explicitly permits deletion of the previous profile.
+        manage(&mut card, 0x33, 1, 0);
+        manage(&mut card, 0x32, 2, 0);
+        assert_eq!(card.profiles().len(), 1);
+        assert!(!card.profiles()[0].enabled);
+    } else {
+        manage(&mut card, 0x33, 1, 4);
+        manage(&mut card, 0x32, 2, 0);
+        assert_eq!(card.profiles().len(), 2);
+        assert!(card.profiles()[0].enabled);
+    }
 }
 
 #[test]
@@ -1381,6 +1434,7 @@ mod remote {
     }
 }
 
+#[cfg(feature = "rsp-v3")]
 #[test]
 fn enterprise_rules_follow_the_reference_profile_and_authorized_metadata() {
     use vesta_card::{EnterpriseConfiguration, RpmConfiguration, UpdateMetadataError};
@@ -1479,6 +1533,7 @@ fn enterprise_der_preserves_large_limits_and_validates_rule_fields() {
     }
 }
 
+#[cfg(feature = "rsp-v3")]
 #[test]
 fn reference_priority_on_mep_protects_the_enabled_enterprise_profile() {
     use vesta_card::EnterpriseConfiguration;

@@ -145,6 +145,22 @@ fn operator_metadata_storage_error_restores_fields_and_capacity_before_retry() {
         );
         assert_eq!(card.profiles()[0].name, "original");
     }
+    if !crate::RSP_V3 {
+        let mut command = tlv(0x92, b"updated");
+        wire::put(&mut command, 0x93, &[0]);
+        wire::put(&mut command, 0x94, &[1]);
+        let rejected = card.update_operator_metadata(0, &command, |_| Err(Sw(0x6581)));
+        assert_eq!(rejected.err(), Some(Sw(0x6581)));
+        assert_eq!(card.profiles()[0].name, "original");
+        assert!(card.profiles()[0].details.icon.is_none());
+        card.update_operator_metadata(0, &command, |_| Ok(()))
+            .unwrap();
+        assert_eq!(
+            card.profiles()[0].details.icon.as_deref(),
+            Some([1].as_slice())
+        );
+        return;
+    }
     let size = card.profiles()[0].details.size;
     let free = card.free_nvm_bytes;
     let services = [0x30, 7, 0x80, 1, 42, 0xa1, 2, 4, 0];

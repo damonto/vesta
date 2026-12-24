@@ -341,6 +341,15 @@ mod tests {
         select.extend(vesta_card::ISDR);
         assert_eq!(host.transmit(&select), [0x90, 0]);
 
+        if !vesta_card::RSP_V3 {
+            assert_eq!(
+                host.transmit(&[0x81, 0xe2, 0x91, 0, 3, 0xbf, 0x60, 0, 0]),
+                [0x6a, 0x88]
+            );
+            drop(host);
+            std::fs::remove_file(path).unwrap();
+            return;
+        }
         let exchange = |host: &mut Host, command: Vec<u8>| {
             let mut apdu = vec![0x81, 0xe2, 0x91, 0, command.len().try_into().unwrap()];
             apdu.extend(command);

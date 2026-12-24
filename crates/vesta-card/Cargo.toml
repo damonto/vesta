@@ -3,6 +3,11 @@ name = "vesta-card"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["rsp-v2"]
+rsp-v2 = []
+rsp-v3 = []
+
 [dependencies]
 aes.workspace = true
 cbc.workspace = true

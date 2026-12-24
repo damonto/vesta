@@ -12,6 +12,14 @@ target/debug/vesta init card.db 89049032123451234512345678901235
 target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
+The default feature is `rsp-v2` (SGP.22 v2.1). Select exactly one RSP edition per binary. Build v3.1 in a separate target directory to keep both executables. [Card protocol differences](docs/design/rsp-editions.md)
+
+```sh
+cargo build --locked -p vesta-host --no-default-features --features rsp-v3 --target-dir target/rsp-v3
+```
+
+Run `target/debug/vesta --version` or `target/rsp-v3/debug/vesta --version` to check the compiled edition.
+
 Use a new database path for `init` and a 32-digit EID. Keep `serve` running. In another terminal, run `usbip list -r 127.0.0.1` and look for bus ID `1-1`. Follow the [Linux reader guide](crates/vesta-ccid/README.md) to attach it and query the card through PC/SC. A fresh card has the EID you supplied and an empty profile list.
 
 To try a download, create a card whose EID matches the test certificate and start the reader with a signing identity. The [controlled download walkthrough](docs/design/interoperability.md#controlled-download) covers the card, test server and LPA. The database contains decrypted test profiles. Keep it and the identity directory private.
@@ -29,7 +37,10 @@ lab_parent=$(mktemp -d)
 python3 crates/vesta-testkit/tools/prepare-lab.py "$lab_parent/lab"
 VESTA_TEST_LAB="$lab_parent/lab" \
 VESTA_TS48_DER="$lab_parent/lab/smdpp-data/upp/VESTA.der" \
-    cargo test --locked --workspace --all-features -- --include-ignored
+    cargo test --locked --workspace -- --include-ignored
+VESTA_TEST_LAB="$lab_parent/lab" \
+VESTA_TS48_DER="$lab_parent/lab/smdpp-data/upp/VESTA.der" \
+    cargo test --locked --workspace --no-default-features --features rsp-v3 -- --include-ignored
 ```
 
 ## Documentation

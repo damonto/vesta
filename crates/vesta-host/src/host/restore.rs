@@ -52,17 +52,23 @@ impl Host {
                 server,
                 token: None,
             }),
+            true,
         )
     }
     pub(crate) fn open_configured(
         path: &Path,
         identity: Option<IdentityConfig<'_>>,
+        allow_multiple_ports: bool,
     ) -> Result<Self, Error> {
         let lock = OpenOptions::new().read(true).write(true).open(path)?;
         lock.try_lock()?;
         let lock = CardLock(lock);
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         schema::check_format(&db)?;
+        let (highest_port, mode) = port_state::layout(&db)?;
+        if !allow_multiple_ports && highest_port != 0 {
+            return Err("serving a multi-port card requires an rsp-v3 build".into());
+        }
         db.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;",
         )?;
@@ -76,7 +82,6 @@ impl Host {
                 Identity::load(config.directory, config.server.into(), &eid, config.token)
             })
             .transpose()?;
-        let (highest_port, mode) = port_state::layout(&db)?;
         let mut card = configuration::load(&db, card_eid, highest_port, mode)?;
         if let Some(id) = &id {
             configuration::apply_identity(&mut card, id)?;

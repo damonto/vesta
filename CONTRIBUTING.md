@@ -28,13 +28,15 @@ For Rust changes, run the workspace checks.
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets --no-default-features --features rsp-v3 -- -D warnings
 cargo test --locked --workspace
+cargo test --locked --workspace --no-default-features --features rsp-v3
 ```
 
 Additional checks depend on the change.
 
-- For installation, persistence, or cross-component behavior, create an isolated lab directory using the [public fixture instructions](README.md#run-all-tests-with-public-fixtures). Set `VESTA_TEST_LAB` and `VESTA_TS48_DER`, then run `cargo test --locked --workspace --all-features -- --include-ignored`. Report which tests ran and which were skipped.
-- For the card kernel, profile implementation, or their dependencies, check the embedded target on nightly with `rust-src` installed. Run `cargo +nightly check --locked -Zbuild-std=core,alloc --target thumbv6m-none-eabi -p vesta-card -p vesta-profile --no-default-features`.
-- For public API or rustdoc changes, run `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps`. For Markdown-only changes, verify the affected paths, anchors, and commands.
+- For installation, persistence, or cross-component behavior, create an isolated lab directory using the [public fixture instructions](README.md#run-all-tests-with-public-fixtures). Set `VESTA_TEST_LAB` and `VESTA_TS48_DER`, then run `cargo test --locked --workspace -- --include-ignored`. Repeat with `--no-default-features --features rsp-v3` before the test argument separator. Report which tests ran and which were skipped.
+- For the card kernel, profile implementation, or their dependencies, check the embedded target on nightly with `rust-src` installed. Run `cargo +nightly check --locked -Zbuild-std=core,alloc --target thumbv6m-none-eabi -p vesta-card -p vesta-profile --no-default-features --features rsp-v2` and repeat with `rsp-v3`.
+- For public API or rustdoc changes, run `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps`. Repeat for the v3 edition. For Markdown-only changes, verify the affected paths, anchors, and commands.
 - For changes affecting a reader connection, select the applicable Linux USB/IP, PC/SC, or LPA scenario from the [interoperability record](docs/design/interoperability.md) and report which layers you verified.

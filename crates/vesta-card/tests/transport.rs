@@ -284,6 +284,11 @@ fn uicc_capability_encodes_named_bits_and_rejects_reserved_positions() {
         ([0, 0, 0, 2], &[0x85, 5, 1, 0, 0, 0, 2]),
         ([0, 0, 0, 4], &[0x85, 5, 2, 0, 0, 0, 4]),
     ] {
+        let field = if cfg!(feature = "rsp-v2") && bits[3] != 0 {
+            &[0x85, 1, 0][..]
+        } else {
+            field
+        };
         card.set_uicc_capabilities(bits).unwrap();
         assert!(card
             .info2()
@@ -298,7 +303,7 @@ fn uicc_capability_encodes_named_bits_and_rejects_reserved_positions() {
 }
 
 #[test]
-fn info_queries_require_a_signing_ci_in_either_list() {
+fn info_queries_require_a_signing_ci_for_the_selected_rsp_version() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     assert_eq!(card.info2(), Err(vesta_card::Sw::CONDITIONS));
     card.power_on();
@@ -308,7 +313,12 @@ fn info_queries_require_a_signing_ci_in_either_list() {
         let apdu = [0x80, 0xe2, 0x91, 0, 3, 0xbf, tag, 0, 0];
         assert_eq!(card.transmit(&apdu), [0x69, 0x85]);
         card.signing_ids_v3.push([0x45; 20]);
-        assert!(card.transmit(&apdu).ends_with(&[0x90, 0]));
+        let reply = card.transmit(&apdu);
+        if cfg!(feature = "rsp-v3") {
+            assert!(reply.ends_with(&[0x90, 0]));
+        } else {
+            assert_eq!(reply, [0x69, 0x85]);
+        }
         card.signing_ids_v3.clear();
     }
 }
@@ -318,6 +328,7 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.signing_ids.push([0x23; 20]);
     card.verification_ids.push([0x45; 20]);
+    card.signing_ids_v3.push([0x67; 20]);
     card.power_on();
     negotiate_lpa(&mut card, 7);
     assert_eq!(card.transmit(&select_isdr(0)), [0x90, 0]);
@@ -328,10 +339,24 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
     assert_eq!(&response[response.len() - 2..], [0x90, 0]);
     assert!(info2.windows(5).any(|field| field == [4, 3, 255, 255, 255]));
     let info1 = card.transmit(&[0x80, 0xe2, 0x91, 0, 3, 0xbf, 0x20, 0, 0]);
-    for info in [&info1, &info2] {
-        assert!(info
-            .windows(6)
-            .any(|field| field == [0x88, 4, 0, 0x1f, 0xe7, 0xef]));
+    if cfg!(feature = "rsp-v3") {
+        for info in [&info1, &info2] {
+            assert!(info
+                .windows(6)
+                .any(|field| field == [0x88, 4, 0, 0x1f, 0xe7, 0xef]));
+            assert!(info.windows(5).any(|field| field == [0x93, 3, 3, 1, 0]));
+        }
+    } else {
+        // The legacy InitiateAuthentication grammar ends after its two CI lists.
+        let expected = [
+            &[0xbf, 0x20, 53, 0x82, 3, 2, 1, 0, 0xa9, 22, 4, 20][..],
+            &[0x45; 20],
+            &[0xaa, 22, 4, 20],
+            &[0x23; 20],
+            &[0x90, 0],
+        ]
+        .concat();
+        assert_eq!(info1, expected);
     }
     card.free_nvm_bytes = 62;
     card.encrypted_device_change = true;
@@ -341,9 +366,20 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
         card.installation_receipt_available = available;
         for tag in [0x20, 0x22] {
             let response = card.transmit(&[0x80, 0xe2, 0x91, 0, 3, 0xbf, tag, 0, 0]);
-            assert!(response
-                .windows(7)
-                .any(|field| { field == [0x88, 5, 7, capability_byte, 0xff, 0xef, 0x80] }));
+            if cfg!(feature = "rsp-v3") {
+                assert!(response
+                    .windows(7)
+                    .any(|field| field == [0x88, 5, 7, capability_byte, 0xff, 0xef, 0x80]));
+            } else if tag == 0x20 {
+                assert_eq!(response, info1);
+            } else {
+                // In SGP.22 v2.1, rpmSupport is reserved and the last named
+                // bit is testProfileSupport. Only additionalProfile can vary.
+                let capability = if available { 0x90 } else { 0x10 };
+                assert!(response
+                    .windows(4)
+                    .any(|field| field == [0x88, 2, 4, capability]));
+            }
         }
     }
 }
@@ -503,6 +539,26 @@ fn terminal_negotiates_each_lpa_interface_again_after_reset() {
                 assert_eq!(reply, denied);
             } else {
                 assert!(reply.ends_with(&[0x90, 0]));
+            }
+        }
+        for (tag, required) in [
+            (0x44, 2),
+            (0x45, 4),
+            (0x4b, 2),
+            (0x4d, 2),
+            (0x60, 2),
+            (0x62, 2),
+        ] {
+            if !vesta_card::RSP_V3 || bits & required == 0 {
+                let previous = backend.segments.len();
+                let command = [0x80, 0xe2, 0x91, 0, 3, 0xbf, tag, 0, 0];
+                let expected = if vesta_card::RSP_V3 {
+                    denied
+                } else {
+                    [0x6a, 0x88]
+                };
+                assert_eq!(card.transmit_with(&command, &mut backend), expected);
+                assert_eq!(backend.segments.len(), previous);
             }
         }
         let before = backend.segments.len();

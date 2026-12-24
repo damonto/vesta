@@ -190,26 +190,10 @@ impl Identity {
             Ok((exact_path, c.error().as_raw()))
         }))?;
         if let [eum] = issuers {
-            // SGP.26 Variant O encodes an EIN prefix inside a permitted directoryName.
-            // OpenSSL treats that serialNumber as an exact DN component. Recognize
-            // only the published, byte-identical test pair here.
-            let fixture = |cert: &X509, digest: &str| -> Result<bool> {
-                Ok(crypto(cert.digest(openssl::hash::MessageDigest::sha256()))?
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-                    == digest)
-            };
             if !valid
                 && reason == 47
-                && fixture(
-                    leaf,
-                    "1774a950d88892b788ecd7dba1f1663d2ffd9bc0548ae399b99249f8bbb078b0",
-                )?
-                && fixture(
-                    eum,
-                    "5a00054c482665702a48c7ce53ba4f3cbf7b13e92ba6eed0eaf770dc1bf7000d",
-                )?
+                && roles::check_role(eum, roles::Role::Eum(SigningChain::O)).is_ok()
+                && roles::ein_name_constraints_match(leaf, eum)?
             {
                 Self::verify_chain(eum, root, &[])?;
                 let now = crypto(openssl::asn1::Asn1Time::days_from_now(0))?;

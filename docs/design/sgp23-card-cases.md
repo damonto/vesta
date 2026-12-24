@@ -92,7 +92,7 @@ To execute the [automated subset](../../crates/vesta-testkit/tools/sgp23_sequenc
 
 ```sh
 work=$(mktemp -d)
-cargo build --locked -p vesta-host
+cargo build --locked -p vesta-host --no-default-features --features rsp-v3
 python3 crates/vesta-testkit/tools/prepare-lab.py "$work/lab"
 python3 crates/vesta-testkit/tools/check-sgp23-sequences.py \
     --lab "$work/lab" --vesta target/debug/vesta --report "$work/run.tsv" --require-mandatory

@@ -90,6 +90,9 @@ def apply(store, package):
                 dst.flush()
                 os.fsync(dst.fileno())
         info = verify(store, staged)
+        reported = subprocess.check_output([staged / 'vesta', '--version'], text=True).strip()
+        if not reported.endswith(f"(SGP.22 {info['rspVersion']})"):
+            raise ValueError('candidate RSP edition differs from the signed manifest')
         if previous:
             if version(info) <= version(previous):
                 raise ValueError('release version must increase')

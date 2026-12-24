@@ -69,7 +69,7 @@ impl Serve {
                 server: self.smdp_address.as_deref().unwrap_or("--trusted-ci"),
                 token,
             });
-        let mut host = Host::open_configured(&self.db, identity)?;
+        let mut host = Host::open_configured(&self.db, identity, vesta_card::RSP_V3)?;
         host.card.managed_firmware = managed_firmware()?;
         if let Some(path) = &self.ecat_endpoint {
             ecat::bind(&mut host.card, path)?;

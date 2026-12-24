@@ -21,6 +21,9 @@ pub fn parse_subscriptions(mut list: &[u8]) -> Result<Vec<(u8, String)>> {
             [unused, mask] if *mask != 0 && *unused == mask.trailing_zeros() as u8 => *mask,
             _ => return Err(Sw::DATA),
         };
+        if !RSP_V3 && mask & 0x0f != 0 {
+            return Err(Sw::DATA);
+        }
         let address = core::str::from_utf8(field(&mut entry, 0x81)?).map_err(|_| Sw::DATA)?;
         Addresses::validate_name(address)?;
         if !entry.is_empty() {
@@ -170,6 +173,9 @@ impl PortSession {
 
 impl Card {
     pub(super) fn queue_metadata_alert(&mut self, iccid: [u8; 10], tags: MetadataTags) {
+        if !RSP_V3 {
+            return;
+        }
         let target = if self.mep_mode.dedicated_isdr() {
             if !self.port.supports_session_request() {
                 return;
@@ -202,7 +208,9 @@ fn edits(
 ) -> core::result::Result<(Vec<Edit>, MetadataTags), UpdateMetadataError> {
     let mut changes = Vec::new();
     let mut deleted = Vec::new();
-    let mut order = ORDER;
+    // RPM authorisation is checked by its caller. Only ES6 has a v2.1 wire format.
+    let legacy_es6 = !RSP_V3 && allowed.is_none();
+    let mut order = if legacy_es6 { &ORDER[..5] } else { ORDER };
     if fields.is_empty() {
         return Err(CommandError);
     }
@@ -221,6 +229,19 @@ fn edits(
             }
         } else {
             changes.push((tag, Some(value)));
+        }
+    }
+    if legacy_es6 {
+        // Both icon fields must be omitted, both empty (delete), or both non-empty.
+        let empty = |tag| {
+            changes
+                .iter()
+                .find(|(t, _)| *t == tag)
+                .and_then(|(_, value)| *value)
+                .map(<[u8]>::is_empty)
+        };
+        if empty(0x93) != empty(0x94) {
+            return Err(CommandError);
         }
     }
     if changes
@@ -264,6 +285,7 @@ fn edits(
             ),
             0x93 => Edit::IconType(match value {
                 Some([v @ 0..=1]) => Some(*v),
+                Some([]) if legacy_es6 => None,
                 None => None,
                 _ => return Err(CommandError),
             }),
@@ -271,10 +293,15 @@ fn edits(
                 if value.is_some_and(|v| v.len() > 1024) {
                     return Err(CommandError);
                 }
-                Edit::Icon(value.map(Vec::from))
+                Edit::Icon(
+                    value
+                        .filter(|v| !legacy_es6 || !v.is_empty())
+                        .map(Vec::from),
+                )
             }
             0x99 => {
                 let mask = match value {
+                    Some([]) if legacy_es6 => 0,
                     Some(v) => ProfilePolicyRules::from_der_value(v)
                         .ok_or(CommandError)?
                         .mask(),
@@ -553,6 +580,10 @@ mod tests {
             terminal[39] = 0x10; // LSI COMMAND on each Profile port
             assert_eq!(card.transmit(&terminal), [0x90, 0]);
             card.queue_metadata_alert([port; 10], tags);
+            if !RSP_V3 {
+                assert_eq!(card.transmit(&poll), [0x90, 0]);
+                return;
+            }
             assert_eq!(card.transmit(&poll), [0x91, 14]);
             assert_eq!(
                 card.transmit(&fetch),
@@ -586,6 +617,40 @@ mod tests {
     }
 
     #[test]
+    fn es6_icon_update_and_deletion_follow_the_compiled_edition() {
+        let details = ProfileDetails {
+            icon_type: Some(1),
+            icon: Some(vec![1]),
+            ..Default::default()
+        };
+        let parse = |fields: &[u8]| edits(fields, None, None, &details);
+        assert!(parse(&[0x93, 1, 0, 0x94, 1, 2]).is_ok());
+        for fields in [&[0x93, 1, 0][..], &[0x94, 1, 1], &[0x93, 1, 0, 0x94, 0]] {
+            assert_eq!(parse(fields).is_ok(), RSP_V3);
+        }
+        let empty_pair = parse(&[0x93, 0, 0x94, 0]);
+        if RSP_V3 {
+            assert_eq!(empty_pair.err(), Some(CommandError));
+        } else {
+            assert!(matches!(
+                empty_pair.unwrap().0.as_slice(),
+                [Edit::IconType(None), Edit::Icon(None)]
+            ));
+        }
+        for fields in [&[0x5c, 2, 0x93, 0x94][..], &[0xb6, 0], &[0xbf, 0x22, 0]] {
+            assert_eq!(parse(fields).is_ok(), RSP_V3);
+        }
+    }
+
+    #[test]
+    fn notification_configuration_accepts_only_edition_events() {
+        for (unused, mask) in [(4, 0xf0), (3, 0x18), (0, 1)] {
+            let entry = [0x30, 7, 0x80, 2, unused, mask, 0x81, 1, b'a'];
+            assert_eq!(parse_subscriptions(&entry).is_ok(), RSP_V3 || mask == 0xf0);
+        }
+    }
+
+    #[test]
     fn update_metadata_text_uses_character_limits() {
         let details = ProfileDetails::default();
         for (tag, limit) in [(0x91, 32), (0x92, 64)] {
@@ -599,6 +664,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "rsp-v3")]
     #[test]
     fn absent_deletions_are_ignored_but_explicit_updates_are_always_reported() {
         let details = ProfileDetails {
@@ -613,6 +679,7 @@ mod tests {
         assert_eq!(tags.encode(), [0x9b]);
     }
 
+    #[cfg(feature = "rsp-v3")]
     #[test]
     fn repeated_metadata_deletions_only_remove_present_objects_once() {
         let delete_icons = [0x5c, 3, 0x94, 0x93, 0x94];

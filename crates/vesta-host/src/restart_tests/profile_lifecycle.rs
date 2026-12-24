@@ -412,6 +412,51 @@ fn refresh_switch_and_test_memory_reset_queue_signed_notifications() {
 }
 
 #[test]
+fn stored_rpm_result_visibility_follows_the_rsp_edition() {
+    let path = std::env::temp_dir().join(format!("vesta-rpm-visibility-{}.db", std::process::id()));
+    init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
+    // Both builds use the same database format. Preserve the signed payload.
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "INSERT INTO notifications VALUES(1,1,x'bf2f00',x'a100')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let mut host = Host::open(&path, None).unwrap();
+    open_isdr(&mut host);
+    let seq = der::uint(0x80, 1);
+    for (tag, query, record) in [
+        (0xbf28, vec![], hex("bf2f00")),
+        (0xbf2b, der::wrap(0xa0, &seq), hex("a100")),
+    ] {
+        let visible = if vesta_card::RSP_V3 {
+            record
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            command(&mut host, tag, &query),
+            [der::wrap(tag, &der::wrap(0xa0, &visible)), hex("9000")].concat()
+        );
+    }
+    let status = u32::from(!vesta_card::RSP_V3);
+    assert_eq!(
+        command(&mut host, 0xbf30, &seq),
+        [der::wrap(0xbf30, &der::uint(0x80, status)), hex("9000")].concat()
+    );
+    let remaining = host
+        .db
+        .query_row("SELECT count(*) FROM notifications", [], |r| {
+            r.get::<_, u32>(0)
+        })
+        .unwrap();
+    assert_eq!(remaining, status);
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn default_server_survives_restart_and_reset_clears_it() {
     let path = std::env::temp_dir().join(format!("vesta-address-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
@@ -421,15 +466,20 @@ fn default_server_survives_restart_and_reset_clears_it() {
     let name = der::wrap(0x80, b"dp.test.example");
     let set = [name.clone(), der::wrap(0x81, &[1; 20])].concat();
     let ok = [0xbf, 0x3f, 3, 0x80, 1, 0, 0x90, 0];
-    assert_eq!(command(&mut host, 0xbf3f, &set), ok);
-    assert_eq!(
-        command(
-            &mut host,
-            0xbf3f,
-            &[name.clone(), der::wrap(0x81, &[2; 20])].concat()
-        )[5],
-        8
-    );
+    if vesta_card::RSP_V3 {
+        assert_eq!(command(&mut host, 0xbf3f, &set), ok);
+        assert_eq!(
+            command(
+                &mut host,
+                0xbf3f,
+                &[name.clone(), der::wrap(0x81, &[2; 20])].concat()
+            )[5],
+            8
+        );
+    } else {
+        assert_eq!(command(&mut host, 0xbf3f, &set), [0x6a, 0x80]);
+        assert_eq!(command(&mut host, 0xbf3f, &name), ok);
+    }
     assert_eq!(
         command(&mut host, 0xbf3f, &der::wrap(0x80, b"/invalid")),
         [0x6a, 0x80]
@@ -437,10 +487,11 @@ fn default_server_survives_restart_and_reset_clears_it() {
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
     open_isdr(&mut host);
-    let expected = der::wrap(
-        0xbf3c,
-        &[name, der::wrap(0x81, &[]), der::wrap(0x83, &[1; 20])].concat(),
-    );
+    let mut fields = [name, der::wrap(0x81, &[])].concat();
+    if vesta_card::RSP_V3 {
+        fields.extend(der::wrap(0x83, &[1; 20]));
+    }
+    let expected = der::wrap(0xbf3c, &fields);
     assert_eq!(
         command(&mut host, 0xbf3c, &[]),
         [expected.as_slice(), &[0x90, 0]].concat()
@@ -1079,6 +1130,22 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
         hex("9000")
     );
     assert_eq!(host.transmit(&hex("8010000003000080")), hex("9000"));
+    if !vesta_card::RSP_V3 {
+        assert_eq!(
+            switch(&mut host, 0xbf31, &next, true),
+            hex("bf310380017f9000")
+        );
+        assert_eq!(
+            host.db
+                .query_row("SELECT count(*) FROM notifications", [], |r| r
+                    .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+        drop(host);
+        std::fs::remove_file(path).unwrap();
+        return;
+    }
     assert_eq!(
         switch(&mut host, 0xbf31, &next, true),
         hex("bf3103800100910b")

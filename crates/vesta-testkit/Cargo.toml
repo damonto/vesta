@@ -3,6 +3,11 @@ name = "vesta-testkit"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["rsp-v2"]
+rsp-v2 = ["vesta-card/rsp-v2"]
+rsp-v3 = ["vesta-card/rsp-v3"]
+
 [dev-dependencies]
 vesta-ccid.workspace = true
 vesta-card.workspace = true

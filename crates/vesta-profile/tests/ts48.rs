@@ -1770,6 +1770,40 @@ fn int_arrays_restore_persistent_values_and_clear_transient_values() {
 }
 
 #[test]
+fn stripped_compact_counter_routes_local_and_cross_package_calls() {
+    let mut base = fixture("2.1_NoBERTLV");
+    let end = base.split_off(base.len() - 9);
+    base.extend(include_bytes!(
+        "../../vesta-testkit/fixtures/javacard/compact-counter.der"
+    ));
+    base.extend(end);
+    let mut image = install(&base).unwrap();
+    let (apps, files) = image.applet_files();
+    let [server, client] = apps else {
+        panic!("expected the counter and its client");
+    };
+    let session = vesta_profile::AppletSession {
+        writable_files: Some(&files),
+        ..vesta_profile::ApduTransport::T0.into()
+    };
+    for (delta, local_value, remote_value) in [
+        (7, [0, 21], [0, 1, 0, 21]),
+        (0xff, [0xff, 0xfd], [0, 0, 0xff, 0xfd]),
+    ] {
+        let local = [0x80, 0x40, delta, 0, 2];
+        assert_eq!(server.process(&local, false).unwrap(), local_value);
+        let mut remote = vec![0x80, 0x40, delta, 1, server.aid().len() as u8];
+        remote.extend_from_slice(server.aid());
+        remote.push(4);
+        let reply = client
+            .process_with_transport(&remote, false, session)
+            .unwrap();
+        assert_eq!(reply.completion, Ok(()));
+        assert_eq!(reply.data, remote_value);
+    }
+}
+
+#[test]
 fn independent_cap_calls_exported_scalar_service_and_relinks_on_reopen() {
     use vesta_profile::{ApduTransport, AppletSession};
 
@@ -5191,8 +5225,10 @@ fn instance_reservations_use_the_card_pool_only_until_deletion() {
             }
         }
         let mut limited = fixture.to_vec();
-        limited[pos + 6..pos + 8].fill(0);
+        limited[pos + 6..pos + 8].copy_from_slice(&[0, 1]);
         assert_eq!(install(&limited).err(), Some(Error::InsufficientMemory));
+        limited[pos + 6..pos + 8].fill(0);
+        assert!(install(&limited).is_ok());
     }
 }
 
