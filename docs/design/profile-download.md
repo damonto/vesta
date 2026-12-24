@@ -1,6 +1,6 @@
 # Download, installation and activation
 
-The reference scenario starts with an empty single-port card, an external LPA, a released test order and known USIM files. The LPA owns the ES9+ connection to the SM-DP+. It carries protected ES8+ messages to the eUICC through ES10 and the system reader. Installation and activation are separate operations.
+Start with an empty single-port card and a test order containing known USIM files. The local profile assistant (LPA) connects to the SM-DP+ over ES9+ and delivers the protected ES8+ messages to Vesta over ES10. Check installation by reading the Profile directory. Check activation separately by selecting the installed USIM and reading its files. [Linux download procedure](interoperability.md#controlled-download)
 
 | Step | Exchange | Observable result |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ The reference scenario starts with an empty single-port card, an external LPA, a
 
 ## Capability negotiation and installation policy
 
-[SGP.22 v3.1](../references/gsma/SGP.22-v3.1.md) §4.3 and Annex M distinguish the RSP version from the Profile Package versions. The [card](../../crates/vesta-card/src/es10.rs) reports RSP `lowestSvn` 2.1.0 and `highestSvn` 3.1.0. In EUICCInfo2, `baseProfilePackageVersion` stays at 2.3.1 for existing servers. The single entry in `additionalProfilePackageVersions` is 3.3.1 (`AF 05 04 03 03 03 01`). See the [Annex K installation results](tca-annex-k.md#reproduce-the-installation-checks) for coverage and exceptions.
+[SGP.22 v3.1](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf) §4.3 and Annex M distinguish the RSP version from the Profile Package versions. The [card](../../crates/vesta-card/src/es10.rs) reports RSP `lowestSvn` 2.1.0 and `highestSvn` 3.1.0. In EUICCInfo2, `baseProfilePackageVersion` stays at 2.3.1 for existing servers. The single entry in `additionalProfilePackageVersions` is 3.3.1 (`AF 05 04 03 03 03 01`). See the [Annex K installation results](tca-annex-k.md#reproduce-the-installation-checks) for coverage and exceptions.
 
 The [Linux configuration](../../crates/vesta-host/src/host/configuration.rs) sets `UICCCapability` to `7F BA FF FF` by default or `7F BE FF FF` with configured [EAP-MD5](sim-coverage.md#eap-md5) or [EAP-SIM](sim-coverage.md#eap-sim) credentials, in ASN.1 bit order, excluding the DER unused-bit count. Under the TCA 3.3.1 definition, bit 31 advertises IoT Minimal. Bit 30 advertises enhanced AKA. EF.eAKA selects enhanced resynchronisation per USIM using [TS 35.249 §§8–9](https://www.etsi.org/deliver/etsi_ts/135200_135299/135249/19.01.00_60/ts_135249v190100p.pdf).
 
@@ -21,17 +21,20 @@ For Milenage, the simulator follows the MSB-first bit numbering in §§5.1.2 and
 
 ### SCP11 and S16
 
-The acceptance target is the GP certificate format and the one-byte implementation option in Amendment F v1.3, the edition cited by SGP.22. BF20 controls SCP11c commands. The separately specified Amendment H ELF upgrade command is unavailable, including when the certificate lists an ELF upgrade prefix in `EF.8F`. [Normative reference and editions](../references/supporting/sgp22-normative-references.md) · [GP Amendment H](https://globalplatform.org/specs-library/globalplatform-technology-executable-load-file-upgrade-amendment-h-v1-1/)
+The Linux card accepts Profile Header services `scp11ac`, `scp11c-authorization-mechanism` and `s16mode` (tags `9A`–`9C`, capability bits 27–29). SGP.22 cites GP Amendment F v1.3, which specifies the GP certificate format and a one-byte implementation option. BF20 controls SCP11c commands in this edition. The SCP11a BF20 option appeared in v1.4. ELF upgrade is outside the simulator's command set. [Edition notes](../references/supporting/sgp22-normative-references.md) · [Amendment F](https://globalplatform.org/specs-library/secure-channel-protocol-11-amendment-f/)
 
-The Linux card accepts Profile Header services `scp11ac`, `scp11c-authorization-mechanism` and `s16mode` (tags `9A`–`9C`, capability bits 27–29). The independent USB/IP client uses a P-256 certificate chain and checks handshake receipts and protected responses for S8 and S16 with AES-128, AES-192 and AES-256. It verifies that BF20 permits the listed STORE DATA tag and rejects an unlisted tag. Replacing the allowlist invalidates the persistent OCE binding after restart, and the card rejects a repeated counter. [SCP11 client](../../crates/vesta-testkit/tools/check-scp11.py) · [SCP03 tests](../../crates/vesta-host/src/scp03.rs)
+| Capability | What the regression checks |
+| --- | --- |
+| Secure messaging | A P-256 peer verifies receipts and protected responses for S8 and S16 with AES-128, AES-192 and AES-256. Replacing the SCP11c allowlist invalidates the old OCE binding after restart. |
+| Content management | Only a committed applet survives restart. Cumulative deletion requires Global Delete privilege and the certificate prefix. An open selection on a second channel blocks self-deletion with `6985`. |
+| Key use and replacement | The applet exercises independent access conditions for agreement and data-encryption keys. SCP11a PUT KEY uses owner authentication and the authorized DEK. SCP11c rejects PUT KEY. |
+| CA-KLOC association | SAIP or authenticated STORE DATA associates a 1–16 byte identifier with an EC key. GET DATA (`80 CA 00 83`) resolves the identifier to its KID and KVN. The regression checks replacement and reopening. |
 
-The transaction test installs two applets in separate SCP11c transactions. After restart, only the committed applet can be selected. The cumulative DELETE test checks the Global Delete privilege and the certificate's `8E` prefix before removing a root domain and its child. The self-deletion test creates a domain over SCP11c, provisions its own SCP03 keys and reopens the database. A second logical channel selecting that domain blocks self-deletion with `6985`. Once the channel closes, DELETE returns a bare `9000` and the domain stays absent after restart. A domain created by SAIP cannot self-delete. Run the client with the public fixtures and pySim using `python3 crates/vesta-testkit/tools/check-scp11.py --vesta target/debug/vesta --lab "$VESTA_TEST_LAB"`. [Amendment F second public review, Annex B](https://globalplatform.org/wp-content/uploads/2021/06/GPC_2.3_F_SCP11_v1.2.1.5_Public_Review_2.pdf#page=59)
+With the public fixtures and pySim available, run the independent USB/IP client from the repository root. [SCP11 client](../../crates/vesta-testkit/tools/check-scp11.py) · [Registry APDU tests](../../crates/vesta-card/src/security_domain/registry_tests.rs)
 
-The selected SD and its associated applet apply Key Access Conditions `00`, `01`, and `02` to the agreement key and the data-encryption key separately. A provisioned AES Key-DEK uses KID `12` (SCP11a) or `16` (SCP11c) with the agreement key’s KVN. Without that slot, the caller uses the negotiated S-DEK. The applet test compares encryption and decryption with pySim, checks the two directional usage qualifiers, and checks that a denied operation leaves the session active. [USB/IP applet test](../../crates/vesta-testkit/tools/check-scp11.py)
-
-For SCP11a, PUT KEY P1 selects the SCP03 key version to replace. The SD requires owner authentication and unwraps the new component with its authorized DEK. A non-owner needs a management token for delegated content operations under GPCS §9.1.3.2. SCP11c rejects PUT KEY under §4.6. The separate SCP11a BF20 option in the second options byte was introduced in v1.4. [Amendment F release history](https://globalplatform.org/specs-library/secure-channel-protocol-11-amendment-f/) · [USB/IP key replacement test](../../crates/vesta-testkit/tools/check-scp11.py)
-
-Security Domains accept a CA-KLOC identifier of 1–16 bytes for a provisioned named-curve EC public key (KID `10` or `20`–`2F`). The issuer can set the association through SAIP `ApplicationInstance.processData` or authenticated BER-TLV STORE DATA. GET DATA (`80 CA 00 83`) takes `A6 {42 identifier}` and returns `83 {KID KVN}`. Replacing the identifier for a key retires its previous name. A Linux USB/IP test used pySim SCP03 to provision and replace the identifier, then reopened the card to verify the new association. [GP Amendment F v1.2 §§6.3 and 6.9](https://globalplatform.org/wp-content/uploads/2017/09/GPC_2_3_F_SCP11_v1.2_PublicRelease.pdf#page=35) · [APDU regression](../../crates/vesta-card/src/security_domain/registry_tests.rs)
+```sh
+python3 crates/vesta-testkit/tools/check-scp11.py --vesta target/debug/vesta --lab "$VESTA_TEST_LAB"
+```
 
 ### RSP capabilities
 

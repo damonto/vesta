@@ -1,26 +1,15 @@
 # Architecture
 
-Vesta implements a consumer eUICC in Rust. An external LPA talks to the SM-DP+ over ES9+ and to the card over PC/SC. The Linux host exports a virtual USB CCID reader over USB/IP. The card core sees power, reset and APDU events, so the same code can run in software tests and on targets that supply their own backend.
+An external local profile assistant (LPA) connects to the SM-DP+ over ES9+. On Linux it reaches Vesta through PC/SC, the system CCID driver and an imported USB/IP device. The workspace divides responsibility at two Rust interfaces.
 
-```text
-SM-DP+  <-- ES9+ -->  LPA
-                       |
-                     PC/SC
-                       |
-               system CCID driver
-                       |
-                  virtual USB
-                       |
-                  vesta-ccid
-                       |
-                ReaderCard events
-                       |
-                  vesta-card ---- vesta-profile
-                       |
-                  CardBackend
-                       |
-                  vesta-host ---- SQLite
-```
+| Component | Input | Responsibility |
+| --- | --- | --- |
+| `vesta-ccid` | USB/IP transfers and CCID frames | Reader descriptors, power events and APDU transport through `ReaderCard` |
+| `vesta-card` | Reader events and command APDUs | Card state, ports, logical channels and command dispatch |
+| `vesta-profile` | Profile Elements, CAP components and applet calls | Installed files, application objects and Java Card execution |
+| `vesta-host` | CLI configuration and requests for `CardBackend` services | Test identities, host services, SQLite transactions and reopening |
+
+The host supplies the card implementation to the reader. Card and Profile tests can exercise the same command handlers without attaching a USB device.
 
 ## Trace an APDU
 

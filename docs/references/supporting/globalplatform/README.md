@@ -1,6 +1,6 @@
 # GlobalPlatform references
 
-Use the edition referenced by the containing specification. SGP.22 and ETSI TS 102 226 use different revisions of Amendment E. SGP.22 §2.6.4 defines the RSP-specific binding and protection of the Bound Profile Package. [GlobalPlatform specification library](https://globalplatform.org/specs-library/)
+Choose the edition from the specification that cites it. For example, SGP.22 v3.1 cites Amendment E v1.0, while ETSI TS 102 226 v17.2.0 cites v1.0.1. For the binding and protection of an RSP Bound Profile Package, use SGP.22 §2.6.4. [GlobalPlatform specification library](https://globalplatform.org/specs-library/)
 
 | Citing specification | Reference | Source |
 | --- | --- | --- |

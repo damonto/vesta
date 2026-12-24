@@ -1,6 +1,8 @@
 # eCAT sessions
 
-Vesta supports ordinary encapsulated CAT sessions and an opt-in subset of class x. The card API authenticates protected messages with AES-128 CMAC truncated to eight bytes. It can also encrypt the encapsulated TLVs with AES-128 CBC. Full class x interoperability remains unverified.
+An ordinary encapsulated CAT session needs no endpoint configuration. For a protected session, bind one application and client to a pre-shared key before power-on. Linux users can supply the binding to the [reader CLI](#linux-reader). Embedders can configure it through the card API below.
+
+Both protected modes authenticate messages with an AES-128 CMAC truncated to eight bytes. Encrypted mode also protects the encapsulated TLVs with AES-128 CBC. The tested exchanges cover a subset of class x.
 
 ## Configure a protected endpoint
 
@@ -11,7 +13,7 @@ Add the Profile to the card and choose one [endpoint configuration](../../crates
 | `Card::configure_ecat_encrypted` | `04 04` | AES-128 CBC and CMAC |
 | `Card::configure_ecat_integrity` | `00 04` | CMAC only, with visible contents |
 
-The encrypted endpoint requires both algorithms throughout negotiation. Both peers must agree in advance on ISO 7816 padding (`80` followed by zeroes through the next block boundary, including a full padding block for aligned inputs). TS 102 223 §8.99 leaves the padding to the method agreed with the client. Vesta uses the zero initial chaining value specified by [TS 102 225 §5.1.2](../references/supporting/sources/etsi-ts-102225-v17.0.0.pdf). The card verifies the MAC before decrypting each incoming list. The Profile response MAC covers only the client identity TLV as specified in TS 102 223 §8.100.
+The encrypted endpoint requires both algorithms throughout negotiation. Both peers must agree in advance on ISO 7816 padding (`80` followed by zeroes through the next block boundary, including a full padding block for aligned inputs). TS 102 223 §8.99 leaves the padding to the method agreed with the client. Vesta uses the zero initial chaining value specified by [TS 102 225 §5.1.2](https://www.etsi.org/deliver/etsi_ts/102200_102299/102225/17.00.00_60/ts_102225v170000p.pdf). The card verifies the MAC before decrypting each incoming list. The Profile response MAC covers only the client identity TLV as specified in TS 102 223 §8.100.
 
 Supply the Profile's `wire_iccid()`, the AID of an installed application directory or applet, the terminal identifier, a client name and a dedicated, randomly generated 32-byte pre-shared key. The embedding must use `transmit_with` and provide cryptographically secure randomness through [`CardBackend::random_bytes`](../../crates/vesta-card/src/backend.rs).
 
@@ -42,11 +44,11 @@ Keep `client.tsv` private to the service account. Supply one UTF-8 row without a
 
 The file is read once. Provision the same fresh key on the client and in the file for each server invocation. The database stores neither the endpoint nor its key usage count. Starting without the option enables ordinary eCAT. Remove the file when retiring the endpoint.
 
-To exercise both suites, build the host and prepare the [public fixtures](../../README.md#run-all-tests-with-public-fixtures). With Python assertions enabled and `cryptography` installed, run the [independent client](../../crates/vesta-testkit/tools/check-secure-ecat.py) from the repository root.
+To exercise both suites, build the host and prepare the [public fixtures](../../README.md#run-all-tests-with-public-fixtures). Set `VESTA_TEST_LAB` to the prepared lab directory. With Python assertions enabled and `cryptography` installed, run the [independent client](../../crates/vesta-testkit/tools/check-secure-ecat.py) from the repository root.
 
 ```sh
 cargo build --locked -p vesta-host
-python3 crates/vesta-testkit/tools/check-secure-ecat.py --vesta target/debug/vesta --lab "$lab_parent/lab"
+python3 crates/vesta-testkit/tools/check-secure-ecat.py --vesta target/debug/vesta --lab "$VESTA_TEST_LAB"
 ```
 
 The independent client passed both suites through the Linux host's loopback USB/IP CCID reader using the [SGP.23 regression build](sgp23-card-cases.md#sequence-reports). It enabled the TS.48 USIM, verified the protected Profile exchange and interrupted a live encrypted channel. After reopening the same database with fresh keys, it verified rejection of the old messages, fresh handshakes and authenticated closure. The client connected directly to the exported reader.
@@ -66,4 +68,4 @@ The [APDU tests](../../crates/vesta-card/tests/secure_ecat.rs) use independent f
 
 ## References
 
-The lifecycle and key derivation follow [ETSI TS 102 484 §§5.1.4.5, 7, 11 and 12](https://www.etsi.org/deliver/etsi_ts/102400_102499/102484/11.02.00_60/ts_102484v110200p.pdf). For message formats and MAC coverage, see [ETSI TS 102 223 §§6.6.42–43, 6.8, 7.5.20, 7.9, 8.15 and 8.98–102](../references/supporting/sources/etsi-ts-102223-v17.7.0.pdf). For SA templates, see [TS 102 221 §11.1.20](../references/supporting/sources/etsi-ts-102221-v17.4.0.pdf) and the [CAT tag assignments](../references/supporting/sources/etsi-ts-101220-v17.1.0.md).
+The lifecycle and key derivation follow [ETSI TS 102 484 §§5.1.4.5, 7, 11 and 12](https://www.etsi.org/deliver/etsi_ts/102400_102499/102484/11.02.00_60/ts_102484v110200p.pdf). For message formats and MAC coverage, see [ETSI TS 102 223 §§6.6.42–43, 6.8, 7.5.20, 7.9, 8.15 and 8.98–102](https://www.etsi.org/deliver/etsi_ts/102200_102299/102223/17.07.00_60/ts_102223v170700p.pdf). For SA templates, see [TS 102 221 §11.1.20](https://www.etsi.org/deliver/etsi_ts/102200_102299/102221/17.04.00_60/ts_102221v170400p.pdf) and the [CAT tag assignments](https://www.etsi.org/deliver/etsi_ts/101200_101299/101220/17.01.00_60/ts_101220v170100p.pdf).

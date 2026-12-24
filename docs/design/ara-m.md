@@ -1,6 +1,13 @@
 # Access rules on Linux
 
-Open a logical channel and select ARA-M by its AID `A00000015141434C00`. When a card-wide policy is configured, every port serves that policy, including ports with no enabled Profile. Otherwise each port exposes the ARA-M of its enabled Profile, if present. Disabling or switching the Profile ends the selection. Select ARA-M again after a switch.
+Select the Access Rule Application Master (ARA-M) by AID `A00000015141434C00` on a logical channel. The rules a client reads depend on where the policy was installed.
+
+| Policy source | Ports that expose the rules |
+| --- | --- |
+| Card-wide OMAPI override | Every port, including ports with no enabled Profile |
+| ARA-M installed in a Profile | The port on which that Profile is enabled, when no override is configured |
+
+Select ARA-M again after switching Profiles. Disabling the selected Profile also ends the selection.
 
 ## Configure a card-wide OMAPI policy
 
@@ -20,7 +27,7 @@ Attach the exported reader using the [Linux USB/IP instructions](../../crates/ve
 python3 crates/vesta-testkit/tools/check-ara.py crates/vesta-testkit/fixtures/ara-omapi-policy.ber --page-size 12
 ```
 
-Readers can also request a specific reference with FF50 and fetch subsequent pages with FF60. Card-wide rules are read-only over APDU. Reimporting identical rules preserves the refresh tag. Importing the three bytes `FF4000` publishes an empty card-wide policy on every port. To expose each port's Profile rules again, stop the host and run `vesta ara-card-import card.db --remove`. [GlobalPlatform SE Access Control v1.1, chapter 4](../references/supporting/globalplatform/GPD-SPE-013-v1.1.pdf) · [OMAPI v3.3, chapter 8](../references/supporting/globalplatform/GPD-SPE-075-v3.3.md#8-access-control)
+Readers can also request a specific reference with FF50 and fetch subsequent pages with FF60. Card-wide rules are read-only over APDU. Reimporting identical rules preserves the refresh tag. Importing the three bytes `FF4000` publishes an empty card-wide policy on every port. To expose each port's Profile rules again, stop the host and run `vesta ara-card-import card.db --remove`. [GlobalPlatform SE Access Control v1.1, chapter 4](https://globalplatform.org/wp-content/uploads/2014/10/GPD_SE_Access_Control_v1.1.pdf) · [OMAPI v3.3, chapter 8](https://globalplatform.org/wp-content/uploads/2016/11/GPD_Open_Mobile_API_Spec_v3.3_PublicRelease.pdf)
 
 Rust hosts can pass a validated `CardAraPolicy` to `Card::set_card_ara`. Replacing an existing card-wide policy keeps ARA-M selected. A reader partway through FF40 or FF50 receives `6984` on its next FF60 after negotiating SEAC 1.1, or `6985` in legacy mode. It can restart the query on the same channel. Adding or removing the override changes the selected application, so the reader must select ARA-M again.
 

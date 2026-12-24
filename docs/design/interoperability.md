@@ -1,6 +1,10 @@
 # Linux interoperability
 
-The recorded Linux runs used an independent LPA through USB/IP, the kernel `vhci_hcd` driver, libccid and pcsc-lite. Start with a fresh database for each order. Record the client versions, EID, ICCID, notification sequence numbers and Profile state before and after reopening the same database.
+The Linux download tests use an independent local profile assistant (LPA), pcsc-lite, libccid and the kernel `vhci_hcd` driver. For a first run, follow the [controlled download](#controlled-download). To check persistence with a second client, use the [cold reattachment harness](#repeat-installation-and-cold-reattachment).
+
+## Recorded results
+
+Each row describes a previous run. When repeating one, start with a fresh database and record the client versions, EID, ICCID, notification sequence numbers and Profile state before and after reopening.
 
 | Scenario | Recorded result |
 | --- | --- |
@@ -9,7 +13,8 @@ The recorded Linux runs used an independent LPA through USB/IP, the kernel `vhci
 | Google SAIP2.1_NoBERTLV | InitiateAuthentication rejected the proposed Variant O NIST CI before receiving a Matching ID. The service returned `Failed / 8.8.2 / 3.1`. |
 | Reader transport | The Linux stack negotiated T=0 and T=1. Recorded low-level probes covered endpoint halt and clear, CCID ABORT sequencing, slot status and subsequent transfer. |
 | Card-wide ARA-M on an empty card | Through USB/IP and PC/SC T=1, scriptor negotiated SEAC 1.1 and read the 55-byte OMAPI rule in five pages. The bytes matched the imported FF40 file and two DF20 reads returned the same refresh tag. [Reproduce this check](ara-m.md#configure-a-card-wide-omapi-policy) |
-| Other hosts and certification | Native reader enumeration on Windows and macOS, physical SE acceptance and complete SGP.23 conformance require separate runs. |
+
+Native reader enumeration on Windows and macOS, physical SE validation and complete SGP.23 conformance remain unverified.
 
 Additional clients connected directly to the Linux loopback USB/IP CCID reader. The SGP.23 runner exercised all four port modes on one host binary. The independent eCAT client verified encrypted and integrity-only sessions across database reopening on that same binary. [SGP.23 results](sgp23-card-cases.md#sequence-reports) · [eCAT client and procedure](ecat.md#linux-reader)
 
@@ -34,11 +39,11 @@ target/debug/vesta serve "$lab/card.db" --listen-address 127.0.0.1:3240 \
   --identity-dir "$lab/identity" --smdp-address 127.0.0.1:18443
 ```
 
-Attach the exported reader, then run the following from the repository root. The wrapper starts the client with an isolated PC/SC instance. [Linux reader setup](../../crates/vesta-ccid/README.md)
+Attach the exported reader, then run the following from the repository root. Set `lab` to the prepared lab directory in this terminal. The wrapper starts the client with an isolated PC/SC instance. [Linux reader setup](../../crates/vesta-ccid/README.md)
 
 ```sh
 python3 crates/vesta-ccid/tools/pcsc-client.py python3 crates/vesta-testkit/tools/lpac-https.py \
-  --ca /tmp/vesta-lab/smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem \
+  --ca "$lab/smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem" \
   --server 127.0.0.1:18443 -- lpac profile download -s 127.0.0.1:18443 -m VESTA
 ```
 
@@ -60,12 +65,12 @@ target/debug/vesta serve "$lab/public.db" --listen-address 127.0.0.1:3240 \
   --identity-dir "$lab/sysmocom-identity" --smdp-address smdpp.test.rsp.sysmocom.de
 ```
 
-After attachment, download with lpac. Read the notification list on this card to obtain the sequence numbers for delivery.
+After attachment, set `lab` to the prepared lab directory in the client terminal and download with lpac. Read the notification list on this card to obtain the sequence numbers for delivery.
 
 ```sh
 server=smdpp.test.rsp.sysmocom.de
 pcsc() { python3 crates/vesta-ccid/tools/pcsc-client.py "$@"; }
-lpa_https() { pcsc python3 crates/vesta-testkit/tools/lpac-https.py --ca /tmp/vesta-lab/ci.pem --server "$server" -- lpac "$@"; }
+lpa_https() { pcsc python3 crates/vesta-testkit/tools/lpac-https.py --ca "$lab/ci.pem" --server "$server" -- lpac "$@"; }
 lpa_https profile download -s "$server" -m TS48v2_SAIP2.1_NoBERTLV
 pcsc lpac notification list
 ```
@@ -78,15 +83,15 @@ The Linux harness creates a private run directory, provisions a fresh database p
 
 To include the PPR2 policy order, start the test server wrapper from the prepared lab with a Python environment containing pySim. Run this command from the repository root in its own terminal.
 
-~~~sh
+```sh
 repo="$PWD"
 lab=/tmp/vesta-lab
 (cd "$lab" && python "$repo/crates/vesta-testkit/tools/smdpp-ppr2.py" /path/to/osmo-smdpp.py)
-~~~
+```
 
 In a second terminal, point the harness at the release binary, the prepared lab and the independent reader client. The public identity and CA below come from the sysmocom setup above.
 
-~~~sh
+```sh
 cargo build --locked --release -p vesta-host
 lab=/tmp/vesta-lab
 python3 crates/vesta-testkit/tools/check-linux.py \
@@ -94,7 +99,7 @@ python3 crates/vesta-testkit/tools/check-linux.py \
   --euicc-go-reader "$PWD/target/euicc-go-reader" \
   --public-identity "$lab/sysmocom-identity" --public-ca "$lab/ci.pem" \
   --deny-ppr2 controlled-gp-state controlled-array-logic controlled-ppr2 sysmocom
-~~~
+```
 
 Use the single order selector `local` for all controlled orders. Use distinct export ports for concurrent harness processes. To check notification delivery against server-side session closure, capture the wrapper's output and pass the file with `--peer-log`. Supply `--signing-identity` to validate the signing certificate as well. [Controlled order checks](../../crates/vesta-testkit/tools/check-controlled.py)
 
@@ -102,7 +107,7 @@ Use the single order selector `local` for all controlled orders. Use distinct ex
 
 From the Vesta repository, build both binaries and prepare a fresh lab as described above. Use a Python environment with pySim and its osmo-smdpp server dependencies, and the Linux USB/IP and PC/SC setup used by check-linux.py. Set PYSIM to the absolute path of the pySim checkout. The recorded run used pySim revision `aa5048dd4e9370f1524099bf750d372ac9b601b5`.
 
-~~~sh
+```sh
 cargo build --locked -p vesta-host
 (cd ../euicc-go && go build -o /tmp/euicc-v31 ./cmd/euicc)
 python3 crates/vesta-testkit/tools/check-euicc-go-v3.py \
@@ -110,7 +115,7 @@ python3 crates/vesta-testkit/tools/check-euicc-go-v3.py \
   --identity "$lab/ov3-card/identity" --test-profile "$lab/smdpp-data/upp/VESTA.der"
 PYTHONPATH="$PYSIM" python crates/vesta-testkit/tools/check-euicc-peer.py \
   --euicc /tmp/euicc-v31 --vesta target/debug/vesta --lab "$lab" --pysim "$PYSIM"
-~~~
+```
 
 | Scenario | Checks |
 | --- | --- |

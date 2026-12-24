@@ -1,44 +1,41 @@
-# SAIP installer coverage
+# vesta-profile
 
-The installer accepts SAIP 2.1 and 2.3, including the four archived TS.48 V2 packages. Version 3.2 orders exercise BER-TLV personalization and the second editions of the TELECOM, USIM, optional USIM and optional ISIM templates. Installation validates the Profile Header, unique PE identifiers, mandatory services and template identifiers before applying EF personalization. It requires exactly one End at the end of the package and reads the installed ICCID from EF.ICCID. The host compares this value with the SM-DP+ metadata. Consumer Profile policy comes from ES8+.StoreMetadata under SGP.22 §4.4.2. The optional M2M header policy field has no effect.
+`vesta_profile::install` takes the DER bytes of an unprotected SAIP Profile Package and returns an in-memory `InstalledProfile`. The crate builds the file tree, personalizes applications and links supported Java Card CAPs. It uses `core` and `alloc`. During an RSP download the host checks the installed EF.ICCID against the SM-DP+ metadata, applies ES8+.StoreMetadata policy and persists the profile. [Installer](src/lib.rs) · [Download procedure](../../docs/design/profile-download.md)
 
-## Personalization
+## Package acceptance
 
-| Profile element | Installer and runtime behavior |
+A package needs a valid header, unique Profile Element identifiers and exactly one End element in the final position. The installer checks the services, file templates and applet libraries that the package requires. SAIP 2.x and 3.x encode the minor version as a UInt8. To decide whether a specific package will install, check its required elements and templates alongside the version. [Annex K installation results](../../docs/design/tca-annex-k.md)
+
+| Input | Installer behavior |
 | --- | --- |
-| CAT-TP | The MNO-SD can set maximum SDU and PDU lengths for both directions through catTpParameters. The installer validates both UInt16 values and rejects these parameters on other security domains. [TCA v3.2 §8.6.7](https://trustedconnectivityalliance.org/wp-content/uploads/2021/07/eUICC-Profile-Package-v3.2.zip) |
-| Files | MF, CD, TELECOM, USIM, ISIM, CSIM, PHONEBOOK, GSM-ACCESS, EAP, DF-5GS, DF-SAIP, DF-SNPN, DF-5GPROSE and their optional templates create default files or the files explicitly listed by the PE, according to the template. Instance FCPs and templates determine FID, structure, SFI, size, record length, access rules and fill values. The installer supports doNotCreate, fillFileOffset, fillFileContent, C1 fill and C2 repeat. |
-| Generic File Management | GFM follows filePath, creates DFs and EFs, applies content at the specified offsets and resolves DF and EF links. Temporary ADF FIDs resolve during installation. At runtime, select the application by AID or address the current application through 7FFF. A link shares its target's contents and retains its own FID, SFI and access rules. |
-| AKA, CDMA and security domains | The installer retains complete personalization records. The host uses the AKA configuration for supported algorithms. New CDMA parameters must meet the field, length, CSIM ownership and uniqueness rules of TCA §8.4.3. |
-| Remote Application Management | Security domain installation parameters carry TAR and MSL in EA/80 or EF/CA format. Installation checks for conflicting RAM and RFM addresses. Registry queries, locking and applet installation using a dedicated TAR have been exercised over Linux PC/SC. [Card interface](../../docs/design/card-api.md) |
-| Remote File Management | Installation validates the instance AID, TARs, security domain and MF/ADF access domains. With no explicit TAR, addressing uses bytes 13 through 15 of the instance AID. The GP registry exposes installed instances. The Linux host runs scripts over protected SMS-PP, cell broadcast, USSD and PUSH-initiated CAT-TP, enforcing the instance's file access domain. [Interoperability](../../docs/design/interoperability.md) |
-| PIN and PUK | The card builds per-Profile and per-application PIN configurations from retained PEs, implements the five PIN management APDUs and persists retry counts. [Card interface](../../docs/design/card-api.md) |
-| Applications | PE-Application can instantiate the built-in ARA-M and apply F0 personalization rules, or link a supported compact CAP from loadBlockObject and install a Java Card applet under its instance AID. [ARA-M](../../docs/design/ara-m.md) · [Java Card](../../docs/design/java-card.md) |
-| Unrecognized elements | An unknown mandated PE fails the entire package. The installer checks the bounds of an unknown optional PE and skips it. |
+| Unknown Profile Element | Reject a mandated element. Check the bounds of an optional element before skipping it. |
+| Unsupported file template | Abort on MF, DF.CD, DF.TELECOM or base IoT. Report a warning for other unsupported optional templates. |
+| File templates and Generic File Management | Create and personalize DFs and EFs. Each linked file has its own FID, SFI and access rules and shares its target's contents. |
+| Security domains, RAM and RFM | Validate TARs and access domains. An RFM instance with no explicit TAR uses bytes 13–15 of its AID. CAT-TP limits belong to the MNO-SD. |
+| PINs and network credentials | Create profile- and application-specific records. Runtime coverage varies by service, including USIM MBMS. [SIM application coverage](../../docs/design/sim-coverage.md) |
+| PE-Application | Personalize the built-in ARA-M or install a supported compact CAP under the supplied instance AID. [Access rules](../../docs/design/ara-m.md) · [Java Card runtime](../../docs/design/java-card.md) |
 
-Selecting an enabled CSIM clears EF.ME3GPDOPC so the terminal can record its packet data capability during initialization (C.S0065-C §§5.2.39 and 7.1.1.2). CSIM supports writing the terminal identity, 3G Access AKA and packet data authentication. EAP AKA requires the independent WLAN Root Key in C.S0023-C §4.4.4. PE-CDMAParameter supplies the CAVE A-Key, SSD and packet data shared secrets. OTASP RKP provisions service root keys under C.S0016-D §3.3.10 and C.S0023-C §4.5.16. Linux also supports operator provisioning of WLAN MILENAGE credentials by CSIM AID under C.S0065-C Annex E, separately from SAIP, and persists SQN_MS.
+## Edition-dependent file defaults
 
-Linux tests cover CAVE, SSD updates, OTAPA SPASM and permanent NAM locking. OTASP revision 2 A-key updates, revision 3 joint rotation and revision 4 3G Root Key updates take effect at COMMIT. NAAs sharing a key under TCA §8.4.2 use the rotated K and retain their individual sequence number mappings. Revision 6 IMS, BCMCS and WLAN service root keys are stored per CSIM AID. Tests exercised the new WLAN credentials through EAP AKA and cold reattachment, and exercised the IMS key and OTASP secure mode with an independent peer and cold reattachment. BCMCS service use and UMAC with a configured UAK still require acceptance testing.
+An instance FCP can override template defaults. The following differences affect what a terminal reads after installation. [Templates](src/templates.rs) · [File tests](tests/ts48.rs) · [Cold reopen tests](../vesta-host/src/restart_tests/profile_templates.rs)
 
-## Template editions and fixtures
+| Template | Effect |
+| --- | --- |
+| CSIM and optional CSIM | SAIP 2.x accepts both editions. Edition 2 changes the default EF.ARR records for EF.SP and EF.MAXPUZL. |
+| DF.5GS | Edition 2 creates 57-byte NAS security context records. Edition 3 uses 62 bytes and defaults to two records. Edition 4 retains this layout and changes the EF.Routing_Indicator default to `F0FF0000`. |
+| Optional USIM, DF.SNPN and DF.5G_ProSe | Optional USIM edition 3 uses eight-byte EF.OPL records and can create a one-byte EF.eAKA. SAIP 3.x supports the SNPN and 5G ProSe directories under USIM. |
+| IoT Minimal Profile | PE-IoT supplies MF and USIM defaults. The header initializes EF.ICCID. RID and PIX form the USIM AID in EF.DIR. PE-OPT-IoT creates optional USIM, 5GS and SAIP files. |
 
-- **CSIM.** SAIP 2.x accepts the second-edition CSIM and optional CSIM templates under TCA v3.2 §9.7 (OIDs 2.23.143.1.2.10.2 and 2.23.143.1.2.11.2). The default EF.ARR record changes from 2 to 5 for EF.SP and from 5 to 2 for EF.MAXPUZL. An explicit instance FCP overrides the default. Tests use both editions of PE-by-Template-1 for CSIM ADF and OPT-CSIM from TCA v3.3.1.2, independently encoded with pySim. They check the application directory, the link to EF.ARR under MF, the service table and EF.EST. [Vectors](../vesta-testkit/fixtures/tca) · [File tests](tests/ts48.rs)
-- **DF.5GS.** Editions 2 and 3 (OIDs ending in .13.2 and .13.3 under 2.23.143.1.2) support BER-TLV EF.URSP and transparent EF.TN3GPPSNN. Both NAS security context EFs default to one 57-byte record in edition 2 and two 62-byte records in edition 3. A Profile without UST service 136 can specify a 62-byte file to create a single edition 3 record. [Templates](src/templates.rs) · [Restart tests](../vesta-host/src/restart_tests/profile_templates.rs)
-- **Optional USIM and DF.5GS in SAIP 3.x.** Optional USIM edition 3 (.5.3) retains eight-byte EF.OPL records and can create a one-byte EF.eAKA. DF.5GS edition 4 (.13.4) retains the edition 3 NAS context layout, changes the default EF.Routing_Indicator to F0FF0000 and supports FIDs 4F0D–4F11, 4F15 and 4F16. The controlled-usim33 order uses independently encoded OPT-USIM-by-Template-8-v3 and 5GS-by-Template-4-v4. Five instance FCPs explicitly give file type and FID to accommodate pySim field names in the SM-DP+. Host regressions also use the original DER. [TCA test package](../vesta-testkit/fixtures/standards/tca-profile-tests-v3.3.1.2.zip)
-- **DF.SNPN and DF.5G_ProSe.** SAIP 3.x creates these directories under USIM using OIDs 2.23.143.1.2.15 and 2.23.143.1.2.16. The DER fixtures use pySim encodings of PE-SNPN-by-Template-1 and PE-5G-PROSE-by-Template-1.
-- **IoT Minimal Profile.** The installer initializes EF.ICCID from the header and writes the USIM AID, assembled from RID and PIX, to EF.DIR. PE-IoT supplies default MF and USIM files and access rules. PE-OPT-IoT creates optional USIM, 5GS and SAIP files. The controlled-iot order uses seven PEs from TCA §8.2.13.2, with the sample's keyCompontents spelling encoded as keyComponents. Tests verify default PIN1 enablement, local PIN verification, initially blocked ADM1, and persistence of EF.FPLMN and PIN1 enablement after cold reopen. [Complete DER](../vesta-testkit/fixtures/tca/iot-5gs.der)
-- **Directory links.** Both 14-element Consumer packages in TCA v3.3.1.2 §8.2.3.9 omit M2M connectivityParameters as specified in §6.14.1. Profile-Header-6 requires dfLink. DF CD (7F11) and its link 7FA1 under MF retain separate FIDs and EF.ARR references and share the contents of their three child EFs. Linux advertises BER-TLV files and DF links in EUICCInfo2 uiccCapability bits 19 and 20.
+## Recovery
 
-## Validation and recovery
+On reopen, the host relinks the original package, applies committed file updates and GlobalPlatform records, then restores the VM snapshots. Relinking skips applet installers so that secrets and objects created at install time survive a restart. SGP.22 §3.4.3 reserves MF/EF.ENV-CLASSES (`2F07`) for the eUICC. Installation ignores package edits to this file and recovery rejects stored overrides. The same FID under another directory follows ordinary personalization rules. [Recovery implementation](src/recovery.rs) · [Factory file tests](../vesta-host/src/restart_tests/factory_config.rs)
 
-SGP.22 §3.4.3 reserves EF.ENV-CLASSES (2F07 under MF) for the eUICC. Installation ignores template and GFM definitions, links and fills targeting this file. Reopen rejects Profile records that would override its contents or state. The same FID under another DF follows normal personalization and recovery rules. [Specification](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf) · [Restart regression](../vesta-host/src/restart_tests/factory_config.rs)
+## Test the installer
 
-Unsupported template OIDs or versions for MF, DF.CD, DF.TELECOM or the base IoT template abort installation. Other optional file templates produce a warning and are skipped. Reopen applies the same rules to the stored UPP. For base IoT the installer follows disposition A in TCA v3.3.1 §8.11. Test requirement RQ8.1.11.20k differs for a PE-IoT without mandated. [Template disposition tests](tests/tca_responses.rs)
+Install Info-ZIP `unzip` so the tests can read the four archived TS.48 v2 packages. Run from the workspace root.
 
-SAIP 2.x and 3.x parse minor-version as UInt8. Required services, file templates, PEs and library dependencies determine compatibility. eUICC-Mandatory-AIDs uses the CAP import library table, with Profile versions ordered major then minor. The controlled interface order includes the framework 1.4 and java.lang 1.0 dependencies of Consumer Profile-Header-16. Regressions cover the unknown library and wrong major version in Header-14 and Header-15.
+```sh
+cargo test --locked -p vesta-profile
+```
 
-Each of multiple-usim, multiple-isim and multiple-csim requires the corresponding base NAA service (TCA §8.2). Linux advertises all three capabilities in EUICCInfo2. CSIM user programming sessions are stored by AID. Changing a NAM lock through a shared file invalidates all pending sessions that reference that file. [Multi-application restart tests](../vesta-host/src/restart_tests/network_apps.rs)
-
-Successful installation establishes the state described above. Some mandatory elements currently retain personalization data for future runtime support. Installations preserve USIM service 69 and any supplied EF.MSK and EF.MUK. The header may require USIM MBMS, USIM GBA or ISIM GBA. SQLite stores the original UPP and committed EF contents for recovery. Persistent files and in-memory personalization records may contain test keys.
-
-With Info-ZIP unzip installed, run `cargo test --locked -p vesta-profile` to exercise all four archived DER packages, unsupported mandatory PEs, duplicate identifiers and missing or corrupt End elements. [Card-side SELECT and READ](../../docs/design/card-api.md)
+For individual acceptance and rejection cases, see the [TCA response tests](tests/tca_responses.rs) and their [fixtures](../vesta-testkit/fixtures/tca).

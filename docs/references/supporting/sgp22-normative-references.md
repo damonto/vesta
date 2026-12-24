@@ -1,6 +1,6 @@
 # SGP.22 v3.1 normative references
 
-This inventory follows the 97 numbered references in SGP.22 v3.1 §1.7.1. The source review checked 82 references against publisher documents. Eleven specified editions remained outstanding and GSMA marks four numbers void. Filenames record the editions used by the review. Some references cover more than one artifact. For example, reference 88 includes two releases of TS 31.130. [SGP.22 v3.1](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.docx) · [Supporting specifications](README.md)
+This inventory follows the 97 numbered references in SGP.22 v3.1 §1.7.1. The source review checked 82 references against publisher documents. Eleven specified editions remained outstanding and GSMA marks four numbers void. Filenames identify the artifacts used in the review. Obtain the corresponding edition from the listed publisher or the [GSMA](../gsma/README.md) and [GlobalPlatform](globalplatform/README.md) indexes. Some references cover more than one artifact. For example, reference 88 includes two releases of TS 31.130. [SGP.22 v3.1](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.docx) · [Supporting specifications](README.md)
 
 | Ref. | Specification | Source review | Reviewed artifact or publisher |
 | --- | --- | --- | --- |
@@ -23,7 +23,7 @@ This inventory follows the 97 numbered references in SGP.22 v3.1 §1.7.1. The so
 | 17 | RFC 5280 | Reviewed | `rfc5280.txt` · [Publisher source](https://www.rfc-editor.org/rfc/rfc5280.txt) |
 | 18 | RFC 5639 | Reviewed | `rfc5639.txt` · [Publisher source](https://www.rfc-editor.org/rfc/rfc5639.txt) |
 | 19 | RFC 793 | Reviewed | `rfc793.txt` · [Publisher source](https://www.rfc-editor.org/rfc/rfc793.txt) |
-| 20 | ANSSI FRP256V1 (2011) | Reviewed | `anssi-frp256v1-2011.xml` · `anssi-frp256v1-2011.der` · [Publisher source 1](https://www.legifrance.gouv.fr/jorf/id/JORFTEXT000024668816) · [Publisher source 2](https://www.legifrance.gouv.fr/download/pdf?id=QfYWtPSAJVtAB_c6Je5tAv00OY2r1ad3LaVVmnStGvQ%3D) |
+| 20 | ANSSI FRP256V1 (2011) | Reviewed | [Parameter encoding and published digests](sources/anssi-frp256v1-2011.md) · [Publisher source 1](https://www.legifrance.gouv.fr/jorf/id/JORFTEXT000024668816) · [Publisher source 2](https://www.legifrance.gouv.fr/download/pdf?id=QfYWtPSAJVtAB_c6Je5tAv00OY2r1ad3LaVVmnStGvQ%3D) |
 | 21 | ITU E.118 | Reviewed | `itu-e118-2006.pdf` · [Publisher source](https://www.itu.int/rec/T-REC-E.118-200605-S/en) |
 | 22 | GSMA Security Principles Related to Handset Theft v3.0.0 | Reviewed | `handset-theft-v3.0.0.pdf` · [Publisher source](https://www.gsma.com/solutions-and-impact/connectivity-for-good/public-policy/wp-content/uploads/2012/10/Security-Principles-Related-to-Handset-Theft-3.0.0.pdf) |
 | 23 | FS.08 v3.0 | Reviewed | `FS.08-v3.0.pdf` · [Publisher source](https://www.gsma.com/solutions-and-impact/technologies/security/wp-content/uploads/2020/11/FS.08-SAS-SM-Standard-v3.0.pdf) |

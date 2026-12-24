@@ -1,6 +1,6 @@
 # GSMA consumer RSP specifications
 
-Vesta uses SGP.21 and SGP.22 v3.1. Use message names to match the card, LPA and server procedures. The edition numbers below identify the project baseline. [GSMA specification catalogue](https://www.gsma.com/solutions-and-impact/technologies/esim/esim-specification/)
+Start with SGP.21 for the consumer RSP architecture and SGP.22 for message formats and procedures. For a test case, match the SGP.23 edition to its target: card, device or server. [GSMA specification catalogue](https://www.gsma.com/solutions-and-impact/technologies/esim/esim-specification/)
 
 | Edition | Use | Publisher |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ The SGP.26 companion archive supplies public test identities. Vesta generates it
 
 Use the publisher's source to check ASN.1, field ordering, figures and applicability tables. [SGP.22 Word edition](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.docx) · [Normative references](../supporting/sgp22-normative-references.md)
 
-### CCID test identity
+## CCID test identity
 
 The [Variant O NIST test identity](sgp26-test-identity/) contains the eUICC, EUM and CI certificates, the public laboratory signing key for the eUICC, and both SM-DP+ certificate pins from the SGP.26 companion archive. Use these credentials only with a test server configured for the matching GSMA test certificates.
 

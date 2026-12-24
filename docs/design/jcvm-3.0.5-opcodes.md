@@ -1,6 +1,8 @@
 # Java Card VM 3.0.5 opcode coverage
 
-Each entry pairs a Table 8-1 opcode with its chapter 7 instruction definition and a passing integration test that executed it. The recorded run covered 185 encodings across 109 instruction descriptions. Instrumentation captured the first dispatch of each opcode per test process with a single test thread. A hit can occur during installation, initialization or APDU processing. Consult the named test's assertions for the behavior it verifies.
+The recorded integration run dispatched 185 opcode encodings across 109 instruction descriptions. Find an encoding below to locate its chapter 7 clause and the test that exercised it. The encoding numbers follow Table 8-1 of the Java Card Classic 3.0.5 VM specification.
+
+Instrumentation recorded the first dispatch of each opcode in each single-threaded test process. Installation, initialization and APDU processing all contributed hits. For method-level evidence, see the [API inventory](jcvm-api-coverage.md).
 
 ## Constants
 

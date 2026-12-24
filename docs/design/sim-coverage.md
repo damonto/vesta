@@ -1,6 +1,6 @@
 # SIM application coverage
 
-An enabled Profile may expose native DF.GSM and separate USIM, ISIM and CSIM applications. File and command availability depends on the application, its service table, the selected channel and access conditions. The Profile Package interpreter and a terminal issuing APDUs exercise different boundaries. Report which one a test reached.
+An enabled Profile can expose native DF.GSM and separate USIM, ISIM and CSIM applications. To check a terminal operation, select the application on the intended channel, inspect its service table and satisfy the file's access conditions. An installation check establishes which files the Profile contains. APDU tests exercise the terminal's access to them.
 
 | Application | What to exercise | Regression entry point |
 | --- | --- | --- |
@@ -11,9 +11,9 @@ An enabled Profile may expose native DF.GSM and separate USIM, ISIM and CSIM app
 
 ## USIM identity for 5G NSWO
 
-GET IDENTITY in the 5G NSWO context (`80 78 00 02 00`) requires the selected USIM, its PIN access conditions and EF.UST services 124, 125 and 142. Service 130 selects a non-IMSI SUPI. [TS 31.102 §§5.3.48 and 7.5](../references/supporting/sources/3gpp-ts-31.102-v17.18.0.pdf) and [TS 33.501 §S.3.2, step 3](../references/supporting/sources/3gpp-ts-33.501-v17.9.0.doc) allow both subscription types.
+GET IDENTITY in the 5G NSWO context (`80 78 00 02 00`) requires the selected USIM, its PIN access conditions and EF.UST services 124, 125 and 142. Service 130 selects a non-IMSI SUPI. [TS 31.102 §§5.3.48 and 7.5](https://www.etsi.org/deliver/etsi_ts/131100_131199/131102/17.18.00_60/ts_131102v171800p.pdf) and [TS 33.501 §S.3.2, step 3](https://www.3gpp.org/ftp/Specs/archive/33_series/33.501/33501-h90.zip) allow both subscription types.
 
-For an IMSI the [Linux calculator](../../crates/vesta-host/src/suci.rs) builds the `5gc-nswo` realm using the MCC and MNC. For a network specific identifier it preserves the configured NAI realm, including any SNPN identity, following [TS 23.003 §§28.7.3 and 28.7.12](../references/supporting/sources/3gpp-ts-23.003-v17.11.0.docx). A registered calculator supplies the complete non-IMSI SUCI TLV. The [APDU and reopen test](../../crates/vesta-host/src/restart_tests/profile_templates.rs) derives a service 142 control from TCA §8.2.12.6 and checks both identity contexts. The test ends at the card response, before WLAN authentication.
+For an IMSI the [Linux calculator](../../crates/vesta-host/src/suci.rs) builds the `5gc-nswo` realm using the MCC and MNC. For a network specific identifier it preserves the configured NAI realm, including any SNPN identity, following [TS 23.003 §§28.7.3 and 28.7.12](https://www.3gpp.org/ftp/Specs/archive/23_series/23.003/23003-hb0.zip). A registered calculator supplies the complete non-IMSI SUCI TLV. The [APDU and reopen test](../../crates/vesta-host/src/restart_tests/profile_templates.rs) derives a service 142 control from TCA §8.2.12.6 and checks both identity contexts. The test ends at the card response, before WLAN authentication.
 
 ## Recorded fixture checks
 
@@ -21,11 +21,20 @@ One 523-order snapshot produced 460 USIM applications that the card could load. 
 
 USIM cell-broadcast checks covered EF.CBMI, EF.CBMID and EF.CBMIR. TS 31.102 associates cell-broadcast download with service 29. The terminal filters pages using EF.CBMID and sends the matching page to the UICC in an ENVELOPE. TS.48 tests check the stored identifiers and ranges, access conditions, deactivation and reset.
 
-The Linux host loads the following optional issuer files from the identity directory each time it opens the card. [Card interface](card-api.md) · [Linux interoperability](interoperability.md)
+## Optional Linux identity files
+
+The host reads these files from `vesta serve --identity-dir` each time it opens the card.
+
+| File | Service |
+| --- | --- |
+| `bdn.tsv` | [Issuer-defined barred dialling comparisons](#barred-dialling-numbers) |
+| `isim-digest.tsv` | [ISIM HTTP Digest](#isim-http-digest) |
+| `eap-md5.tsv` | [EAP-MD5 test credentials](#eap-md5) |
+| `eap-sim.tsv` | [EAP-SIM permanent identity](#eap-sim) |
 
 ## Barred dialling numbers
 
-[TS 31.102 §4.2.46](../references/supporting/sources/3gpp-ts-31.102-v17.18.0.pdf) and [TS 51.011 §10.5.16](../references/supporting/sources/3gpp-ts-51.011-v4.15.0.doc) leave explicit EF.CMI comparison methods to the issuer. For the [Linux provider](../../crates/vesta-host/src/identity/bdn.rs), place a file named `bdn.tsv` in the directory passed to `vesta serve --identity-dir`. Use one tab-separated row per method with no header. Give the 19- or 20-digit ICCID, `gsm` for classic SIM or the full USIM AID in hexadecimal, the two-digit hexadecimal method identifier (`00` through `FE`), the call comparison and the supplementary service comparison. Duplicate ICCID, application and method combinations or malformed rows prevent opening the identity.
+[TS 31.102 §4.2.46](https://www.etsi.org/deliver/etsi_ts/131100_131199/131102/17.18.00_60/ts_131102v171800p.pdf) and [TS 51.011 §10.5.16](https://www.3gpp.org/ftp/Specs/archive/51_series/51.011/51011-4f0.zip) leave explicit EF.CMI comparison methods to the issuer. For the [Linux provider](../../crates/vesta-host/src/identity/bdn.rs), place a file named `bdn.tsv` in the directory passed to `vesta serve --identity-dir`. Use one tab-separated row per method with no header. Give the 19- or 20-digit ICCID, `gsm` for classic SIM or the full USIM AID in hexadecimal, the two-digit hexadecimal method identifier (`00` through `FE`), the call comparison and the supplementary service comparison. Duplicate ICCID, application and method combinations or malformed rows prevent opening the identity.
 
 ```text
 89000123456789012341	gsm	42	prefix	exact
@@ -46,7 +55,7 @@ The following row uses the public [RFC 2617 §3.5 example credentials](https://w
 89000123456789012341	a0000000871004ff49ff0589	testrealm@host.com	GET	/dir/index.html	939e7578ed9e3c518a452acee763bce9
 ```
 
-The terminal supplies the realm, nonce and client nonce in AUTHENTICATE as specified in [TS 31.103 §§5.2.10 and 7.1.2.2](../references/supporting/sources/3gpp-ts-31.103-v17.0.0.docx). The [Linux provider](../../crates/vesta-host/src/identity/isim_digest.rs) uses the configured method and URI for the first request of a new nonce with [MD5-sess and qop=auth](https://www.rfc-editor.org/rfc/rfc2617.html#section-3.2.2.1), nonce count `00000001`. It returns the response as 32 lowercase ASCII hex digits and the session H(A1) as 16 octets. Subsequent HTTP requests using the same nonce are outside this provider's scope.
+The terminal supplies the realm, nonce and client nonce in AUTHENTICATE as specified in [TS 31.103 §§5.2.10 and 7.1.2.2](https://www.3gpp.org/ftp/Specs/archive/31_series/31.103/31103-h00.zip). The [Linux provider](../../crates/vesta-host/src/identity/isim_digest.rs) uses the configured method and URI for the first request of a new nonce with [MD5-sess and qop=auth](https://www.rfc-editor.org/rfc/rfc2617.html#section-3.2.2.1), nonce count `00000001`. It returns the response as 32 lowercase ASCII hex digits and the session H(A1) as 16 octets. Subsequent HTTP requests using the same nonce are outside this provider's scope.
 
 The card checks IST service 3 and the application PIN. A missing credential returns `9864`. The host reloads the file on each open. The file lives outside the card database, so remove its row when retiring a subscription. [APDU and restart test](../../crates/vesta-host/src/restart_tests/network_apps.rs)
 

@@ -1,6 +1,8 @@
 # Java Card Classic runtime
 
-Vesta links and executes CAP packages in the Rust Profile runtime. The VM targets Classic 3.0.5 and the reader also accepts compact 2.3 CAP components in the Java Card 3.1 format. The controlled `VESTA-JC` order includes an applet built with Oracle Converter 3.1 targeting Classic 3.0.5. After installing and enabling the Profile through lpac, select the instance AID `F0564553540101` over PC/SC. The host needs a JDK only when rebuilding fixtures or running tools that inspect SDK artifacts. [Echo applet](../../crates/vesta-testkit/fixtures/javacard/Echo.java)
+The Profile runtime links compact CAP packages and executes their applets. It targets Java Card Classic 3.0.5 and accepts compact 2.3 CAP components from the Java Card 3.1 format. Running the emulator with prebuilt fixtures requires no JDK.
+
+For a reader-level example, install the controlled `VESTA-JC` order through lpac, enable the Profile and select instance AID `F0564553540101` over PC/SC. Its Echo applet was built with Oracle Converter 3.1 targeting Classic 3.0.5. [Echo source](../../crates/vesta-testkit/fixtures/javacard/Echo.java) · [Linux procedure](interoperability.md)
 
 ## Load and execute an applet
 
@@ -10,7 +12,7 @@ Vesta links and executes CAP packages in the Rust Profile runtime. The VM target
 
 ## Link libraries and applet callbacks
 
-SGP.22 v3.1 §2.4.11.1 Table 2 specifies Classic 3.0.5 and version 1.6 of `javacard.framework`. A library method executes in the calling applet's context. Its bytecode and exception handlers still refer to the Class and Import components of the library that defines the method. [GSMA package requirements](../references/gsma/SGP.22-v3.1.md) · [Java Card VM specification](../references/supporting/sources/java-card-vm-v3.0.5.pdf)
+SGP.22 v3.1 §2.4.11.1 Table 2 specifies Classic 3.0.5 and version 1.6 of `javacard.framework`. A library method executes in the calling applet's context. Its bytecode and exception handlers still refer to the Class and Import components of the library that defines the method. [GSMA package requirements](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf) · [Java Card VM specification](https://docs.oracle.com/cd/E59935_01/JCVMS.pdf)
 
 | Contract | Regression coverage |
 | --- | --- |
@@ -30,7 +32,7 @@ An installed applet can call `SecureChannel.processSecurity` to submit an OCE ce
 
 The Linux simulator sets applet privileges and the `CB` service list at installation. Later `INSTALL [for registry update]` commands requesting changes to either field return `6A80`. GP Card v2.3 §6.6.2 leaves post-install privilege changes to the card configuration.
 
-Within a Profile, an applet with the Global Service privilege (privilege 15) can register a unique two-byte service name or a whole service family. An optional CB install parameter lists the service names and families it may register. A client can call `GPSystem.getService(null, name)` for a unique registration or use a provider AID to look up a declared service. The VM calls the provider's shareable getter with the caller AID and parameter `80` and checks that the object implements `GlobalService`. Registrations follow applet transaction rollback and survive database reopening. [GlobalPlatform §§8.1.1–8.1.3](../references/supporting/globalplatform/GPC-SPE-034-v2.3.md) · [Provider and cross-package client test](../../crates/vesta-profile/tests/gp_registry.rs)
+Within a Profile, an applet with the Global Service privilege (privilege 15) can register a unique two-byte service name or a whole service family. An optional CB install parameter lists the service names and families it may register. A client can call `GPSystem.getService(null, name)` for a unique registration or use a provider AID to look up a declared service. The VM calls the provider's shareable getter with the caller AID and parameter `80` and checks that the object implements `GlobalService`. Registrations follow applet transaction rollback and survive database reopening. [GlobalPlatform §§8.1.1–8.1.3](https://globalplatform.org/wp-content/uploads/2018/03/GPC_Specification_v2.3.pdf) · [Provider and cross-package client test](../../crates/vesta-profile/tests/gp_registry.rs)
 
 ## Resume a SHA-2 digest
 
@@ -44,12 +46,16 @@ After `doFinal`, explicit reset or a cold reopen, a regular instance starts with
 | --- | --- |
 | CAP components, VM §§6.5, 6.9 and 6.15 | A library containing only remote interfaces can supply a Class signature pool. Its exported interface offset includes the pool. An omitted Debug component with directory size zero loads successfully. An explicitly empty Debug component fails loading. [CAP tests](../../crates/vesta-profile/src/cap/tests.rs) |
 | Stripped multi-applet CAP, VM §§6.3 and 6.6 | Independent applet classes can omit the Descriptor when each installer directly allocates one identifiable applet class and invokes its constructor. For internal static helpers the linker can recover zero-argument primitive or void signatures. The regression removes the Descriptor from the same two-applet package, installs both instances, exchanges APDUs through each and restores their shared statics and instance fields. [Installation and restore test](../../crates/vesta-profile/tests/static_fields.rs) |
-| T=0 interruption, RE §9.4.1.3 and Classic APDU API | After a missing GET RESPONSE or command reissue, another `sendBytes` or `sendBytesLong` raises `APDUException.ILLEGAL_USE`. Input transfer, output setup and `setOutgoingAndSend` raise `APDUException.IO_ERROR`. [APDU API](../references/supporting/sources/java-card-3.0.5-APDU.html) · [Method tests](../../crates/vesta-profile/src/jcvm/apdu_tests.rs) |
+| T=0 interruption, RE §9.4.1.3 and Classic APDU API | After a missing GET RESPONSE or command reissue, another `sendBytes` or `sendBytesLong` raises `APDUException.ILLEGAL_USE`. Input transfer, output setup and `setOutgoingAndSend` raise `APDUException.IO_ERROR`. [APDU API](https://docs.oracle.com/cd/E59935_01/api/javacard/framework/APDU.html) · [Method tests](../../crates/vesta-profile/src/jcvm/apdu_tests.rs) |
 | Common Service Format | In either T=0 error state, `BasicService.isProcessed` returns true. Reading the output length or status, marking the command processed, or reporting success or failure raises `ServiceException.CANNOT_ACCESS_OUT_COMMAND`. [Service implementation and tests](../../crates/vesta-profile/src/jcvm/basic_service.rs) |
-| AID output during a shareable call, RE §9.3 | A server method can call `AID.getBytes` and `AID.getPartialBytes` during the caller's transaction. If the commit buffer cannot cover the whole persistent destination range, the operation raises `TransactionException.BUFFER_FULL` and preserves the data and remaining capacity. [AID API](../references/supporting/sources/java-card-3.0.5-AID.html) · [Shared-call regression](../../crates/vesta-profile/src/jcvm/shareable.rs) |
+| AID output during a shareable call, RE §9.3 | A server method can call `AID.getBytes` and `AID.getPartialBytes` during the caller's transaction. If the commit buffer cannot cover the whole persistent destination range, the operation raises `TransactionException.BUFFER_FULL` and preserves the data and remaining capacity. [AID API](https://docs.oracle.com/cd/E59935_01/api/javacard/framework/AID.html) · [Shared-call regression](../../crates/vesta-profile/src/jcvm/shareable.rs) |
 
 ## Exercise the runtime
 
-Use the checked-in DER fixtures and APDU scripts to test an operation through the card. Tests cover applet lifecycle callbacks, APDU lengths, transactions, arrays, exceptions, file access, Toolkit events and security domain interactions. Run the same assertions after reopening the database for behavior that depends on persistent state. For a reader-level check, use a controlled order and independently read the Profile directory and applet response over PC/SC. [Fixtures](../../crates/vesta-testkit/fixtures/javacard/) · [Linux setup](interoperability.md)
+| Question | Where to look |
+| --- | --- |
+| Did the interpreter execute an opcode? | The [opcode index](jcvm-3.0.5-opcodes.md) records a test that reached each encoding. |
+| Does a compiled fixture call a particular API? | The [method inventory](jcvm-api-coverage.md) maps declarations to direct calls in CAP load blocks. |
+| What did an applet return, and which changes survived reopening? | Inspect the assertions in the named APDU and restore tests. The [fixtures](../../crates/vesta-testkit/fixtures/javacard/) include applet sources and compiled inputs. |
 
-The opcode index identifies at least one test that dispatched each listed encoding. The API inventory records which declarations have a fixture containing a direct call. Consult the corresponding test for return values, error behavior and preconditions. Formal Java Card TCK acceptance requires separate evidence. [Opcode index](jcvm-3.0.5-opcodes.md) · [API coverage](jcvm-api-coverage.md)
+Formal Java Card TCK acceptance remains unverified.

@@ -16,3 +16,5 @@ These values identify the published online orders. The recorded Vesta attempt fo
 ## Offline fixtures
 
 The TS.48 v2.0 archive contains four DER packages, four text descriptions and file structure tables. Its SHA-256 digest is `6cbfac4e8a0b563449e16e7d187a2c11d2989e96e423e36be8fb909af61e1929`. All four offline descriptions use EF.ICCID bytes `98001032547698103214`, which decode to `89000123456789012341`. Use the corresponding online order's ICCID when checking a remote download. [Pinned GSMA archive](https://github.com/GSMATerminals/Generic-eUICC-Test-Profile-for-Device-Testing-Public/blob/78fed8b5f2d8c3e097e692d9e6effd47e906c5ea/GSMA_TS48_eSIM_GTP_Profile_Package%20v2.0.zip)
+
+The Cargo tests read the copy listed in the [testkit fixture inventory](../../../crates/vesta-testkit/fixtures/standards/README.md).

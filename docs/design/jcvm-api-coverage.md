@@ -1,8 +1,8 @@
 # Java Card API coverage
 
-SGP.22 v3.1 §2.4.11.1 Table 2 names eleven packages. This inventory counts each constructor and overload at its declaring class. It uses the Oracle Classic 3.0.5 Javadoc, the ETSI Release 9 annexes and the public and protected members of the GlobalPlatform 1.6 API. Inherited members appear once. Constants, class initialization and the optional NFC packages in Table 3 fall outside the count.
+Of the 486 constructors and methods in scope, 357 have a direct call in at least one of the 400 DER fixtures scanned. Each linked fixture identifies a CAP load block containing the call. For runtime behavior and expected results, inspect the corresponding APDU or Rust test. [Applet fixtures](../../crates/vesta-testkit/fixtures/javacard) · [Profile runtime fixtures](../../crates/vesta-profile/tests/fixtures)
 
-The scan covers 400 DER fixtures in the [testkit](../../crates/vesta-testkit/fixtures/javacard) and [Profile runtime](../../crates/vesta-profile/tests/fixtures) fixture directories. Each witness identifies one CAP load block containing a direct call. The scanner resolves import AIDs, class and member tokens, the invocation opcode and interface argument counts against the matching exports. Run the linked APDU or Rust test for evidence of execution, return values and exception behavior.
+The inventory covers the eleven packages in SGP.22 v3.1 §2.4.11.1 Table 2. It counts each overload at its declaring class using the Oracle Classic 3.0.5 Javadoc, ETSI Release 9 annexes and public and protected GlobalPlatform 1.6 API. Constants, class initialization and the optional NFC packages in Table 3 fall outside its scope.
 
 | Package | Classes and interfaces | Declared methods and constructors | Direct calls witnessed |
 | --- | ---: | ---: | ---: |

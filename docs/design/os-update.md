@@ -1,13 +1,18 @@
 # Linux simulator OS updates
 
-The local OS manager installs a signed Vesta executable into a private Linux release store. Each signed manifest identifies the EUM, the firmware and RSP versions after activation, the image digest, the card database format, the temporary service interruption and the required reader restart. These are the update information items in [SGP.21 §4.15](../references/gsma/SGP.21-v3.1.pdf#page=68) and [SGP.22 §2.4.13](../references/gsma/SGP.22-v3.1.md#2413-euicc-os-update). The EUM selects this local interface for the emulator.
+The local OS manager installs a signed Vesta executable into a private Linux release store. Each signed manifest identifies the EUM, the firmware and RSP versions after activation, the image digest, the card database format, the temporary service interruption and the required reader restart. These are the update information items in [SGP.21 §4.15](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.21-V3.1.pdf#page=68) and [SGP.22 §2.4.13](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf). The EUM selects this local interface for the emulator.
 
-Use Python 3.11 or newer and the OpenSSL CLI. Start with a new directory and a public update key obtained independently from the EUM. Keep the private signing key with the release producer. The operator owns the release store, its parent directory and the card database. The local operator and Linux account are trusted.
+## Initialize the release store
+
+Use Python 3.11 or newer and the OpenSSL CLI. Choose an unused path for the release store and obtain the public update key independently from the EUM. The initialization command creates the directory. Keep the private signing key with the release producer. The operator owns the release store, its parent directory and the card database. The local operator and Linux account are trusted.
 
 ```sh
-manager=crates/vesta-host/tools/os-update.py
-python3 "$manager" /path/to/new-store init /path/to/eum-public.pem
+manager="$PWD/crates/vesta-host/tools/os-update.py"
+store=/path/to/new-store
+python3 "$manager" "$store" init /path/to/eum-public.pem
 ```
+
+## Sign a release package
 
 The release producer places the Linux executable in a package directory under the name `vesta`. The following example creates the manifest for a previously built executable in the present directory. Supply the actual database format of the signed build, a monotonically increasing firmware version and the EUM identity.
 
@@ -19,13 +24,15 @@ EOF_MANIFEST
 openssl dgst -sha256 -sign /path/to/eum-signing-key.pem -out release.sig release.json
 ```
 
+## Activate and verify the release
+
 Inspect the verified release metadata, stop the managed reader, apply the release and start the new image on the existing card. `status` returns the active manifest. A failed operation exits nonzero.
 
 ```sh
-python3 "$manager" /path/to/store inspect /path/to/package
-python3 "$manager" /path/to/store apply /path/to/package
-python3 "$manager" /path/to/store status
-python3 "$manager" /path/to/store serve card.db --listen-address 127.0.0.1:3240 \
+python3 "$manager" "$store" inspect /path/to/package
+python3 "$manager" "$store" apply /path/to/package
+python3 "$manager" "$store" status
+python3 "$manager" "$store" serve card.db --listen-address 127.0.0.1:3240 \
     --identity-dir /path/to/identity --smdp-address localhost:18443
 ```
 

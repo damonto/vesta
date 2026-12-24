@@ -1,6 +1,14 @@
 # Card interface
 
-Call `Card::power_on()` to receive the ATR. Pass complete command APDUs to `Card::transmit_with()` and call `Card::power_off()` on removal of power. The final two response bytes are SW1 and SW2. The card crate uses `core` and `alloc` and supports single-port, MEP-B, MEP-A1 and MEP-A2 configurations. [Card source](../../crates/vesta-card/src/)
+An embedding supplies a `CardBackend` for host services and drives the card through power and APDU events. Single-port, MEP-B, MEP-A1 and MEP-A2 cards share the same APDU entry point. [Card implementation](../../crates/vesta-card/src/lib.rs)
+
+| Event | Call | Result |
+| --- | --- | --- |
+| Power applied | `Card::power_on()` | Answer to reset (ATR) |
+| Command | `Card::transmit_with(raw, backend)` | Response data followed by status bytes SW1 and SW2 |
+| Power removed | `Card::power_off()` | End the card's power session |
+
+Pass one complete command APDU per call. The [CCID adapter](../../crates/vesta-ccid/README.md) handles reader framing and T=0 transport.
 
 ## Channels and reset
 

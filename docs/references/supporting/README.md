@@ -100,6 +100,8 @@ Use the cited Card Specification and amendment editions for the registry, applic
 - [card-specification](https://globalplatform.org/specs-library/card-specification/)
 - [specs-library](https://globalplatform.org/specs-library/)
 - [UICC Configuration v2.0](https://globalplatform.org/specs-library/uicc-configuration-v2/)
+## Network service specifications
+
 - [3GPP TS 22.011 v17.0.0](https://www.3gpp.org/ftp/Specs/archive/22_series/22.011/22011-h00.zip)
 - [3GPP TS 24.117 v17.1.0](https://www.3gpp.org/ftp/Specs/archive/24_series/24.117/24117-h10.zip)
 - [3GPP TS 24.167 v17.0.0](https://www.3gpp.org/ftp/Specs/archive/24_series/24.167/24167-h00.zip)
@@ -144,40 +146,6 @@ Use the cited Card Specification and amendment editions for the registry, applic
 - [RFC 3261](https://www.rfc-editor.org/rfc/rfc3261.txt)
 - [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629.txt)
 - [ETSI TS 101 220 v17.1.0](https://www.etsi.org/deliver/etsi_ts/101200_101299/101220/17.01.00_60/ts_101220v170100p.pdf)
-
-## RFCs cited by SGP.22 v3.1
-
-The reference numbers and RFC editions used by SGP.22 appear in the [normative reference inventory](sgp22-normative-references.md).
-
-- [RFC 5246](https://www.rfc-editor.org/rfc/rfc5246.txt)
-- [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280.txt)
-- [RFC 5639](https://www.rfc-editor.org/rfc/rfc5639.txt)
-- [RFC 793](https://www.rfc-editor.org/rfc/rfc793.txt)
-- [RFC 5758](https://www.rfc-editor.org/rfc/rfc5758.txt)
-- [RFC 5759](https://www.rfc-editor.org/rfc/rfc5759.txt)
-- [RFC 5480](https://www.rfc-editor.org/rfc/rfc5480.txt)
-- [RFC 4519](https://www.rfc-editor.org/rfc/rfc4519.txt)
-- [RFC 768](https://www.rfc-editor.org/rfc/rfc768.txt)
-- [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446.txt)
-- [RFC 2986](https://www.rfc-editor.org/rfc/rfc2986.txt)
-- [RFC 5289](https://www.rfc-editor.org/rfc/rfc5289.txt)
-- [RFC 4279](https://www.rfc-editor.org/rfc/rfc4279.txt)
-- [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066.txt)
-- [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119.txt)
-- [RFC 8422](https://www.rfc-editor.org/rfc/rfc8422.txt)
-- [RFC 7027](https://www.rfc-editor.org/rfc/rfc7027.txt)
-- [RFC 2818](https://www.rfc-editor.org/rfc/rfc2818.txt)
-- [RFC 7159](https://www.rfc-editor.org/rfc/rfc7159.txt)
-- [RFC 5646](https://www.rfc-editor.org/rfc/rfc5646.txt)
-- [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648.txt)
-- [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986.txt)
-- [RFC 1341](https://www.rfc-editor.org/rfc/rfc1341.txt)
-- [RFC 3490](https://www.rfc-editor.org/rfc/rfc3490.txt)
-- [RFC 7230](https://www.rfc-editor.org/rfc/rfc7230.txt)
-- [RFC 7231](https://www.rfc-editor.org/rfc/rfc7231.txt)
-- [RFC 8410](https://www.rfc-editor.org/rfc/rfc8410.txt)
-- [RFC 7905](https://www.rfc-editor.org/rfc/rfc7905.txt)
-- [RFC 8998](https://www.rfc-editor.org/rfc/rfc8998.txt)
 
 ## Card-side conformance tests
 
