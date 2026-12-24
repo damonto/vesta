@@ -276,20 +276,40 @@ fn terminal_capability_accepts_private_extensions_after_standard_fields() {
 #[test]
 fn uicc_capability_encodes_named_bits_and_rejects_reserved_positions() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.signing_ids.push([0x23; 20]);
     for (bits, field) in [
         ([0; 4], &[0x85, 1, 0][..]),
         ([0x10, 0, 0, 0], &[0x85, 2, 4, 0x10]),
+        ([0, 0, 0, 1], &[0x85, 5, 0, 0, 0, 0, 1]),
+        ([0, 0, 0, 2], &[0x85, 5, 1, 0, 0, 0, 2]),
         ([0, 0, 0, 4], &[0x85, 5, 2, 0, 0, 0, 4]),
     ] {
         card.set_uicc_capabilities(bits).unwrap();
         assert!(card
             .info2()
+            .unwrap()
             .windows(field.len())
             .any(|bytes| bytes == field));
     }
-    for reserved in [[0, 0x40, 0, 0], [0, 0, 0, 2], [0, 0, 0, 1]] {
+    for reserved in [[0, 0x40, 0, 0], [0xff; 4]] {
         assert!(card.set_uicc_capabilities(reserved).is_err());
         assert_eq!(card.uicc_capabilities(), [0, 0, 0, 4]);
+    }
+}
+
+#[test]
+fn info_queries_require_a_signing_ci_in_either_list() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    assert_eq!(card.info2(), Err(vesta_card::Sw::CONDITIONS));
+    card.power_on();
+    negotiate_lpa(&mut card, 7);
+    assert_eq!(card.transmit(&select_isdr(0)), [0x90, 0]);
+    for tag in [0x20, 0x22] {
+        let apdu = [0x80, 0xe2, 0x91, 0, 3, 0xbf, tag, 0, 0];
+        assert_eq!(card.transmit(&apdu), [0x69, 0x85]);
+        card.signing_ids_v3.push([0x45; 20]);
+        assert!(card.transmit(&apdu).ends_with(&[0x90, 0]));
+        card.signing_ids_v3.clear();
     }
 }
 
@@ -302,7 +322,7 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
     negotiate_lpa(&mut card, 7);
     assert_eq!(card.transmit(&select_isdr(0)), [0x90, 0]);
     card.free_nvm_bytes = 61; // One byte short of the compact IoT UPP.
-    let info2 = card.info2();
+    let info2 = card.info2().unwrap();
     let response = card.transmit(&[0x80, 0xe2, 0x91, 0, 3, 0xbf, 0x22, 0, 0]);
     assert_eq!(&response[..response.len() - 2], info2);
     assert_eq!(&response[response.len() - 2..], [0x90, 0]);
@@ -311,14 +331,12 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
     for info in [&info1, &info2] {
         assert!(info
             .windows(6)
-            .any(|field| field == [0x88, 4, 0, 0x1f, 0xe6, 0x2f]));
+            .any(|field| field == [0x88, 4, 0, 0x1f, 0xe7, 0xef]));
     }
     card.free_nvm_bytes = 62;
-    card.crl_stapling = true;
-    card.v3_server_chain = true;
     card.encrypted_device_change = true;
     card.remote_profile_management = true;
-    card.signed_smds = true;
+    card.push_registration = true;
     for (available, capability_byte) in [(true, 0xbf), (false, 0x3f)] {
         card.installation_receipt_available = available;
         for tag in [0x20, 0x22] {
@@ -469,6 +487,7 @@ fn download_backend_observes_terminal_capabilities_at_segment_completion() {
 #[test]
 fn terminal_negotiates_each_lpa_interface_again_after_reset() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.signing_ids.push([0x23; 20]);
     let mut backend = Echo { segments: vec![] };
     let denied = [0x69, 0x85];
     card.power_on();

@@ -11,7 +11,7 @@ use vesta_profile::InstalledProfile;
 pub(super) fn load(db: &Connection, card: &mut Card) -> Result<(), Error> {
     let mut stmt = db.prepare("SELECT p.*, EXISTS(SELECT 1 FROM factory_test_profiles WHERE iccid=p.iccid) AS preloaded_test,
                 coalesce((SELECT bytes FROM scp80_net_allocations WHERE iccid=p.iccid), 0) +
-                coalesce((SELECT bytes FROM scp03_allocations WHERE iccid=p.iccid), 0) AS key_allocation
+                coalesce((SELECT sum(bytes) FROM scp03_domain_allocations WHERE iccid=p.iccid), 0) AS key_allocation
              FROM profiles p ORDER BY p.rowid")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {

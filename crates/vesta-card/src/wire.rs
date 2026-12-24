@@ -23,6 +23,24 @@ pub fn encoded_channel(cla: u8) -> usize {
 }
 
 impl<'a> Command<'a> {
+    pub(super) fn is_scp11_mutual(&self) -> bool {
+        matches!(self.cla, 0x80..=0x83 | 0xc0..=0xcf)
+            && self.ins == 0x82
+            && (self.p2 != 0 || self.p1 == 0 && self.data.first() == Some(&0xa6))
+    }
+
+    /// Amendment F case 4 with maximum Le, including the T=0 input TPDU.
+    pub(super) fn check_scp11_length(&self, transport: super::ApduTransport) -> Result<()> {
+        if !self.data.is_empty()
+            && (self.le == Some(if self.extended { 65536 } else { 256 })
+                || transport == super::ApduTransport::T0 && self.le.is_none() && !self.extended)
+        {
+            Ok(())
+        } else {
+            Err(LENGTH)
+        }
+    }
+
     /// GP Tables D-4 and D-7. T=0 omits Le from the incoming case-4S TPDU.
     pub(super) fn check_scp_initiation_length(
         &self,

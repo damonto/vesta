@@ -271,6 +271,55 @@ fn tuak_known_answer_apdu_counter_rollback_and_deletion() {
     std::fs::remove_file(path).unwrap();
 }
 #[test]
+fn eaka_file_controls_usim_resynchronisation_across_reopen() {
+    let hex = |s| crate::cli::parse_hex_octets(s).unwrap();
+    let fields = [
+        wrap(0x80, &[1]),
+        wrap(0x81, &[1]),
+        wrap(0x82, &hex("465b5ce8b199b49faa5f0a2ee238a6bc")),
+        wrap(0x83, &hex("cd63cb71954a9f4e48a5994e37a02baf")),
+    ]
+    .concat();
+    let mut package = with_mapped_isim(&fields, &wrap(0x82, &[6]));
+    let end = package.split_off(package.len() - 9);
+    // Provision EF.eAKA under the USIM with the TS.48 ADM access rule.
+    let create = hex("80027fd062128202412183026f018b036f06038001018800810101");
+    let files = wrap(0xa1, &wrap(0x30, &create));
+    package.extend(wrap(0xa1, &[&hex("a005800081017e")[..], &files].concat()));
+    package.extend(end);
+    let path = temp("eaka");
+    let mut host = card(&path, &package);
+    select(&mut host);
+    let request =
+        hex("00880081221023553cbe9637a89d218ae64dae47bf351055f328b43577b9b94a9ffac354dfafb300");
+    let success = host.transmit(&request);
+    assert_eq!(&success[..10], hex("db08a54211d5e3ba50bf"));
+    assert!(success.ends_with(&[0x90, 0]));
+    assert_eq!(
+        host.transmit(&request),
+        hex("dc0e358a6a34e5e4cf44e93596e355c69000")
+    );
+
+    // Switch only the EF support flag. Reopening must preserve both EF and SQN.
+    for command in [
+        "0020000a083535353535353535",
+        "00a4000c026f01",
+        "00d600000100",
+    ] {
+        assert_eq!(host.transmit(&hex(command)), [0x90, 0], "{command}");
+    }
+    drop(host);
+    let mut host = Host::open(&path, None).unwrap();
+    select(&mut host);
+    assert_eq!(
+        host.transmit(&request),
+        hex("dc0eba853f3c123ccf44e93596e355c69000")
+    );
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn milenage_replay_state_commits_before_reply_and_survives_reopen() {
     let path = temp("mil");
     let key: [u8; 16] = core::array::from_fn(|n| n as u8);
@@ -625,7 +674,8 @@ fn gba_record_replacement_internal_keys_and_storage_rollback() {
     let package = std::fs::read(lab.join("smdpp-data/upp/VESTA-GBA.der")).unwrap();
     let path = temp("gba-rollback");
     let mut host = card(&path, &package);
-    let info2 = host.card.info2();
+    host.card.signing_ids.push([0x23; 20]);
+    let info2 = host.card.info2().unwrap();
     let mut fields = next(&mut info2.as_slice(), 0xbf22).unwrap().value;
     let capabilities = std::iter::from_fn(|| take(&mut fields).ok())
         .find(|field| field.tag == 0x85)

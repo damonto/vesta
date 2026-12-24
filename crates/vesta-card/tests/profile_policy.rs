@@ -125,6 +125,38 @@ fn case3(card: &mut Card, tag: u8, selector: &[u8], refresh: bool) -> Vec<u8> {
 }
 
 #[test]
+fn memory_reset_forgets_the_ecat_key_even_when_the_same_profile_is_reinstalled() {
+    let upp = load_fixture();
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    let profile = new_profile(&upp, 1, 2, true, 0);
+    let iccid = profile.wire_iccid();
+    let aid = profile.image.application_aids().next().unwrap().to_vec();
+    card.add_profile(profile).unwrap();
+    card.configure_ecat_integrity(iccid, &aid, b"T", "A", [0x42; 32])
+        .unwrap();
+    let requested_event = |card: &mut Card| {
+        card.power_on();
+        let mut caps = [0; 37];
+        caps[..5].copy_from_slice(&[0x80, 0x10, 0, 0, 32]);
+        caps[9] = 1;
+        caps[35] = 0x80;
+        caps[36] = 0x20;
+        assert_eq!(card.transmit(&caps), [0x91, 14]);
+        let command = card.transmit(&[0x80, 0x12, 0, 0, 14]);
+        assert_eq!(&command[11..13], &[0x99, 1]);
+        assert_eq!(&command[14..], &[0x90, 0]);
+        card.power_off();
+        command[13]
+    };
+    assert_eq!(requested_event(&mut card), 0x1b);
+    assert_eq!(card.apply_memory_reset(0x40), 1);
+    assert_eq!(requested_event(&mut card), 0x1b);
+    assert_eq!(card.apply_memory_reset(0x80), 0);
+    add_profile(&mut card, &upp, 1, 2, true, 0);
+    assert_eq!(requested_event(&mut card), 0x19);
+}
+
+#[test]
 fn sep_case3_lifecycle_reports_status_and_changes_only_the_target_profile() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.add_profile(fixture_profile(OP1, 0, 2, false, 0))
@@ -547,6 +579,7 @@ fn mep_a1_checks_profile_policy_before_requesting_cross_port_refresh() {
 #[test]
 fn rat_and_forbidden_rules_track_installed_operational_profiles() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.signing_ids.push([0x23; 20]);
     card.power_on();
     assert_eq!(
         card.transmit(&[0x80, 0xaa, 0, 0, 5, 0xa9, 3, 0x83, 1, 7]),
@@ -557,14 +590,22 @@ fn rat_and_forbidden_rules_track_installed_operational_profiles() {
         store(&mut card, 0x43, &[]),
         [0xbf, 0x43, 2, 0xa0, 0, 0x90, 0]
     );
-    assert!(card.info2().windows(4).any(|t| t == [0x99, 2, 5, 0x60]));
+    assert!(card
+        .info2()
+        .unwrap()
+        .windows(4)
+        .any(|t| t == [0x99, 2, 5, 0x60]));
     card.set_rat(RulesAuthorisationTable::parse(RAT).unwrap())
         .unwrap();
     let response = [RAT, &[0x90, 0]].concat();
     assert_eq!(store(&mut card, 0x43, &[]), response);
     let upp = load_fixture();
     add_profile(&mut card, &upp, 1, 2, false, 0x20);
-    assert!(card.info2().windows(4).any(|t| t == [0x99, 2, 6, 0x40]));
+    assert!(card
+        .info2()
+        .unwrap()
+        .windows(4)
+        .any(|t| t == [0x99, 2, 6, 0x40]));
     assert_eq!(
         store(&mut card, 0x2d, &[0x5c, 1, 0x99]),
         [0xbf, 0x2d, 8, 0xa0, 6, 0xe3, 4, 0x99, 2, 5, 0x20, 0x90, 0]
@@ -576,7 +617,11 @@ fn rat_and_forbidden_rules_track_installed_operational_profiles() {
     );
     assert!(card.profiles().is_empty());
     assert_eq!(store(&mut card, 0x43, &[]), response);
-    assert!(!card.info2().windows(4).any(|t| t == [0x99, 2, 6, 0x40]));
+    assert!(!card
+        .info2()
+        .unwrap()
+        .windows(4)
+        .any(|t| t == [0x99, 2, 6, 0x40]));
 }
 
 #[test]
@@ -699,7 +744,7 @@ fn sep_memory_reset_applies_each_combination_of_the_five_options() {
         };
         assert_eq!(
             store(&mut card, 0x34, &bits),
-            [0xbf, 0x34, 3, 0x80, 1, u8::from(mask & 0xd8 == 0), sw1, sw2],
+            [0xbf, 0x34, 3, 0x80, 1, u8::from(mask == 0), sw1, sw2],
             "mask {mask:02x}"
         );
         for (id, subset, enabled) in [
@@ -759,7 +804,7 @@ fn mep_memory_reset_preserves_a_proactive_session_on_another_port() {
     let address_and_provisioning = [0x82, 2, 3, 0x28];
     assert_eq!(
         store(&mut card, 0x34, &address_and_provisioning),
-        [0xbf, 0x34, 3, 0x80, 1, 1, 0x90, 0]
+        [0xbf, 0x34, 3, 0x80, 1, 0, 0x90, 0]
     );
     assert_eq!(card.addresses.default_dp(), Some("factory.example"));
     assert_eq!(card.addresses.allowed_ci(), Some(&[7; 20]));
@@ -1465,9 +1510,17 @@ fn reference_priority_on_mep_protects_the_enabled_enterprise_profile() {
 fn ecat_sessions_negotiate_on_the_addressed_port_and_end_on_close_or_reset() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.set_highest_port(1).unwrap();
-    let mut profile = new_profile(&load_fixture(), 1, 2, true, 0);
+    let upp = load_fixture();
+    let protected = new_profile(&upp, 2, 2, true, 0);
+    let iccid = protected.wire_iccid();
+    let aid = protected.image.application_aids().next().unwrap().to_vec();
+    card.add_profile(protected).unwrap();
+    let mut profile = new_profile(&upp, 1, 2, true, 0);
     profile.details.esim_port = 1;
+    assert!(profile.image.has_aid(&aid));
     card.add_profile(profile).unwrap();
+    card.configure_ecat_encrypted(iccid, &aid, b"T", "A", [0x42; 32])
+        .unwrap();
     card.power_on();
     card.select_port(1).unwrap();
     card.set_transport(vesta_card::ApduTransport::T1 {
@@ -1509,7 +1562,35 @@ fn ecat_sessions_negotiate_on_the_addressed_port_and_end_on_close_or_reset() {
     card.select_port(0).unwrap();
     assert!(card.ecat_clients().is_empty());
     assert_eq!(card.transmit(&close(0x31)), [0x69, 0x85]);
+    // The same AID, name and client identity can coexist on separate ports.
+    // Only the ICCID on port zero is bound to the secure endpoint.
+    terminal[4] = 32;
+    terminal.push(0x20);
+    assert_eq!(card.transmit(&terminal), [0x91, 14]);
+    assert_eq!(
+        &card.transmit(&[0x80, 0x12, 0, 0, 14])[11..],
+        &[0x99, 1, 0x1b, 0x90, 0]
+    );
+    assert_eq!(card.transmit(&response), [0x90, 0]);
+    assert_eq!(card.transmit(&profile(0x82, b'A', 1)), [0x69, 0x85]);
+    let request = [
+        0x80, 0xc2, 0, 0, 13, 0xd6, 11, 0x99, 1, 0x1b, 0x82, 2, 0x82, 0x81, 0x8d, 2, 4, b'A', 0,
+    ];
+    assert_eq!(
+        card.transmit(&request),
+        [0x8f, 1, 0x31, 0x91, 15 + aid.len() as u8]
+    );
     card.select_port(1).unwrap();
+    assert_eq!(card.transmit(&request), [0x6a, 0x81]);
+    assert_eq!(card.transmit(&[0x80, 0x12, 0, 0, 0]), [0x69, 0x85]);
+    card.select_port(0).unwrap();
+    let setup = card.transmit(&[0x80, 0x12, 0, 0, 0]);
+    assert_eq!(&setup[4..7], &[1, 0x73, 1]);
+    assert_eq!(&setup[15..setup.len() - 2], aid);
+    card.reset_port();
+    assert!(card.ecat_clients().is_empty());
+    card.select_port(1).unwrap();
+    assert_eq!(card.ecat_clients()[0].profile, [4]);
     assert_eq!(card.transmit(&close(0x31)), [0x90, 0]);
     assert_eq!(card.transmit(&profile(0x82, b'C', 3)), reply(0x31));
     let fetch_end = [0x80, 0x12, 0, 0, 11];
@@ -1542,4 +1623,83 @@ fn ecat_sessions_negotiate_on_the_addressed_port_and_end_on_close_or_reset() {
     card.reset_port();
     assert!(card.ecat_clients().is_empty());
     assert_eq!(card.transmit(&close(0x32)), [0x69, 0x85]);
+}
+
+#[test]
+fn secured_ecat_cannot_register_update_or_close_an_unsecured_session() {
+    // TS 102 223 §§7.5.20, 7.9 and 8.25. This Profile has no secure
+    // endpoint, even when the terminal offers both classes x and u.
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    add_profile(&mut card, &load_fixture(), 1, 2, true, 0);
+    card.power_on();
+    card.set_transport(vesta_card::ApduTransport::T1 {
+        ifsc: 32,
+        ifsd: 32,
+        nad: 0,
+    });
+    let mut terminal = [0; 37];
+    terminal[..5].copy_from_slice(&[0x80, 0x10, 0, 0, 32]);
+    terminal[9] = 1; // SET UP EVENT LIST
+    terminal[36] = 0x20; // Secured Profile Container only
+    assert_eq!(card.transmit(&terminal), [0x90, 0]);
+    terminal[35] = 0x80;
+    assert_eq!(card.transmit(&terminal), [0x91, 14]);
+    assert_eq!(
+        card.transmit(&[0x80, 0x12, 0, 0, 14]),
+        [0xd0, 12, 0x81, 3, 1, 5, 0, 0x82, 2, 0x81, 0x82, 0x99, 1, 0x19, 0x90, 0]
+    );
+    assert_eq!(
+        card.transmit(&[0x80, 0x14, 0, 0, 12, 0x81, 3, 1, 5, 0, 0x82, 2, 0x82, 0x81, 0x83, 1, 0,]),
+        [0x90, 0]
+    );
+
+    let envelope = |tag, body: &[u8]| {
+        let n = body.len() as u8;
+        let mut apdu = vec![0x80, 0xc2, 0, 0, n + 2, tag, n];
+        apdu.extend_from_slice(body);
+        apdu.push(0);
+        apdu
+    };
+    // A secure channel request carries a client name without a client profile.
+    let request = envelope(
+        0xd6,
+        &[0x99, 1, 0x1b, 0x82, 2, 0x82, 0x81, 0x8d, 2, 4, b'A'],
+    );
+    assert_eq!(card.transmit(&request), [0x6a, 0x81]);
+    assert!(card.ecat_clients().is_empty());
+    let mut registration = [
+        0x99, 1, 0x19, 0x82, 2, 0x82, 0x81, 0x8d, 2, 4, b'A', 0x8e, 1, 1,
+    ];
+    assert_eq!(
+        card.transmit(&envelope(0xd6, &registration)),
+        [0x8f, 1, 0x31, 0x90, 0]
+    );
+
+    registration[5] = 0x31;
+    registration[13] = 2;
+    registration[2] = 0x1b;
+    assert_eq!(card.transmit(&envelope(0xd6, &registration)), [0x6a, 0x81]);
+    registration[2] = 0x19;
+    // Even with the comprehension-required bit clear, secure objects must
+    // never be ignored when processing an ordinary profile update.
+    for tag in [0x21, 0x22, 0x60] {
+        let mut update = registration.to_vec();
+        update.extend([tag, 3, 0x80, 0, 1]);
+        assert_eq!(card.transmit(&envelope(0xd6, &update)), [0x6a, 0x80]);
+    }
+    let protected_close = envelope(
+        0xde,
+        &[
+            0x82, 2, 0x31, 0x81, 0xa1, 3, 0x80, 0, 1, 0x90, 0, 0xe0, 1, 0,
+        ],
+    );
+    assert_eq!(card.transmit(&protected_close), [0x6a, 0x81]);
+    let [client] = card.ecat_clients() else {
+        panic!("expected only the unsecured client");
+    };
+    assert_eq!(client.identity, 0x31);
+    assert_eq!(client.profile, [1]);
+    let close = envelope(0xde, &[0x82, 2, 0x31, 0x81, 0x90, 0]);
+    assert_eq!(card.transmit(&close), [0x90, 0]);
+    assert!(card.ecat_clients().is_empty());
 }

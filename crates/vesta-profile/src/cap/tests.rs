@@ -1,6 +1,22 @@
 use super::descriptors::ClassDescriptor;
 use super::*;
 
+fn read_classes(
+    input: &[u8],
+    minor: u8,
+    framework: u8,
+    java_lang: Option<u8>,
+    extensions: InterfaceImports<'_>,
+    owners: &[u16],
+    selected: usize,
+) -> Result<Classes> {
+    select_applet(
+        read_class_component(input, minor, framework, java_lang, extensions)?,
+        owners,
+        selected,
+    )
+}
+
 fn load_block(mut input: &[u8]) -> &[u8] {
     use crate::required;
     let mut pe = required(&mut input, 0xa8).unwrap();
@@ -670,6 +686,20 @@ fn debug_component_requires_compact_format_2_2_or_later() {
 }
 
 #[test]
+fn zero_directory_size_requires_an_absent_debug_component() {
+    let mut block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/basic-service.der"
+    ))
+    .to_vec();
+    let directory = component_range(&block, 2);
+    assert_eq!(&block[directory.start + 22..directory.start + 24], &[0, 0]);
+    Package::link(&block).unwrap();
+    block.extend([12, 0, 0]);
+    assert_eq!(load_file_module_aids(&block), Err(Error::Encoding));
+    assert!(matches!(Package::link(&block), Err(Error::Encoding)));
+}
+
+#[test]
 fn compact_cap_checks_non_remote_package_names() {
     let block = load_block(include_bytes!(
         "../../../vesta-testkit/fixtures/javacard/basic-service.der"
@@ -722,6 +752,39 @@ fn class_component_remote_signature_pool_requires_a_remote_type() {
     component.extend(applet);
     let classes = read_classes(&component, 2, 0x80, None, imports, &[], 0).unwrap();
     assert_eq!(classes.remote_names[&4], b"I");
+}
+
+#[test]
+fn remote_interface_library_accepts_a_class_signature_pool() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/rmi-library.der"
+    ));
+    let mut components = parse_components(block).unwrap();
+    let mut classes = components.standard[6].unwrap().to_vec();
+    let mut directory = components.standard[2].unwrap().to_vec();
+    let mut descriptor = components.standard[11].unwrap().to_vec();
+    let mut exports = components.standard[10].unwrap().to_vec();
+
+    // Insert the (short, short) -> short descriptor before the sole interface.
+    classes.splice(0..2, [0, 3, 3, 0x44, 0x40]);
+    directory[10..12].copy_from_slice(&(classes.len() as u16).to_be_bytes());
+    descriptor[3..5].copy_from_slice(&5u16.to_be_bytes());
+    let self_type = descriptor
+        .windows(4)
+        .position(|ty| ty == [5, 0x60, 0, 0x20])
+        .unwrap();
+    descriptor[self_type + 3] = 0x50;
+    exports[1..3].copy_from_slice(&5u16.to_be_bytes());
+    components.standard[2] = Some(&directory);
+    components.standard[6] = Some(&classes);
+    components.standard[10] = Some(&exports);
+    components.standard[11] = Some(&descriptor);
+    let (_, _, code) = library::link(&components, &[]).unwrap();
+    assert_eq!(code.exports().exported[&0], 5);
+    assert_eq!(
+        code.exports().remote_interfaces[&5].name.as_ref(),
+        b"Counter"
+    );
 }
 
 #[test]
@@ -1026,6 +1089,33 @@ fn sibling_modules_require_uniform_multiselection_capability() {
     classes.truncate(22);
     classes[12] = 0;
     assert!(read_classes(&classes, 2, 0x80, None, Default::default(), &[2, 12], 1).is_ok());
+}
+
+#[test]
+fn stripped_sibling_bindings_follow_install_references_in_applet_table_order() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/siblings.der"
+    ));
+    let mut stripped = parse_components(block).unwrap();
+    stripped.standard[11] = None;
+    let mut applets = stripped.standard[3].unwrap().to_vec();
+    let declared = applet_entries(&applets).unwrap();
+    assert_eq!(declared.len(), 2);
+    let first_record_length = 1 + declared[0].0.len() + 2;
+    applets[1..].rotate_left(first_record_length);
+    stripped.standard[3] = Some(&applets);
+    let linked = Package::link_against(&stripped, &[]).unwrap();
+    let entries = applet_entries(&applets).unwrap();
+    for (module, (aid, _)) in linked.iter().zip(&entries) {
+        assert_eq!(module.class.as_slice(), *aid);
+    }
+
+    // Removing the allocation in one installer must reject the whole CAP.
+    let mut methods = stripped.standard[7].unwrap().to_vec();
+    let second_install = entries[0].1;
+    methods[second_install + 2] = 0;
+    stripped.standard[7] = Some(&methods);
+    assert!(Package::link_against(&stripped, &[]).is_err());
 }
 
 #[test]

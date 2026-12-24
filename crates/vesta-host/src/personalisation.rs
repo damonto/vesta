@@ -175,7 +175,7 @@ fn install_factory_tests(
             clock: card.clock(),
             ..vesta_card::ApduTransport::T0.into()
         };
-        let mut image = vesta_profile::interpret_with_load_memory(
+        let mut image = vesta_profile::interpret_with_eap(
             &package,
             session,
             platform_entropy,
@@ -183,6 +183,7 @@ fn install_factory_tests(
                 nonvolatile: free,
                 volatile: card.free_ram_bytes,
             }),
+            None,
             |_| {},
         )
         .map_err(|e| format!("invalid factory test profile {}: {e:?}", source.display()))?;

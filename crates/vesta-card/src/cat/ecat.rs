@@ -1,11 +1,25 @@
-//! Non-secured eCAT encapsulated command sessions (TS 102 223 §§7.5.20 and 7.9).
+//! eCAT encapsulated command sessions (TS 102 223 §§7.5.20 and 7.9).
 use super::{take, wire, Card, Result, Sw, SystemCommand};
 use alloc::{collections::BTreeMap, vec::Vec};
+
+mod name;
+pub(super) mod secure;
+use secure::Security;
 
 pub(super) const PROFILE_CONTAINER: u8 = 0x19;
 
 pub(super) fn end_command(identity: u8) -> [u8; 11] {
     [0xd0, 9, 0x81, 3, 1, 0x73, 0, 0x82, 2, 0x81, identity]
+}
+
+// TS 102 223 §§6.4.43 and 8.6. Qualifier 04 goes inside a protected
+// COMMAND CONTAINER. Qualifier 00 ends the remaining session separately.
+pub(super) fn close_command(identity: u8) -> [u8; 20] {
+    let mut command = [0; 20];
+    command[..2].copy_from_slice(&[0xd0, 18]);
+    command[2..11].copy_from_slice(&container_header(identity));
+    command[11..].copy_from_slice(&[0x81, 3, 1, 0x73, 4, 0x82, 2, 0x81, identity]);
+    command
 }
 
 // The outer command owns the client's device identity until its response arrives.
@@ -47,7 +61,7 @@ fn timer_command(command: &[u8]) -> Option<(u8, u8, u8)> {
 impl SystemCommand {
     fn ecat_recipient(&self) -> Option<u8> {
         match self {
-            Self::EcatEnd(id) | Self::EcatEvents(id, _) => Some(*id),
+            Self::EcatEnd(id) | Self::EcatClose(id) | Self::EcatEvents(id, _) => Some(*id),
             Self::Menu(menu) => menu.client,
             Self::TerminalLaunch(launch) => launch.client,
             Self::Applet(pending) => applet_container(&pending.command).map(|(id, ..)| id),
@@ -80,16 +94,55 @@ pub struct EcatClient {
     pub(super) events: super::event_list::EventList,
     pub(super) menu: super::menu::MenuState,
     pub(super) registry: super::TerminalRegistry,
+    security: Security,
     timers: BTreeMap<u8, Vec<u8>>,
 }
 
 impl EcatClient {
+    fn new(identity: u8, name: &[u8], profile: &[u8], security: Security) -> Self {
+        Self {
+            identity,
+            name: name.into(),
+            profile: profile.into(),
+            security,
+            timers: Default::default(),
+            events: Default::default(),
+            menu: Default::default(),
+            registry: Default::default(),
+        }
+    }
+
+    fn update_profile(&mut self, profile: &[u8]) {
+        self.events.update_client_profile(profile);
+        if !super::menu::supports_menu(profile) {
+            self.menu = Default::default();
+        }
+        self.registry.cancel_pending();
+        if !supports_terminal_applications(profile) {
+            self.registry.applications = Default::default();
+        }
+        self.profile = profile.into();
+    }
+
+    /// Whether this client has submitted its profile over an authenticated channel.
+    pub fn integrity_protected(&self) -> bool {
+        matches!(self.security, Security::Active(_)) && !self.profile.is_empty()
+    }
+
+    fn close_security(&mut self) {
+        // Nothing learned under the old security association may be reused.
+        *self = Self::new(self.identity, &self.name, &[], Security::Closed);
+    }
+
     /// Complete TERMINAL APPLICATIONS set from this client's most recent Last Envelope.
     pub fn terminal_applications(&self) -> &[super::TerminalApplication] {
         &self.registry.applications.published
     }
 
     pub(crate) fn checkpoint(&self) -> Result<Vec<u8>> {
+        if self.security != Security::Plain {
+            return Err(Sw::CONDITIONS);
+        }
         let mut record = wire::tlv(0x80, &[self.identity]);
         wire::put(&mut record, 0x81, &self.name);
         wire::put(&mut record, 0x82, &self.profile);
@@ -166,6 +219,7 @@ impl EcatClient {
                 name: name.into(),
                 profile: profile.into(),
                 timers,
+                security: Security::Plain,
                 events,
                 menu,
                 registry,
@@ -195,20 +249,68 @@ impl Card {
         &self.port.ecat_clients
     }
 
+    /// Ask the client to close its secure channel while retaining its identity.
+    /// The final TERMINAL RESPONSE must be authenticated under the current key.
+    pub fn close_ecat_secure_channel(&mut self, identity: u8) -> Result<()> {
+        if !self.powered || self.port.terminated || self.proactive_pending() {
+            return Err(Sw::CONDITIONS);
+        }
+        let client = self
+            .ecat_clients()
+            .iter()
+            .find(|c| c.identity == identity)
+            .ok_or(Sw::NOT_FOUND)?;
+        if !client.integrity_protected() {
+            return Err(Sw::CONDITIONS);
+        }
+        self.port.system_command = Some(SystemCommand::EcatClose(identity));
+        Ok(())
+    }
+
+    pub(super) fn finish_ecat_close(&mut self, id: u8, data: &[u8]) -> Result<()> {
+        let (_, inner) =
+            super::proactive::terminal_results(&close_command(id), data).map_err(|_| Sw::DATA)?;
+        if matches!(inner, Some(0..=2)) {
+            let client = self
+                .port
+                .ecat_clients
+                .iter_mut()
+                .find(|c| c.identity == id && c.integrity_protected())
+                .ok_or(Sw::CONDITIONS)?;
+            client.close_security();
+        }
+        Ok(())
+    }
+
     /// Ask the terminal to end the specified client's encapsulated command session.
     /// The client remains registered until a successful response or a client-initiated close.
     pub fn end_ecat_session(&mut self, identity: u8) -> Result<()> {
         if !self.powered || self.port.terminated || self.proactive_pending() {
             return Err(Sw::CONDITIONS);
         }
-        if !self.ecat_clients().iter().any(|c| c.identity == identity) {
-            return Err(Sw::NOT_FOUND);
+        let client = self
+            .ecat_clients()
+            .iter()
+            .find(|c| c.identity == identity)
+            .ok_or(Sw::NOT_FOUND)?;
+        if matches!(client.security, Security::Active(_)) {
+            return Err(Sw::CONDITIONS);
         }
         self.port.system_command = Some(SystemCommand::EcatEnd(identity));
         Ok(())
     }
 
-    pub(super) fn register_ecat_client(&mut self, mut payload: &[u8]) -> Result<Vec<u8>> {
+    pub(super) fn ecat_profile(&mut self, event: u8, payload: &[u8]) -> Result<Vec<u8>> {
+        if self.secured_ecat_configured() {
+            return self.secure_profile(payload);
+        }
+        if event != PROFILE_CONTAINER {
+            return Err(Sw(0x6a81));
+        }
+        self.register_ecat_client(payload)
+    }
+
+    fn register_ecat_client(&mut self, mut payload: &[u8]) -> Result<Vec<u8>> {
         if !self.port.event_list.active.has_profile_container()
             || !supports_profile_container(&self.port.terminal_profile)
         {
@@ -250,15 +352,7 @@ impl Card {
             if *source != client.identity {
                 return Err(Sw::CONDITIONS);
             }
-            client.events.update_client_profile(profile);
-            if !super::menu::supports_menu(profile) {
-                client.menu = Default::default();
-            }
-            client.registry.cancel_pending();
-            if !supports_terminal_applications(profile) {
-                client.registry.applications = Default::default();
-            }
-            client.profile = profile.into();
+            client.update_profile(profile);
             return Ok(accepted_profile(client.identity, profile));
         }
         if *source != 0x82 {
@@ -270,15 +364,7 @@ impl Card {
             // §7.5.20: decline to start a further session with an empty identity.
             return Ok(wire::tlv(0x8f, &[]));
         };
-        clients.push(EcatClient {
-            identity,
-            name: name.into(),
-            profile: profile.into(),
-            timers: Default::default(),
-            events: Default::default(),
-            menu: Default::default(),
-            registry: Default::default(),
-        });
+        clients.push(EcatClient::new(identity, name, profile, Security::Plain));
         Ok(accepted_profile(identity, profile))
     }
 
@@ -321,6 +407,21 @@ impl Card {
             .iter()
             .position(|c| c.identity == *source)
             .ok_or(Sw::CONDITIONS)?;
+        match self.port.ecat_clients[index].security {
+            Security::Active(_) => return self.secured_envelope(index, payload),
+            Security::Closed
+                if !matches!(payload, [0x10 | 0x90, 0])
+                    || matches!(self.port.system_command, Some(SystemCommand::EcatSetup(_))) =>
+            {
+                return Err(Sw::CONDITIONS)
+            }
+            _ => (),
+        }
+        self.dispatch_ecat_envelope(index, payload)
+    }
+
+    fn dispatch_ecat_envelope(&mut self, index: usize, mut payload: &[u8]) -> Result<Vec<u8>> {
+        let source = self.port.ecat_clients[index].identity;
         let kind = take(&mut payload);
         if !matches!(kind, Ok(Some((0x10, _, [0xdc, ..])))) {
             self.port.ecat_clients[index].registry.cancel_pending();
@@ -332,7 +433,7 @@ impl Card {
                 if (!self.port.fetched || self.port.pairing_fetched)
                     && self.port.system_command.as_ref().is_some_and(|cmd| {
                         !matches!(cmd, SystemCommand::Applet(_))
-                            && cmd.ecat_recipient() == Some(*source)
+                            && cmd.ecat_recipient() == Some(source)
                     })
                 {
                     self.port.system_command = None;

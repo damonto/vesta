@@ -17,5 +17,5 @@ subtle.workspace = true
 aes.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
 des = { version = "0.8.1", default-features = false, features = ["zeroize"] }
-hmac = { version = "0.12.1", default-features = false, features = ["reset"] }
-cmac = { version = "0.7.2", default-features = false, features = ["zeroize"] }
+hmac = { workspace = true, features = ["reset"] }
+cmac.workspace = true

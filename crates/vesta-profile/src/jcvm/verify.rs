@@ -767,6 +767,18 @@ impl Program {
                         frame.stack.push(Kind::Short);
                     }
                 }
+                Op::AppletInstall => {
+                    frame.pop(Kind::Short)?;
+                    frame.pop(Kind::Short)?;
+                    frame.pop(Kind::Buffer)?;
+                    fallthrough = false;
+                }
+                Op::AppletShareable { receiver, .. } => {
+                    frame.pop(Kind::Short)?;
+                    frame.pop(Kind::Aid)?;
+                    frame.pop(receiver.into())?;
+                    frame.stack.push(Kind::Interface(self.interfaces.shareable));
+                }
                 Op::VirtualApplet { token, local } => {
                     if token == 7 {
                         frame.pop(Kind::Apdu)?;

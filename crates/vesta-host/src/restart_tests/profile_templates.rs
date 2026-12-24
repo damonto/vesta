@@ -392,7 +392,86 @@ fn non_imsi_usim_selects_its_own_supi_and_rechecks_pin_after_reopen() {
             hex("9000")
         );
         assert_eq!(host.transmit(&hex("8078000100")), expected);
+        assert_eq!(host.transmit(&hex("8078000200")), hex("6985"));
         assert_eq!(host.transmit(&hex("00a4000c026f07")), hex("6a82"));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn nswo_uses_the_non_imsi_suci_after_pin_verification() {
+    // Derive a service 142 control without changing the public Annex K package.
+    let mut input =
+        include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.12.6-v3.der").as_slice();
+    let mut upp = Vec::new();
+    while !input.is_empty() {
+        let pe = der::take(&mut input).unwrap();
+        let mut body = Vec::new();
+        if pe.tag == 0xb3 {
+            let mut fields = pe.value;
+            while !fields.is_empty() {
+                let item = der::take(&mut fields).unwrap();
+                if item.tag == 0xa8 {
+                    let mut ust = field(item.value, 0x83).to_vec();
+                    assert_eq!(ust.len(), 17);
+                    ust.push(0x20);
+                    let mut file = der::wrap(0xa1, &[0x80, 1, 18]);
+                    file.extend(der::wrap(0x83, &ust));
+                    body.extend(der::wrap(item.tag, &file));
+                } else {
+                    body.extend(item.raw);
+                }
+            }
+        } else {
+            body.extend(pe.value);
+            if pe.tag == 0xbc {
+                body.extend(der::wrap(0xb3, &[0x83, 1, 1])); // EF.5GNSWO_CONF
+            }
+        }
+        // EF.5GNSWO_CONF first appears in DF.5GS template revision 4.
+        if matches!(pe.tag, 0xa0 | 0xbc) {
+            let oid = hex("67810f01020d03");
+            let offset = body.windows(oid.len()).position(|w| w == oid).unwrap();
+            body[offset + oid.len() - 1] = 4;
+        }
+        upp.extend(der::wrap(pe.tag, &body));
+    }
+    let path = database_with_upp("nswo-nai", &upp, None);
+    let aid = hex("a000000087100bff33ff018900000100");
+    let nai = der::wrap(0xa1, b"\x11type1.rid0.schid0.useriduser17@example.com");
+    for _ in 0..2 {
+        let mut host = Host::open(&path, None).unwrap();
+        host.power_on();
+        assert_eq!(
+            host.transmit(&[&hex("00a4040c10")[..], &aid].concat()),
+            hex("9000")
+        );
+        assert_eq!(host.transmit(&hex("8078000200")), hex("6982"));
+        assert_eq!(
+            host.transmit(&hex("00200001083132333435363738")),
+            hex("9000")
+        );
+        for request in ["8078000100", "8078000200", "8078008200"] {
+            assert_eq!(
+                host.transmit(&hex(request)),
+                [&nai[..], &[0x90, 0]].concat()
+            );
+        }
+        let image = &host.card.active_profile().unwrap().image;
+        assert_eq!(
+            crate::suci::applet_identity(image, &aid, 2, nai.clone()),
+            Ok(nai.clone())
+        );
+        for invalid in [
+            b"\x01type0.rid0.schid0.userid123@example.com".as_slice(),
+            b"\x11type1.rid0.schid0.useriduser17",
+            b"\x11type2.rid0.schid0.useriduser17@example.com",
+        ] {
+            assert_eq!(
+                crate::suci::applet_identity(image, &aid, 2, der::wrap(0xa1, invalid)),
+                Err(vesta_card::Sw::DATA)
+            );
+        }
     }
     std::fs::remove_file(path).unwrap();
 }

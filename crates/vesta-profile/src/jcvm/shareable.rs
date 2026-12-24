@@ -64,6 +64,12 @@ impl super::InterfaceTable {
             return Some(server.shareable);
         }
         if self
+            .gp_registry_class
+            .is_some_and(|id| interface >> 8 == id >> 8 && interface as u8 == 5)
+        {
+            return server.gp_registry_class.map(|id| (id & 0xff00) | 5);
+        }
+        if self
             .suci_package
             .is_some_and(|p| interface == u16::from_be_bytes([p, 0]))
         {
@@ -178,6 +184,12 @@ pub(super) enum PeerUndo {
         package: Option<usize>,
         promotion: super::package_graph::Promotion,
     },
+    ServiceName {
+        owner: usize,
+        name: u16,
+        present: bool,
+        dirty: bool,
+    },
     ContentState {
         owner: usize,
         state: super::ContentState,
@@ -213,7 +225,8 @@ impl PeerUndo {
             Self::NewPeerObject { owner, .. } => *owner,
             Self::Field(f) => f.owner,
             Self::ArrayGraph { owner, .. } | Self::ObjectPromotion { owner, .. } => *owner,
-            Self::ContentState { owner, .. }
+            Self::ServiceName { owner, .. }
+            | Self::ContentState { owner, .. }
             | Self::Array { owner, .. }
             | Self::Promotion { owner, .. } => *owner,
             Self::Suci(s) => s.peer,
@@ -246,6 +259,18 @@ impl PeerUndo {
                     app.peer_collection_pending.set(true);
                     Some(())
                 })?
+            }
+            Self::ServiceName {
+                owner,
+                name,
+                present,
+                dirty,
+            } => {
+                let app = peers.get(owner)?;
+                let entry = app.global_services()?;
+                entry.restore_name(name, present);
+                app.dirty.set(dirty);
+                Some(())
             }
             Self::ContentState {
                 owner,
@@ -549,8 +574,8 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
             | Op::Binary(_)
             | Op::InvokeInternal(..)
             | Op::LibraryField { .. }
-            | Op::InvokeLibraryVirtual(..)
-            | Op::InvokeLibrary(_)
+            | Op::AppletInstall
+            | Op::AppletShareable { .. }
             | Op::InvokeHelperVirtual(..)
             | Op::Increment(..)
             | Op::Narrow
@@ -634,7 +659,7 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
             | Op::FrameworkReason { write: false, .. }
             | Op::ClaChannel
             | Op::Call([22, 1 | 2]) // SensitiveArrays property and platform capability queries
-            | Op::Call([8, 0..=3 | 5..=11 | 16 | 17 | 19..=22 | 24 | 25] | [6, 1 | 2 | 4] | [16, 0 | 4 | 5])
+            | Op::Call([8, 0..=3 | 5..=11 | 16 | 17 | 19..=22 | 24 | 25] | [6, 1..=5] | [16, 0 | 4 | 5])
             | Op::Equals {
                 dispatch: super::EqualsDispatch::Super,
                 ..
@@ -646,7 +671,8 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
             | Op::StaticInt { .. }
             | Op::Field { write: false, .. }
             | Op::Field { ty: super::FieldType::Helper(_) | super::FieldType::Object, .. }
-    ) || matches!(op, Op::Security(method, _, _) if method.peer_callable())
+    ) || matches!(op, Op::InvokeLibrary(method) | Op::InvokeLibraryVirtual(method, ..) if method.programs[method.entry].peer_callable)
+        || matches!(op, Op::Security(method, _, _) if method.peer_callable())
         || matches!(op, Op::TagObject(call) if call.reads_object())
         || matches!(op, Op::StaticField { ty, write: false, .. } if ty.array_kind().is_some())
         || matches!(op, Op::Field { ty, .. } | Op::StaticField { ty, .. } if !ty.reference())
@@ -657,6 +683,7 @@ impl super::Program {
     pub(crate) fn link_peer_calls(
         methods: &mut [Self],
         interfaces: &super::InterfaceTable,
+        shareable_getter: Option<usize>,
     ) -> crate::Result<()> {
         // A slot represents dispatch through its declared class or any subclass.
         // Link slots up the class tree instead of expanding every call site to
@@ -731,6 +758,14 @@ impl super::Program {
             for op in &method.ops {
                 let target = match op {
                     Op::InvokeInternal(target, _) => *target,
+                    Op::AppletShareable {
+                        virtual_call: true, ..
+                    } => {
+                        let Some(target) = shareable_getter else {
+                            continue;
+                        };
+                        target
+                    }
                     Op::FrameworkReason {
                         owner,
                         write: false,
@@ -1297,6 +1332,43 @@ impl Execution<'_> {
         Ok(true)
     }
 
+    pub(super) fn journal_service_change(
+        &mut self,
+        owner: usize,
+        name: u16,
+        present: bool,
+        dirty: bool,
+    ) -> bool {
+        if let Some(call) = self.delegated.as_mut() {
+            if let Some(budget) = call.budget.as_mut() {
+                if !call.changes.iter().any(|change| matches!(change, PeerUndo::ServiceName {owner:i,name:n,..} if *i == owner && *n == name)) {
+                    let cost = size_of::<PeerUndo>() as i16;
+                    if *budget < cost {
+                        self.raise_with_reason(ExceptionClass::Transaction, 3);
+                        return false;
+                    }
+                    *budget -= cost;
+                    call.changes.push(PeerUndo::ServiceName {owner,name,present,dirty});
+                }
+            }
+            if let Some(store) = call.install_storage {
+                store.before_peer_service_name(owner, name, present, dirty);
+            }
+        } else if let Some(tx) = self.transaction.as_mut() {
+            if let alloc::collections::btree_map::Entry::Vacant(slot) =
+                tx.undo.service_names.entry(name)
+            {
+                if tx.undo.unused_capacity < 2 {
+                    self.raise_with_reason(ExceptionClass::Transaction, 3);
+                    return false;
+                }
+                slot.insert(present);
+                tx.undo.unused_capacity -= 2;
+            }
+        }
+        true
+    }
+
     pub(super) fn journal_registry_state(
         &mut self,
         owner: usize,
@@ -1811,6 +1883,7 @@ impl Execution<'_> {
                 uicc_command_array: env.uicc_command_array,
                 entropy: env.entropy,
                 card_reset_privilege: server.has_card_reset(),
+                service_directory: env.service_directory,
                 gp_channel: env.gp_channel,
                 package_arrays,
                 object_schemas: Some(&package.helper_fields),
@@ -2252,7 +2325,7 @@ mod tests {
                 virtual_call: true,
             }),
         ];
-        Program::link_peer_calls(&mut methods, &table).unwrap();
+        Program::link_peer_calls(&mut methods, &table, None).unwrap();
         assert_eq!(
             methods.map(|m| m.peer_callable),
             [false, true, false, false, true, true, false, false, true, false]
@@ -2460,6 +2533,102 @@ mod tests {
         frame.invoke(&program, &[destination]).unwrap();
         assert!(frame.raised.is_none());
         assert_eq!(frame.arrays[0].bytes, [0x33, 0x33, 0, 1, 0, 2]);
+    }
+
+    #[test]
+    fn peer_aid_copies_reserve_the_whole_destination_before_writing() {
+        use super::super::{
+            AppletEnvironment, ArrayKind, Entry, HeapArray, InstanceFields, Invocation,
+            MethodSignature, MethodType, Program,
+        };
+        let aids = [alloc::vec![1, 2, 3, 4, 5]];
+        for token in [3, 5] {
+            let mut method = alloc::vec![5, 0x10, 0x8d, 0, 0]; // JCSystem.getAID()
+            if token == 5 {
+                method.push(0x05); // source offset 2
+            }
+            method.extend([0x18, 0x04]); // destination, offset 1
+            if token == 5 {
+                method.push(0x03); // copy remaining bytes
+            }
+            method.extend([0x8b, 0, 1, 0x78]); // invokevirtual, sreturn
+            let program = Program::link(
+                Entry::Method(MethodSignature {
+                    invocation: Invocation::Static,
+                    arguments: [MethodType::Buffer].into(),
+                    result: Some(MethodType::Short),
+                }),
+                &method,
+                &[[6, 0x80, 8, 3], [3, 0x80, 6, token]],
+                0x80,
+                0,
+                0,
+            )
+            .unwrap();
+            assert!(program.peer_callable);
+            let mut arrays = alloc::vec![HeapArray {
+                kind: ArrayKind::Byte,
+                bytes: alloc::vec![0xaa; 7],
+                ..Default::default()
+            }];
+            let dirty = false.into();
+            let heap = InstanceFields {
+                slots: &[],
+                arrays: &mut arrays,
+                objects: &mut Vec::new(),
+                engines: &mut Vec::new(),
+                pins: &mut Vec::new(),
+            };
+            let mut frame = program.instance_execution(
+                heap,
+                &dirty,
+                AppletEnvironment {
+                    aids: &aids,
+                    ..Default::default()
+                },
+                &mut [],
+                0,
+            );
+            let cost = size_of::<PeerUndo>() as i16;
+            frame.delegated = Some(CallState {
+                new_package_objects: Default::default(),
+                touched_elements: Default::default(),
+                object_words: Default::default(),
+                package_bytes: Default::default(),
+                foreign_package: None,
+                static_words: None,
+                global_array_owner: 0,
+                previous: None,
+                install_storage: None,
+                library_fields: Default::default(),
+                selected_context: true,
+                budget: Some(cost),
+                changes: Vec::new(),
+            });
+            let args = [Value::Array(0, ArrayKind::Byte)];
+            assert!(frame.invoke(&program, &args).unwrap().is_none());
+            assert_eq!(frame.raised.take(), Some(ExceptionClass::Transaction));
+            assert_eq!(frame.reasons[ExceptionClass::Transaction as usize], 3);
+            assert_eq!(frame.arrays[0].bytes, [0xaa; 7]);
+            let call = frame.delegated.as_mut().unwrap();
+            assert_eq!(call.budget, Some(cost));
+            assert!(call.changes.is_empty());
+            let expected = if token == 3 {
+                &aids[0][..]
+            } else {
+                &aids[0][2..]
+            };
+            let count = expected.len() as i16;
+            call.budget = Some(count * cost);
+            assert_eq!(
+                frame.invoke(&program, &args).unwrap().unwrap().short(),
+                Ok(count)
+            );
+            assert_eq!(&frame.arrays[0].bytes[1..1 + expected.len()], expected);
+            let call = frame.delegated.as_ref().unwrap();
+            assert_eq!(call.budget, Some(0));
+            assert_eq!(call.changes.len(), expected.len());
+        }
     }
 
     #[test]

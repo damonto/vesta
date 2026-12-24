@@ -90,5 +90,5 @@ fn main() -> Result<(), Box<dyn Error>> {
         elements: Elements([card(first)?, card(second)?]),
         protocol: ApduTransport::T0,
     };
-    Ok(vesta_ccid::serve(address, slot)?)
+    Ok(vesta_ccid::serve(address, slot, None)?)
 }

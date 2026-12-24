@@ -238,6 +238,18 @@ fn nid_label(bytes: &[u8]) -> Result<String> {
     Ok(label)
 }
 
+fn split_nai(value: &[u8]) -> Option<(&str, &str)> {
+    let nai = std::str::from_utf8(value).ok()?;
+    let (user, realm) = nai.split_once('@')?;
+    if realm.is_empty()
+        || realm.contains('@')
+        || nai.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    Some((user, realm))
+}
+
 /// EF.SUPI_NAI has one UTF-8 identity object followed by unused FF bytes.
 /// The GLI and GCI type numbers in TS 23.003 differ from their NAS format codes.
 fn nai_identity(
@@ -247,13 +259,8 @@ fn nai_identity(
     nid: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
     let field = crate::der::take(&mut ef).map_err(|_| Sw::CONDITIONS)?;
-    let nai = std::str::from_utf8(field.value).map_err(|_| Sw::CONDITIONS)?;
-    let (user, realm) = nai.split_once('@').ok_or(Sw::CONDITIONS)?;
-    if realm.is_empty()
-        || realm.contains('@')
-        || nai.chars().any(|c| c.is_control() || c.is_whitespace())
-        || ef.iter().any(|b| *b != 0xff)
-    {
+    let (user, realm) = split_nai(field.value).ok_or(Sw::CONDITIONS)?;
+    if ef.iter().any(|b| *b != 0xff) {
         return Err(Sw::CONDITIONS);
     }
     let (format, mut address) = match field.tag {
@@ -349,35 +356,59 @@ fn nswo_nai(
     Ok(nai)
 }
 
+fn snpn_nid<'a>(image: &'a InstalledProfile, aid: &[u8], ust: &[u8]) -> Result<Option<&'a [u8]>> {
+    if !ust.get(18).is_some_and(|b| b & 2 != 0) {
+        return Ok(None);
+    }
+    let root = &image.adf(aid).ok_or(Sw::CONDITIONS)?.path;
+    image
+        .content(&[root.as_slice(), &[0x5f, 0xe0]].concat(), 0x4f02)
+        .map(Some)
+        .ok_or(Sw::CONDITIONS)
+}
+
 pub(super) fn applet_identity(
     image: &InstalledProfile,
     aid: &[u8],
     context: u8,
     result: Vec<u8>,
 ) -> Result<Vec<u8>> {
-    let mut bytes = result.as_slice();
-    let value = next(&mut bytes, 0xa1)?.value;
-    if !bytes.is_empty() || value.len() < 2 {
+    let value = crate::der::single(&result, 0xa1)?;
+    if value.len() < 2 {
         return Err(Sw::DATA);
     }
     if context == 1 {
         return Ok(result);
     }
+    let ust = vesta_card::suci_service_table(image, aid, context)?;
+    let nid = snpn_nid(image, aid, ust)?;
+    if ust.get(16).is_some_and(|b| b & 2 != 0) {
+        // TS 31.130 getSUCI supplies a complete TLV. For non-IMSI SUPIs
+        // it already carries the NAI, including any required SNPN identity.
+        let prefix = match value[0] {
+            0x11 => "type1.",
+            0x31 => "type2.",
+            0x21 => "type3.",
+            _ => return Err(Sw::DATA),
+        };
+        let (user, realm) = split_nai(&value[1..]).ok_or(Sw::DATA)?;
+        if !user.starts_with(prefix) {
+            return Err(Sw::DATA);
+        }
+        if let Some(nid) = nid {
+            let label = nid_label(nid)?;
+            if !realm
+                .split('.')
+                .nth(1)
+                .is_some_and(|s| s.eq_ignore_ascii_case(&label))
+            {
+                return Err(Sw::DATA);
+            }
+        }
+        return Ok(result);
+    }
     let &[1, mcc, mixed, mnc, low, high, scheme, key_id, ref output @ ..] = value else {
         return Err(Sw::DATA);
-    };
-    let ust = image
-        .application_content(aid, 0x6f38)
-        .ok_or(Sw::CONDITIONS)?;
-    let nid = if ust.get(18).is_some_and(|b| b & 2 != 0) {
-        let root = &image.adf(aid).ok_or(Sw::CONDITIONS)?.path;
-        Some(
-            image
-                .content(&[root.as_slice(), &[0x5f, 0xe0]].concat(), 0x4f02)
-                .ok_or(Sw::CONDITIONS)?,
-        )
-    } else {
-        None
     };
     let nai = nswo_nai(scheme, key_id, [mcc, mixed, mnc], &[low, high], output, nid)?;
     let mut value = vec![1];
@@ -398,14 +429,11 @@ pub(super) fn identity(image: &InstalledProfile, aid: &[u8], context: u8) -> Res
     if !valid_digits(routing) {
         return Err(Sw::CONDITIONS);
     }
-    let nid = || {
-        ust.get(18)
-            .is_some_and(|b| b & 2 != 0)
-            .then(|| get(0x5fe0, 0x4f02))
-            .transpose()
-    };
+    let nid = || snpn_nid(image, aid, ust);
     let nai_available = ust.get(16).is_some_and(|b| b & 2 != 0);
     if nai_available {
+        // TS 23.003 §28.7.3 retains the provisioned realm for an NSI.
+        // Only an IMSI needs conversion to an NAI for NSWO.
         return nai_identity(get(0x5fc0, 0x4f09)?, config, routing, nid()?);
     }
     let scheme = select_scheme(config)?;

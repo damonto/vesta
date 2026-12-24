@@ -7,6 +7,8 @@ mod messaging_backend;
 mod network_backend;
 mod ram_keys;
 mod rpm;
+mod scp11;
+pub(crate) mod scp11_cert;
 mod security_domain_backend;
 use crate::{
     der::*,
@@ -44,7 +46,6 @@ pub struct Session {
     port: Option<u8>,
     challenge: Option<[u8; 16]>,
     authenticated: Option<Authenticated>,
-    device_capabilities: DeviceCapabilities,
     tx: Vec<u8>,
     server_address: Vec<u8>,
     card_sig: Vec<u8>,
@@ -105,7 +106,7 @@ pub struct Handler<'a> {
     pub free_ram_bytes: u32,
     pub session: &'a mut Session,
     pub identity: Option<&'a Identity>,
-    pub info2: Vec<u8>,
+    pub info2: Result<Vec<u8>>,
     pub transport: vesta_card::ApduTransport,
     pub clock: Option<vesta_profile::CardClock>,
     pub eid: [u8; 16],
@@ -386,31 +387,13 @@ struct DeviceCapabilities {
     lpa_proxy: bool,
 }
 
-// Extract the optional v3 capability while leaving the signed context intact.
-// Unknown extensions and older clients remain usable for ordinary downloads.
 impl DeviceCapabilities {
-    fn from_context(mut context: &[u8]) -> Result<Self> {
-        if context.first() == Some(&0x80) {
-            next(&mut context, 0x80)?;
-        }
-        let mut device = next(&mut context, 0xa1)?.value;
-        while !device.is_empty() {
-            if device.first() == Some(&0x85) {
-                let bits = named_bits(next(&mut device, 0x85)?.value)?;
-                let first = bits.first().copied().unwrap_or(0);
-                return Ok(Self {
-                    enterprise: first & 0x10 != 0,
-                    lpa_proxy: first & 0x08 != 0,
-                });
-            }
-            skip_der_object(&mut device)?;
-        }
-        Ok(Self::default())
-    }
-    fn negotiated(self, terminal_capabilities: u8) -> Self {
+    // SGP.22 §§3.4.2, 5.7.13: only TERMINAL CAPABILITY determines
+    // installation policy. The signed DeviceInfo is for the server.
+    fn from_terminal(bits: u8) -> Self {
         Self {
-            enterprise: self.enterprise && terminal_capabilities & 0x20 != 0,
-            lpa_proxy: self.lpa_proxy && terminal_capabilities & 0x80 != 0,
+            enterprise: bits & 0x20 != 0,
+            lpa_proxy: bits & 0x80 != 0,
         }
     }
 }
@@ -611,7 +594,14 @@ impl Handler<'_> {
         }
         let euicc = wrap(
             0x30,
-            &[tx.raw, addr.raw, server.raw, &self.info2, ctx.raw].concat(),
+            &[
+                tx.raw,
+                addr.raw,
+                server.raw,
+                self.info2.as_deref().map_err(|sw| *sw)?,
+                ctx.raw,
+            ]
+            .concat(),
         );
         let card_sig = signer.sign(&euicc)?;
         let response = wrap(
@@ -633,7 +623,6 @@ impl Handler<'_> {
                 server: peer,
                 signer: Arc::clone(signer),
             }),
-            device_capabilities: DeviceCapabilities::from_context(context).unwrap_or_default(),
             tx: tx.value.into(),
             server_address: addr.value.into(),
             card_sig,
@@ -805,7 +794,8 @@ impl Handler<'_> {
         };
         let growth_limit = growth_limit as u32;
         let mut statuses = Vec::new();
-        let mut image = match vesta_profile::interpret_with_load_memory(
+        let eap = |client: vesta_profile::EapClient<'_>| id.eap.supports(client);
+        let mut image = match vesta_profile::interpret_with_eap(
             der,
             vesta_profile::AppletSession {
                 instance_memory: Some(vesta_profile::security_domain::LoadMemory {
@@ -824,6 +814,7 @@ impl Handler<'_> {
                 nonvolatile: profile_pool as u32,
                 volatile: self.free_ram_bytes,
             }),
+            id.eap.configured().then_some(&eap),
             |pe| {
                 if pe.status != 0 {
                     append_pe_status(&mut statuses, pe);
@@ -1062,10 +1053,7 @@ impl Handler<'_> {
         }
         if matches!(tag,0xa0..=0xa3|0x86..=0x88) {
             let id = self.identity.ok_or(Sw::CONDITIONS)?;
-            let capabilities = self
-                .session
-                .device_capabilities
-                .negotiated(lpa_capabilities);
+            let capabilities = DeviceCapabilities::from_terminal(lpa_capabilities);
             let download = self.session.download.as_mut().ok_or(Sw::CONDITIONS)?;
             let command = download.command(tag).ok_or(Sw::CONDITIONS)?;
             return match download.push(raw, self.free_nvm_bytes as usize) {

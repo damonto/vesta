@@ -7,6 +7,28 @@ use vesta_card::{Card, CardProfile};
 use vesta_profile::InstalledProfile;
 
 impl Host {
+    fn clear_domain_resources(
+        db: &Connection,
+        iccid: &[u8; 10],
+        aid: &[u8],
+    ) -> rusqlite::Result<()> {
+        for table in [
+            "scp11_peers WHERE iccid=? AND aid=?",
+            "scp03_keysets WHERE iccid=? AND aid=?",
+            "scp03_incomplete WHERE iccid=? AND aid=?",
+            "scp03_managed_versions WHERE iccid=? AND aid=?",
+            "scp03_domain_allocations WHERE iccid=? AND aid=?",
+            "scp80_keys WHERE iccid=? AND aid=?",
+            "scp80_added_sets WHERE iccid=? AND aid=?",
+            "scp80_managed_factory_sets WHERE iccid=? AND aid=?",
+            "domain_key_allocations WHERE iccid=? AND aid=?",
+            "domain_receipt_counters WHERE iccid=? AND aid=?",
+        ] {
+            schema::DeleteRows::prepare(db, table)?.execute(params![iccid, aid])?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_applet_fields(
         db: &Connection,
         iccid: &[u8; 10],
@@ -125,6 +147,16 @@ impl Host {
                 )?;
             }
         }
+        if card.pending_content_modified() {
+            schema::DeleteRows::prepare(db, "scp11_pending_content")?.execute(&[])?;
+            let mut insert =
+                db.prepare("INSERT INTO scp11_pending_content(position,iccid,aid) VALUES(?,?,?)")?;
+            for (position, (iccid, aid)) in card.pending_content().enumerate() {
+                insert
+                    .execute(params![position, iccid, aid])
+                    .and_then(schema::expect_one)?;
+            }
+        }
         rfm_chain::save(db, card)?;
         let remote_events = card.rpm_events();
         for (id, event) in remote_events {
@@ -200,11 +232,13 @@ impl Host {
             }
             for (prefix, expected) in removals {
                 let count = db.execute(
-                    "DELETE FROM gp_records WHERE iccid=?1 AND substr(fields,1,length(?2))=?2",
-                    params![iccid.as_slice(), prefix],
+                    "DELETE FROM gp_records WHERE iccid=?1 AND position IN
+                       (SELECT position FROM gp_records WHERE iccid=?1 AND substr(fields,1,length(?2))=?2
+                        ORDER BY position DESC LIMIT ?3)",
+                    params![iccid.as_slice(), prefix, expected],
                 )?;
                 if count != expected {
-                    return Err("missing or ambiguous GP registry record".into());
+                    return Err("missing GP registry record".into());
                 }
             }
             let records = p.image.pending_gp_records();
@@ -217,6 +251,13 @@ impl Host {
                      SELECT ?1,coalesce(max(position)+1,0),?2 FROM gp_records WHERE iccid=?1",
                 )?;
                 for fields in records {
+                    if let [vesta_profile::security_domain::DELETE_DOMAIN_RECORD
+                    | vesta_profile::security_domain::ROLLBACK_DOMAIN_RECORD
+                    | vesta_profile::security_domain::CUMULATIVE_DOMAIN_RECORD, _, aid @ ..] =
+                        fields.as_slice()
+                    {
+                        Self::clear_domain_resources(db, &iccid, aid)?;
+                    }
                     insert
                         .execute(params![iccid.as_slice(), fields])
                         .and_then(schema::expect_one)?;

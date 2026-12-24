@@ -34,6 +34,10 @@ pub(super) fn parse_components(mut block: &[u8]) -> Result<Components<'_>> {
             .get_mut(usize::from(tag))
             .filter(|_| tag != 0)
             .ok_or(Error::Unsupported)?;
+        // A zero Directory size denotes an absent standard component.
+        if payload.is_empty() {
+            return Err(Error::Encoding);
+        }
         if slot.replace(payload).is_some() {
             return Err(Error::Conflict);
         }
@@ -41,7 +45,8 @@ pub(super) fn parse_components(mut block: &[u8]) -> Result<Components<'_>> {
     Ok(components)
 }
 
-pub(crate) fn check_import_access(block: &[u8], forbidden: &BTreeSet<&[u8]>) -> Result<()> {
+/// Check the CAP Import component against a set of unavailable package AIDs.
+pub fn check_import_access(block: &[u8], forbidden: &BTreeSet<&[u8]>) -> Result<()> {
     let mut imports = parse_components(block)?.standard[4].ok_or(Error::Encoding)?;
     let count = bytes(&mut imports, 1)?[0];
     for _ in 0..count {

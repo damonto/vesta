@@ -48,8 +48,10 @@ impl Addresses {
         Ok(())
     }
 
-    pub(super) fn reset_default_dp(&mut self) {
+    pub(super) fn reset_default_dp(&mut self) -> bool {
+        let changed = self.default_dp != self.factory_dp;
         self.default_dp.clone_from(&self.factory_dp);
+        changed
     }
 
     /// Validate a configured RSP server FQDN (SGP.22 §5.7.3).

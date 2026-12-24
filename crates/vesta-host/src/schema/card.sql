@@ -43,9 +43,10 @@ CREATE TABLE scp03_managed_versions(
         aid BLOB NOT NULL CHECK(length(aid) BETWEEN 5 AND 16),
         version INTEGER NOT NULL CHECK(version BETWEEN 48 AND 63),
         PRIMARY KEY(iccid,aid,version)) WITHOUT ROWID;
-CREATE TABLE scp03_allocations(
-        iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
-        bytes INTEGER NOT NULL CHECK(bytes>0)) WITHOUT ROWID;
+CREATE TABLE scp03_domain_allocations(
+        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
+        aid BLOB NOT NULL CHECK(length(aid) BETWEEN 5 AND 16),
+        bytes INTEGER NOT NULL CHECK(bytes>0), PRIMARY KEY(iccid,aid)) WITHOUT ROWID;
 
 CREATE TABLE factory_rat(slot INTEGER PRIMARY KEY CHECK(slot=1), der BLOB NOT NULL);
     INSERT INTO factory_rat VALUES(1,x'BF4302A000');
@@ -59,6 +60,12 @@ CREATE TABLE gp_records(
         iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
         position INTEGER NOT NULL CHECK(position>=0), fields BLOB NOT NULL CHECK(length(fields)>0),
         PRIMARY KEY(iccid,position)) WITHOUT ROWID;
+
+CREATE TABLE scp11_pending_content(
+        position INTEGER PRIMARY KEY CHECK(position>=0),
+        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
+        aid BLOB NOT NULL CHECK(length(aid) BETWEEN 5 AND 16),
+        UNIQUE(iccid,aid));
 
 CREATE TABLE profile_file_structure(
         iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
@@ -78,6 +85,13 @@ CREATE TABLE profile_terminated_entries(
         iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
         path BLOB NOT NULL CHECK(length(path) BETWEEN 2 AND 10 AND length(path)%2=0),
         PRIMARY KEY(iccid,path)) WITHOUT ROWID;
+
+CREATE TABLE scp11_peers(
+        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
+        aid BLOB NOT NULL CHECK(length(aid) BETWEEN 5 AND 16),
+        generation INTEGER NOT NULL DEFAULT 0 CHECK(typeof(generation)='integer' AND generation>=0),
+        certificate BLOB,
+        PRIMARY KEY(iccid,aid)) WITHOUT ROWID;
 
 CREATE TABLE domain_receipt_counters(
         iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
@@ -198,3 +212,12 @@ CREATE TABLE profile_owner(
         iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE, owner BLOB NOT NULL);
 CREATE TABLE root_discovery(
         position INTEGER PRIMARY KEY, address TEXT NOT NULL);
+
+CREATE TABLE eap_sim_state(
+    iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
+    aid BLOB NOT NULL, df INTEGER NOT NULL, key_reference INTEGER NOT NULL,
+    permanent BLOB NOT NULL, pseudonym BLOB, reauth_identity BLOB,
+    master_key BLOB CHECK(length(master_key)=20), counter INTEGER CHECK(counter BETWEEN 0 AND 65535),
+    CHECK((reauth_identity IS NULL)=(master_key IS NULL) AND (master_key IS NULL)=(counter IS NULL)),
+    PRIMARY KEY(iccid,aid,df,key_reference)
+) WITHOUT ROWID;

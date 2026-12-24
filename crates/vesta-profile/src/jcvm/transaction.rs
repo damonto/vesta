@@ -62,6 +62,7 @@ pub(crate) struct Undo {
     pub(super) object_words: shareable::ObjectWords,
     pub(super) package_bytes: shareable::PackageBytes,
     pub(super) cold_atr_history: Option<Vec<u8>>,
+    pub(super) service_names: BTreeMap<u16, bool>,
     content_state: Option<ContentState>,
     poll_request: i16,
     pub(super) watches: Option<Vec<crate::toolkit_files::Watch>>,
@@ -142,6 +143,7 @@ impl Execution<'_> {
                     .environment
                     .cold_atr_history
                     .map(|bytes| bytes.borrow().clone()),
+                service_names: Default::default(),
                 content_state: self.environment.content_state.map(Cell::get),
                 unused_capacity: Transaction::remaining_capacity(self),
                 statics: self.environment.statics.iter().map(Cell::get).collect(),
@@ -454,6 +456,16 @@ impl Execution<'_> {
             (self.environment.cold_atr_history, before.cold_atr_history)
         {
             cell.replace(history);
+        }
+        if let Some(entry) = self
+            .environment
+            .service_directory
+            .get(self.environment.current)
+            .and_then(Option::as_ref)
+        {
+            for (&name, &present) in &before.service_names {
+                entry.restore_name(name, present);
+            }
         }
         if let (Some(cell), Some(state)) = (self.environment.content_state, before.content_state) {
             cell.set(state);

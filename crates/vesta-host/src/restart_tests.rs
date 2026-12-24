@@ -20,6 +20,7 @@ mod factory_config;
 mod java_card;
 mod messaging;
 mod network_apps;
+pub(crate) use network_apps::{eap_package, issuer_directory};
 mod profile_lifecycle;
 mod profile_templates;
 mod remote_management;
@@ -219,6 +220,12 @@ fn switch(host: &mut Host, instruction: u16, aid: &[u8], refresh: bool) -> Vec<u
     apdu.extend(data);
     apdu.push(0);
     host.transmit(&apdu)
+}
+
+fn host_with_test_identity(path: &Path) -> Host {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/references/gsma/sgp26-test-identity");
+    Host::open(path, Some((&directory, "localhost:18443"))).unwrap()
 }
 
 fn command(host: &mut Host, tag: u16, fields: &[u8]) -> Vec<u8> {

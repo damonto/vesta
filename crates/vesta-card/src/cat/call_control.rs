@@ -11,8 +11,7 @@ impl super::Card {
     // of the terminal's NAA service table. The applet sees the inner envelope.
     pub(super) fn control_encapsulated_call(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
         let original = call_request(payload, false, None, false)?;
-        let posted =
-            self.dispatch_toolkit_event(super::ToolkitEvent::CallControl, Some((0xd4, payload)))?;
+        let posted = self.dispatch_ecat_event(super::ToolkitEvent::CallControl, (0xd4, payload))?;
         let data = posted
             .as_ref()
             .map_or(&[][..], |reply| reply.data.as_slice());

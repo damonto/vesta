@@ -127,6 +127,33 @@ impl<'a> Request<'a> {
     }
 }
 
+/// GP Amendment F Annex B. An AM domain can accept a signed management
+/// request in an ANY_AUTHENTICATED session instead of using the BF20 rules.
+/// This only selects the verification path. It grants no authority by itself.
+pub(in crate::security_domain) fn presents_token(
+    cmd: &Command,
+    data: &[u8],
+    pending: Option<&Load>,
+) -> Result<bool> {
+    match (cmd.ins, cmd.p1, cmd.p2) {
+        (0xe6, 2 | 4 | 8 | 12 | 0x10 | 0x40, 0) | (0xe6, 0x0e, 3) => {
+            Ok(!Request::parse(cmd, data)?.token.is_empty())
+        }
+        (0xe8, _, _) => Ok(pending.is_some_and(|load| {
+            load.phase == LoadPhase::Separate && load.delegated_request.is_some()
+        })),
+        (0xe4, _, _) if data.first() == Some(&0x4f) => {
+            let mut tail = data;
+            wire::field(&mut tail, 0x4f)?;
+            if tail.first() == Some(&0xb6) {
+                wire::field(&mut tail, 0xb6)?;
+            }
+            Ok(!tail.is_empty() && !wire::field(&mut tail, 0x9e)?.is_empty() && tail.is_empty())
+        }
+        _ => Ok(false),
+    }
+}
+
 pub(in crate::security_domain) struct Prepared<'a> {
     pub(super) load_request: Option<&'a [u8]>,
     pub(in crate::security_domain) data: Cow<'a, [u8]>,
@@ -140,14 +167,16 @@ impl<'a> Prepared<'a> {
         cmd: &Command,
         data: &'a [u8],
         pending: Option<&Load>,
+        token: bool,
     ) -> Result<Self> {
         let normal = Cow::Borrowed(data);
-        if actor.privileges[0] & 0x20 == 0 {
+        if actor.privileges[0] & 0x20 == 0 && !token {
             super::authorized(actor)?;
             return Ok(Self {
                 data: normal,
                 receipt: None,
-                load_request: None,
+                // A final combined INSTALL can carry a token signing both requests.
+                load_request: ((cmd.ins, cmd.p1, cmd.p2) == (0xe6, 0x0e, 1)).then_some(data),
             });
         }
         let services = Authorities::resolve(profile, actor)?;

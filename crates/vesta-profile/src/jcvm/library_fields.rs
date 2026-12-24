@@ -162,6 +162,19 @@ impl LibraryFields {
         Some(bytes)
     }
 
+    pub(crate) fn clear_owner(&self, aid: &[u8]) {
+        let state = self.statics.access();
+        state.library_roots.borrow_mut().retain(|&slot, r| {
+            if r.owner.as_ref() == aid {
+                state.values[slot].set(0);
+                state.dirty.set(true);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub(crate) fn references_owner(&self, aid: &[u8]) -> bool {
         self.statics
             .access()

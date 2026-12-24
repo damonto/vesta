@@ -40,7 +40,8 @@ mod wire;
 pub use addresses::Addresses;
 pub use ara::{AraClientRegistry, ARA_M_AID};
 pub use backend::{
-    CardBackend, CsimBackend, MessagingBackend, NetworkBackend, RspBackend, SecurityDomainBackend,
+    CardBackend, CsimBackend, EapSimReauth, EapSimState, MessagingBackend, NetworkBackend,
+    RspBackend, SecurityDomainBackend,
 };
 pub use cat::{
     CatTpEndpoint, DeferredCatTpCommand, DeferredCatTpOta, EcatClient, GeographicalLocationResult,
@@ -218,7 +219,25 @@ impl Sw {
 pub type AraSession = alloc::boxed::Box<dyn AraManagement>;
 /// A selected ARA owns its transient security context until deselection or reset.
 pub trait AraManagement: Send {
-    /// Width of the SCP03 command MAC for this session.
+    /// Identify SCP11c sessions for the one-session-per-Security-Domain rule.
+    fn is_scp11c(&self) -> bool {
+        false
+    }
+    /// Enforce certificate authorizations on a decoded management command before execution.
+    fn authorize_domain_command(
+        &self,
+        _profile: &CardProfile,
+        _aid: &[u8],
+        _header: [u8; 4],
+        _clear: &[u8],
+        _personalization_target: Option<&[u8]>,
+    ) -> Result<()> {
+        if self.current_security_level() & 0x40 != 0 {
+            return Err(Sw::CONDITIONS);
+        }
+        Ok(())
+    }
+    /// Width of the command MAC for this session.
     fn command_mac_len(&self) -> usize {
         8
     }
@@ -462,8 +481,10 @@ impl FileQuota {
         // The VM enforces limit() including all tentative resizes in a transaction.
         let growth = profile.image.file_tree().file_growth();
         let growth = growth + profile.image.profile_memory_charge().nonvolatile;
-        profile.details.size = self.base + growth;
-        *free = (self.available - u64::from(growth)).min(u64::from(u32::MAX)) as u32;
+        let reclaimed = profile.image.take_reclaimed_load_bytes();
+        profile.details.size = self.base + growth - reclaimed;
+        *free = (self.available - u64::from(growth) + u64::from(reclaimed)).min(u64::from(u32::MAX))
+            as u32;
     }
 }
 
@@ -478,6 +499,9 @@ struct Channel {
     ara: Option<ara::AraChannel>,
     mobile_ip: Option<alloc::boxed::Box<dyn MobileIpSession>>,
     auth_blocks: naa::AuthenticationBlocks,
+    // EAP key references can overlap native contexts. Never persist or
+    // carry these blocks through application or directory selection.
+    eap_blocks: naa::AuthenticationBlocks,
     applet_scp: security_domain::applet::Sessions,
     secure_transfer: secure_channel::Transfer,
     gba_connections: secure_channel::Connections,
@@ -550,6 +574,7 @@ struct PortSession {
     file_updates_modified: bool,
     envelope: Option<envelope::Envelope>,
     terminal_apps: cat::TerminalRegistry,
+    eap: dispatch::eap::Sessions,
     location: Option<cat::LocationSession>,
     usim_pairing_queue: alloc::collections::VecDeque<(Vec<u8>, cat::IdentityKind)>,
     prose_blocked: Vec<Vec<u8>>,
@@ -579,6 +604,19 @@ struct PortSession {
 }
 
 impl PortSession {
+    // The encapsulated session holds its endpoint even while a security
+    // association is being established or replaced.
+    fn busy_ecat_aid<'a>(
+        &self,
+        endpoint: Option<&'a cat::Endpoint>,
+        profile: &CardProfile,
+    ) -> Option<&'a [u8]> {
+        if self.ecat_clients.is_empty() || !profile.enabled_on(self.number) {
+            return None;
+        }
+        endpoint?.owner(profile)
+    }
+
     fn profile_change_pending(&self) -> bool {
         self.reset_requested || self.refresh.is_some() || self.pending_rpm.is_some()
     }
@@ -615,6 +653,7 @@ impl PortSession {
         self.ara_device_configs.clear();
         self.terminal_apps = Default::default();
         self.location = None;
+        self.eap = Default::default();
         self.usim_pairing_queue.clear();
         self.pairing_fetched = false;
         self.prose_blocked.clear();
@@ -663,6 +702,8 @@ pub struct PortState {
 }
 
 pub struct Card {
+    content_transactions: security_domain::transaction::Transactions,
+    ecat_endpoint: Option<cat::Endpoint>,
     cold_atr_history: core::cell::RefCell<Vec<u8>>,
     uicc_command_array: core::cell::Cell<[u8; 256]>,
     port: PortSession,
@@ -695,9 +736,10 @@ pub struct Card {
     certification: certification::CertificationData,
     pub verification_ids: Vec<[u8; 20]>,
     pub signing_ids: Vec<[u8; 20]>,
-    pub signed_smds: bool,
-    pub crl_stapling: bool,
-    pub v3_server_chain: bool,
+    /// Active firmware version when the platform provides a signed OS update mechanism.
+    pub managed_firmware: Option<[u8; 3]>,
+    /// Supports push registration with a provisioned discovery service.
+    pub push_registration: bool,
     /// The RSP backend executes signed RPM packages and persists their results.
     pub remote_profile_management: bool,
     /// The RSP backend supports Device Change, including encrypted responses.
@@ -713,6 +755,8 @@ impl Card {
     pub fn new_with_tre(eid: Eid, tre: Option<TreInfo>) -> Self {
         Self {
             eid: eid.into_bytes(),
+            content_transactions: Default::default(),
+            ecat_endpoint: None,
             cold_atr_history: Default::default(),
             uicc_command_array: core::cell::Cell::new([0; 256]),
             port: PortSession {
@@ -745,15 +789,15 @@ impl Card {
             tre,
             verification_ids: Vec::new(),
             signing_ids: Vec::new(),
-            signed_smds: false,
-            crl_stapling: false,
-            v3_server_chain: false,
+            managed_firmware: None,
+            push_registration: false,
             remote_profile_management: false,
             encrypted_device_change: false,
             signing_ids_v3: Vec::new(),
         }
     }
     pub fn clear_modified_files(&mut self) {
+        self.content_transactions.modified = false;
         self.rpm_events.clear();
         for port in core::iter::once(&mut self.port).chain(&mut self.other_ports) {
             port.file_updates_modified = false;
@@ -1279,6 +1323,9 @@ impl Card {
             env_conditions: self.env_classes.as_ref().map_or(0, |env| env.conditions),
             pins: self.pin_sets.iter().find(|set| set.iccid == iccid),
             channels: Some(&self.port.channels),
+            busy_ecat_aid: self
+                .port
+                .busy_ecat_aid(self.ecat_endpoint.as_ref(), profile),
             released_channel: None,
             file_growth_limit: limit,
         };
@@ -1335,6 +1382,9 @@ impl Card {
         self.free_ram_bytes =
             ram_pool.saturating_sub(profile.image.profile_memory_charge().volatile);
         settled.settle(profile, &mut self.free_nvm_bytes);
+        // A callback may delete an ADF through FileView, even if a later
+        // operation fails. Check the final state after any VM rollback.
+        self.reconcile_ecat_endpoint();
         result
     }
 

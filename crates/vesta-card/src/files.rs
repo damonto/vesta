@@ -186,6 +186,7 @@ impl TerminalSelection {
                 || removed_adf
                 || selection.ef != ch.fid.and_then(|fid| tree.entry_index(&ch.directory, fid))
             {
+                ch.eap_blocks = Default::default();
                 ch.directory.truncate(2 * depth);
                 ch.fid = None;
                 ch.binary_offset = 0;
@@ -216,6 +217,7 @@ pub(super) struct FileControlState<'a> {
     pub(super) env_conditions: u8,
     pub(super) pins: Option<&'a pin::PinSet>,
     pub(super) channels: Option<&'a rfm::ChannelSlots>,
+    pub(super) busy_ecat_aid: Option<&'a [u8]>,
     pub(super) released_channel: Option<usize>,
     /// Includes the current Profile's existing growth charge.
     pub(super) file_growth_limit: u32,
@@ -456,7 +458,7 @@ impl FileControl for FileControlState<'_> {
     }
 
     fn allows_adf_deletion(&self, adf: &vesta_profile::Directory) -> bool {
-        adf_released(self.file_contexts(), None, adf)
+        adf_released(self.file_contexts(), None, self.busy_ecat_aid, adf)
     }
 
     fn allows_view_selection(
@@ -538,6 +540,7 @@ impl InstallerFileControl {
             env_conditions: self.env_conditions,
             pins,
             channels: None,
+            busy_ecat_aid: None,
             released_channel: None,
             file_growth_limit: self.file_growth_limit,
         }
@@ -585,7 +588,7 @@ impl FileControl for Card {
     }
 
     fn allows_adf_deletion(&self, adf: &vesta_profile::Directory) -> bool {
-        adf_released(self.port.channels.file_contexts(), None, adf)
+        self.file_control_state(None, None).allows_adf_deletion(adf)
     }
 
     fn allows_view_selection(
@@ -642,6 +645,9 @@ impl Card {
                 self.pin_sets.iter().find(|set| set.iccid == iccid)
             }),
             channels: Some(&self.port.channels),
+            busy_ecat_aid: self
+                .active_profile()
+                .and_then(|p| self.port.busy_ecat_aid(self.ecat_endpoint.as_ref(), p)),
             released_channel,
             file_growth_limit: self
                 .free_nvm_bytes
@@ -851,6 +857,16 @@ impl Card {
             {
                 profile.initialize_csim(&path);
             }
+            self.port.eap.reset(&aid);
+            for channel in self
+                .port
+                .channels
+                .iter_mut()
+                .flatten()
+                .filter(|c| c.aid == aid)
+            {
+                channel.eap_blocks = Default::default();
+            }
             profile.details.application_history.activate(&aid);
         }
         // TS 102 221 §8.5.3 restores the post-ATR file selection on this
@@ -955,6 +971,7 @@ impl Card {
             .set_active(&path, fid, activate)
             .map_err(|_| Sw::CONDITIONS)?;
         let ch = self.port.channels[i].as_mut().ok_or(Sw::CONDITIONS)?;
+        ch.eap_blocks = Default::default();
         ch.directory = path;
         ch.fid = Some(fid);
         ch.binary_offset = 0;
@@ -1028,6 +1045,11 @@ impl Card {
             ..*c
         };
         let (mut out, start, record) = transfer_file(image, ch, fid, &transfer, self.transport)?;
+        // EAP authentication state is volatile. Apply normal EF access and
+        // range checks before exposing the current client state to the terminal.
+        if c.ins == 0xb0 && matches!(fid, 0x4f01 | 0x4f02 | 0x4f20) {
+            self.port.eap.read(image, ch, fid, start, &mut out);
+        }
         // TS 102 221 §11.1.22: an LSE-capable card never advertises suspension.
         // Apply the rule even to a profile-owned EF.UMPC addressed by its SFI or alias.
         if binary
@@ -1235,10 +1257,12 @@ pub(super) fn check_sharing(
 pub(super) fn adf_released(
     channels: &[Option<Channel>],
     origin: Option<usize>,
+    busy_ecat_aid: Option<&[u8]>,
     adf: &vesta_profile::Directory,
 ) -> bool {
-    other_file_channels(channels, origin)
-        .all(|ch| ch.aid != adf.application && !ch.directory.starts_with(&adf.path))
+    busy_ecat_aid != Some(adf.application.as_slice())
+        && other_file_channels(channels, origin)
+            .all(|ch| ch.aid != adf.application && !ch.directory.starts_with(&adf.path))
 }
 
 fn other_file_channels(

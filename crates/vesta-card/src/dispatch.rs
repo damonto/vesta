@@ -1,4 +1,6 @@
 //! APDU dispatch, logical channel selection and response delivery.
+pub(super) mod eap;
+
 use crate::wire::{put, tlv};
 use crate::{
     envelope, naa, native_sim, pin, platform_aid, security_domain, suspension, wire, ApduTransport,
@@ -14,7 +16,12 @@ impl Card {
     }
     pub fn transmit_with(&mut self, raw: &[u8], rsp: &mut impl CardBackend) -> Vec<u8> {
         self.uicc_command_array.set([0; 256]);
-        let mut response = self.dispatch(raw, rsp);
+        let mut response = self
+            .reconcile_content_transactions()
+            .and_then(|()| self.dispatch(raw, rsp));
+        if let Err(err) = self.reconcile_content_transactions() {
+            response = Err(err);
+        }
         self.reconcile_ber_transfers();
         if self.powered && !self.port.awaiting_first_apdu && !self.port.file_updates.is_empty() {
             let already_pending = self.proactive_pending();
@@ -316,7 +323,15 @@ impl Card {
                 ch.reset_store_blocks();
             }
             let retrieving = c.is_some_and(|c| ch.pending_response_for(c));
+            if !retrieving {
+                if let Some(state) = ch.applet_scp.get_mut(&ch.aid) {
+                    state.check_continuation(c)?;
+                }
+            }
             if let Some(domain) = &mut ch.domain {
+                if !retrieving {
+                    domain.scp11.check_continuation(c)?;
+                }
                 domain.check_management_continuation(c)?;
                 let continues_load = retrieving
                     || c.is_some_and(|c| {
@@ -561,7 +576,18 @@ impl Card {
                 || ch.domain.is_some()
                     && matches!(
                         c.ins,
-                        0x78 | 0x7a | 0x82 | 0xca | 0xd8 | 0xe2 | 0xe4 | 0xe6 | 0xe8 | 0xf0 | 0xf2
+                        0x12 | 0x2a
+                            | 0x78
+                            | 0x7a
+                            | 0x82
+                            | 0xca
+                            | 0xd8
+                            | 0xe2
+                            | 0xe4
+                            | 0xe6
+                            | 0xe8
+                            | 0xf0
+                            | 0xf2
                     ))
         {
             if let Some(domain) = &mut ch.domain {
@@ -582,7 +608,12 @@ impl Card {
         let mut file_reply = false;
         // Some ES10 clients retain the STORE DATA CLA for GET RESPONSE.
         let gsm_t0 = (gsm_application || native_sim) && self.transport == ApduTransport::T0;
-        let mut data = if (!applet_cla || fetching_t0_reply || gsm_t0)
+        let applet_get_response = ch.applet.is_some()
+            && ch
+                .applet_scp
+                .get(&ch.aid)
+                .is_some_and(security_domain::applet::State::has_pending_response);
+        let mut data = if ((!applet_cla && !applet_get_response) || fetching_t0_reply || gsm_t0)
             && c.ins == 0xc0
             && (!proprietary
                 || gsm_t0
@@ -687,6 +718,11 @@ impl Card {
                 && c.ins == 0xa4
                 && c.p1 == 0
                 && (c.data == [0x3f, 0] || c.data.is_empty());
+            let eap = if !proprietary && matches!(c.ins, 0x88 | 0x89) && selected.is_none() {
+                enabled.map(|p| eap::selected(p, ch)).transpose()?.flatten()
+            } else {
+                None
+            };
             match (proprietary, c.ins) {
                 _ if native_sim && !cat_exchange => self
                     .native_sim_command(&c, rsp)
@@ -783,7 +819,8 @@ impl Card {
                 | (false, 0xcb)
                 | (
                     true,
-                    0x50 | 0x78 | 0x7a | 0x82 | 0xd8 | 0xe2 | 0xe4 | 0xe6 | 0xe8 | 0xf0 | 0xf2,
+                    0x12 | 0x2a | 0x50 | 0x78 | 0x7a | 0x82 | 0xd8 | 0xe2 | 0xe4 | 0xe6 | 0xe8
+                    | 0xf0 | 0xf2,
                 ) if ch.domain.is_some() => {
                     let (data, sw, authenticated) = self.manage_domain(i, &c, protected, rsp)?;
                     authenticated_status = authenticated;
@@ -846,6 +883,28 @@ impl Card {
                     rsp.random_bytes(&mut challenge)?;
                     ch.challenge.clone_from(&challenge);
                     challenge
+                }
+                (false, 0x88 | 0x89) if eap.is_some() => {
+                    let profile = enabled.ok_or(Sw::CONDITIONS)?;
+                    if !crate::pairing::permits(
+                        &profile.image,
+                        &ch.aid,
+                        &self.port.pairing_identities,
+                    ) {
+                        return Err(Sw::CONDITIONS);
+                    }
+                    naa::verified_adf(profile, ch, &self.pin_sets)?;
+                    ch.auth_blocks = Default::default();
+                    let (data, sw) = eap.ok_or(Sw::CONDITIONS)?.authenticate(
+                        &c,
+                        self.transport,
+                        profile,
+                        ch,
+                        &mut self.port.eap,
+                        rsp,
+                    )?;
+                    success_status = sw;
+                    data
                 }
                 (false, 0x88) if ch.aid.starts_with(naa::CSIM) && c.p2 == 0x80 => {
                     self.csim_cave(i, &c, rsp)?

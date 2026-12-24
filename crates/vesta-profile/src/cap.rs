@@ -1,11 +1,13 @@
 //! Link compact CAP components carried by SAIP loadBlockObject.
 mod components;
 mod descriptors;
+mod framework_api;
 mod gp_api;
 mod library;
 mod remote;
 mod scalar_library;
 mod security_api;
+mod stripped_applets;
 
 use super::{application::LoadPackage, Error, Result};
 use crate::jcvm::security::OneShotKind;
@@ -17,9 +19,8 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-pub(crate) use components::check_import_access;
-pub use components::load_file_module_aids;
 use components::{applet_entries, parse_components, Components, PackageHeader};
+pub use components::{check_import_access, load_file_module_aids};
 use descriptors::{check_descriptors, DescribedFields, MemberAccess};
 
 fn bytes<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
@@ -1231,15 +1232,21 @@ fn read_interface(
     Ok((ancestors, None))
 }
 
-fn read_classes(
+struct ClassComponent {
+    remote_names: BTreeMap<u16, Vec<u8>>,
+    remote_signatures: BTreeMap<u16, Vec<DescriptorType>>,
+    classes: BTreeMap<u16, ClassInfo>,
+    interface_ids: Vec<u16>,
+    parents: BTreeMap<u16, Vec<u16>>,
+}
+
+fn read_class_component(
     mut input: &[u8],
     minor: u8,
     framework: u8,
     java_lang: Option<u8>,
     extensions: InterfaceImports<'_>,
-    owners: &[u16],
-    selected: usize,
-) -> Result<Classes> {
+) -> Result<ClassComponent> {
     let size = input.len();
     let remote_signatures = if minor >= 2 {
         remote::read_signatures(&mut input)?
@@ -1276,8 +1283,6 @@ fn read_classes(
         }
     }
     let mut classes = BTreeMap::<u16, ClassInfo>::new();
-    let mut applet_ancestors = Vec::new();
-
     while !input.is_empty() {
         if classes.len() + interface_ids.len() >= usize::from(u8::MAX) {
             return Err(Error::Encoding);
@@ -1352,6 +1357,38 @@ fn read_classes(
     {
         return Err(Error::Encoding);
     }
+    // JCVM 6.9.2 lists every direct and indirect superinterface. Requiring
+    // closure and excluding self above also rejects cycles.
+    for ancestors in parents.values() {
+        for parent in ancestors {
+            if !parents
+                .get(parent)
+                .or_else(|| extensions.imported_parents?.get(parent))
+                .ok_or(Error::Encoding)?
+                .iter()
+                .all(|id| ancestors.contains(id))
+            {
+                return Err(Error::Encoding);
+            }
+        }
+    }
+    Ok(ClassComponent {
+        remote_names,
+        remote_signatures,
+        classes,
+        interface_ids,
+        parents,
+    })
+}
+fn select_applet(component: ClassComponent, owners: &[u16], selected: usize) -> Result<Classes> {
+    let ClassComponent {
+        remote_names,
+        remote_signatures,
+        mut classes,
+        interface_ids,
+        parents,
+    } = component;
+    let mut applet_ancestors = Vec::new();
     // All classes on a receiver's inheritance chain are checked together.
     // Reject unlisted applet branches: every excluded method must be checked
     // by another exported applet's link pass.
@@ -1400,21 +1437,6 @@ fn read_classes(
         next = classes[&owner].parent;
     }
     applet_ancestors.reverse();
-    // JCVM 6.9.2 lists every direct and indirect superinterface. Requiring
-    // closure and excluding self above also rejects cycles.
-    for ancestors in parents.values() {
-        for parent in ancestors {
-            if !parents
-                .get(parent)
-                .or_else(|| extensions.imported_parents?.get(parent))
-                .ok_or(Error::Encoding)?
-                .iter()
-                .all(|id| ancestors.contains(id))
-            {
-                return Err(Error::Encoding);
-            }
-        }
-    }
     Ok(Classes {
         remote_names,
         remote_signatures,
@@ -1426,7 +1448,6 @@ fn read_classes(
         parents,
     })
 }
-
 /// Compact CAP static image, VM §6.11. Initialized arrays head the reference segment.
 struct StaticImage<'a> {
     references: usize,
@@ -1792,6 +1813,8 @@ type ImportedPackages<'a> = BTreeMap<u8, (Shared<[u8]>, &'a InterfaceTable)>;
 pub(super) struct RuntimeParents {
     pub(super) interfaces: BTreeMap<u16, Vec<u16>>,
     pub(super) classes: BTreeMap<u16, u16>,
+    /// Object layouts and method tables that only library code can address.
+    pub(super) runtime_classes: BTreeMap<u16, Shared<crate::jcvm::LibraryClass>>,
 }
 
 impl RuntimeParents {
@@ -1831,17 +1854,9 @@ impl RuntimeParents {
                     .insert(u16::from_be_bytes([slot, token]), ancestors);
             }
             if let Some(lang) = target.java_lang {
-                let definitions = exports
-                    .class_exports
-                    .iter()
-                    .map(|(&token, class)| (token, (class.library_parent, class.lang_parent)))
-                    .chain(
-                        exports
-                            .hidden_parents
-                            .iter()
-                            .map(|(&token, &parents)| (token, parents)),
-                    );
-                for (token, (parent, lang_parent)) in definitions {
+                for (&token, class) in exports.class_exports.iter().chain(&exports.hidden_classes) {
+                    let parent = class.library_parent;
+                    let lang_parent = class.lang_parent;
                     let id = u16::from_be_bytes([slot, token]);
                     if let Some(parent) = parent {
                         if let Some(&token) = exports.library_class_tokens.get(&parent) {
@@ -1904,6 +1919,32 @@ struct ImportContext<'a> {
 }
 
 impl InterfaceTable {
+    /// Translate offsets in this CAP and its Import component to a consumer's class references.
+    fn bind_types(
+        &self,
+        package: u8,
+        consumer: &Self,
+        package_slot: impl Fn(&[u8]) -> Option<u8>,
+    ) -> Shared<crate::jcvm::LibraryClassRefs> {
+        let imports = self
+            .library_type_imports
+            .iter()
+            .filter_map(|(&foreign, aid)| Some((foreign, package_slot(aid)?)))
+            .chain(self.java_lang.zip(consumer.java_lang))
+            .chain(self.framework.zip(consumer.framework))
+            .chain(
+                self.io_exception_class
+                    .zip(consumer.io_exception_class)
+                    .map(|(from, to)| (from.to_be_bytes()[0], to.to_be_bytes()[0])),
+            )
+            .collect();
+        Shared::new(crate::jcvm::LibraryClassRefs {
+            tokens: self.library_class_tokens.clone(),
+            package,
+            imports,
+        })
+    }
+
     // TS 31.130 Annex B exports two constant-only interfaces, tokens 0 and 1.
     fn import_usim_access(&mut self, package: Option<u8>, imports: &mut Vec<ImportedInterface>) {
         if let Some(package) = package {
@@ -1999,7 +2040,6 @@ impl InterfaceTable {
                 .exports();
             types.insert(aid, (slot, exports));
             next_slot += 1;
-            self.library_indirect_types = true;
             Ok(())
         };
         if context.indirect.is_some() {
@@ -2052,20 +2092,11 @@ impl InterfaceTable {
                 if visited.insert(package) {
                     pending.push(provider);
                 }
-                let mut imports = BTreeMap::new();
-                for (&foreign, aid) in &provider.library_type_imports {
+                for aid in provider.library_type_imports.values() {
                     assign_hidden(aid.as_ref(), &mut type_packages)?;
-                    let &(local, _) = type_packages.get(aid.as_ref()).ok_or(Error::Unsupported)?;
-                    imports.insert(foreign, local);
                 }
-                if let Some((foreign, local)) = provider.java_lang.zip(self.java_lang) {
-                    imports.insert(foreign, local);
-                }
-                let binding = Shared::new(crate::jcvm::LibraryClassRefs {
-                    package,
-                    tokens: provider.library_class_tokens.clone(),
-                    imports,
-                });
+                let binding =
+                    provider.bind_types(package, self, |aid| type_packages.get(aid).map(|p| p.0));
                 if is_static {
                     let token = token.ok_or(Error::Encoding)?;
                     let method = provider
@@ -2112,12 +2143,11 @@ impl InterfaceTable {
                 }
             }
         }
+        self.library_indirect_types |= type_packages.len() != external.len();
         for (&package_token, (package_aid, exports)) in &external {
-            let mut imports = BTreeMap::new();
-            for (&foreign, aid) in &exports.library_type_imports {
+            for aid in exports.library_type_imports.values() {
                 // A foreign token has meaning only within the provider's Import component.
                 let &(local, types) = type_packages.get(aid.as_ref()).ok_or(Error::Unsupported)?;
-                imports.insert(foreign, local);
                 if exports.library_class_array_signatures {
                     for &token in types.class_exports.keys() {
                         let id = u16::from_be_bytes([local, token]);
@@ -2129,24 +2159,19 @@ impl InterfaceTable {
                     }
                 }
             }
-            if let Some((foreign, local)) = exports.java_lang.zip(self.java_lang) {
-                imports.insert(foreign, local);
-            }
+            let bindings = exports.bind_types(package_token, self, |aid| {
+                type_packages.get(aid).map(|p| p.0)
+            });
             if exports.library_array_covariance {
                 for (&class, &component) in &exports.array_components {
-                    let [package, token] = class.to_be_bytes();
-                    if Some(package) == exports.java_lang {
-                        let lang = self.java_lang.ok_or(Error::Unsupported)?;
-                        let id = u16::from_be_bytes([lang, token]);
-                        self.array_components.insert(id, component);
+                    let package = Some(class.to_be_bytes()[0]);
+                    if package == exports.java_lang || package == exports.framework {
+                        let id = bindings.reference(class).ok_or(Error::Unsupported)?;
+                        self.array_components
+                            .insert(id, bindings.relocate(component));
                     }
                 }
             }
-            let bindings = Shared::new(crate::jcvm::LibraryClassRefs {
-                tokens: exports.library_class_tokens.clone(),
-                package: package_token,
-                imports,
-            });
             if context.type_only_classes && !exports.type_only_exports.is_empty() {
                 self.static_dependencies.insert(package_aid.clone());
                 for (&token, class) in &exports.type_only_exports {
@@ -2205,42 +2230,10 @@ impl InterfaceTable {
                 &mut external_interfaces,
             );
         }
-        for (&aid, &(package, exports)) in &type_packages {
-            let Some(fields) = &exports.scalar_fields else {
-                continue;
-            };
-            let mut components = BTreeMap::new();
-            for &(_, ty) in &fields.fields {
-                let (FieldType::TypedArray(class)
-                | FieldType::Helper(class)
-                | FieldType::Interface(class)) = ty
-                else {
-                    continue;
-                };
-                let [foreign, token] = class.to_be_bytes();
-                let binding = if foreign & 0x80 == 0 {
-                    exports
-                        .library_class_tokens
-                        .get(&class)
-                        .map(|&t| [package, t])
-                } else if Some(foreign) == exports.java_lang {
-                    self.java_lang.map(|slot| [slot, token])
-                } else {
-                    exports
-                        .library_type_imports
-                        .get(&foreign)
-                        .and_then(|name| type_packages.get(name.as_ref()))
-                        .map(|&(slot, _)| [slot, token])
-                };
-                if let Some(pair) = binding {
-                    components.insert(class, u16::from_be_bytes(pair));
-                }
-            }
-            if !components.is_empty() {
-                self.library_field_components.insert(aid.into(), components);
-            }
-        }
-        let runtime_parents = if self.library_indirect_types
+        let mut runtime_parents = if self.library_indirect_types
+            || type_packages
+                .values()
+                .any(|(_, p)| !p.hidden_classes.is_empty())
             || self
                 .class_imports
                 .values()
@@ -2250,6 +2243,35 @@ impl InterfaceTable {
         } else {
             RuntimeParents::default()
         };
+        for (&aid, &(package, exports)) in &type_packages {
+            let binding =
+                exports.bind_types(package, self, |id| type_packages.get(id).map(|p| p.0));
+            if context.indirect.is_some() {
+                for (&token, class) in exports.hidden_classes.iter().chain(&exports.class_exports) {
+                    let id = u16::from_be_bytes([package, token]);
+                    if !self.class_imports.contains_key(&id) {
+                        runtime_parents
+                            .runtime_classes
+                            .insert(id, crate::jcvm::LibraryClass::imported(class, &binding));
+                    }
+                }
+            }
+            if let Some(fields) = &exports.scalar_fields {
+                let components: BTreeMap<_, _> = fields
+                    .fields
+                    .iter()
+                    .filter_map(|&(_, ty)| match ty {
+                        FieldType::TypedArray(class)
+                        | FieldType::Helper(class)
+                        | FieldType::Interface(class) => Some((class, binding.reference(class)?)),
+                        _ => None,
+                    })
+                    .collect();
+                if !components.is_empty() {
+                    self.library_field_components.insert(aid.into(), components);
+                }
+            }
+        }
         Ok((external_interfaces, runtime_parents))
     }
 
@@ -2643,10 +2665,10 @@ impl Package {
     fn link_against(components: &Components<'_>, installed: &[LoadPackage]) -> Result<Vec<Self>> {
         let standard = &components.standard;
         let modules = applet_entries(standard[3].ok_or(Error::Encoding)?)?;
-        let owners = if modules.len() > 1 {
-            install_owners(standard[11].ok_or(Error::Unsupported)?, &modules)?
-        } else {
-            Vec::new()
+        let header = PackageHeader::read(components, &modules)?;
+        let owners = match standard[11] {
+            Some(descriptor) if modules.len() > 1 => install_owners(descriptor, &modules)?,
+            _ => Vec::new(),
         };
         let resources = Shared::new(
             standard[13]
@@ -2654,7 +2676,6 @@ impl Package {
                 .transpose()?
                 .unwrap_or_default(),
         );
-        let header = PackageHeader::read(components, &modules)?;
         (0..modules.len())
             .map(|index| {
                 Self::link_module(
@@ -2797,6 +2818,7 @@ impl Package {
         ];
         let io_exception_class = java_io.map(|p| u16::from_be_bytes([p, 0]));
         let mut imports_table = InterfaceTable {
+            framework: Some(framework),
             io_exception_class,
             java_lang,
             remote_marker,
@@ -2806,34 +2828,36 @@ impl Package {
         let entries = constant_pool(component(5)?, n)?;
         // A pool entry names a declaration even if no instruction uses it.
         for &[kind, package, class, token] in entries {
-            if external
-                .get(&package)
-                .is_some_and(|(_, exports)| match kind {
-                    2 => match exports.class_exports.get(&class) {
-                        Some(owner) => {
-                            owner.hidden_fields.contains(&token)
-                                || matches!(
-                                    owner.fields.get(owner.inherited_slots + usize::from(token)),
-                                    None | Some(FieldType::IntLow)
-                                )
+            if external.get(&package).is_some_and(|(_, exports)| {
+                exports.hidden_classes.contains_key(&class)
+                    || match kind {
+                        2 => match exports.class_exports.get(&class) {
+                            Some(owner) => {
+                                owner.hidden_fields.contains(&token)
+                                    || matches!(
+                                        owner
+                                            .fields
+                                            .get(owner.inherited_slots + usize::from(token)),
+                                        None | Some(FieldType::IntLow)
+                                    )
+                            }
+                            None => !exports.unlinked_instance_fields.contains(&(class, token)),
+                        },
+                        5 => !exports.field_exports.contains_key(&(class, token)),
+                        6 => {
+                            !exports.static_exports.contains_key(&(class, token))
+                                && !exports
+                                    .class_exports
+                                    .get(&class)
+                                    .is_some_and(|c| c.constructors.contains_key(&token))
                         }
-                        None => !exports.unlinked_instance_fields.contains(&(class, token)),
-                    },
-                    5 => !exports.field_exports.contains_key(&(class, token)),
-                    6 => {
-                        !exports.static_exports.contains_key(&(class, token))
-                            && !exports
-                                .class_exports
-                                .get(&class)
-                                .is_some_and(|c| c.constructors.contains_key(&token))
+                        3 if exports.class_exports.contains_key(&class) && token != 0 => {
+                            exports.class_exports[&class].library_parent.is_none()
+                                && !exports.class_exports[&class].virtuals.contains_key(&token)
+                        }
+                        _ => false,
                     }
-                    3 if exports.class_exports.contains_key(&class) && token != 0 => {
-                        exports.class_exports[&class].library_parent.is_none()
-                            && !exports.class_exports[&class].virtuals.contains_key(&token)
-                    }
-                    _ => false,
-                })
-            {
+            }) {
                 return Err(Error::Encoding);
             }
         }
@@ -2950,16 +2974,7 @@ impl Package {
         }
 
         let applet_events = true;
-        let Classes {
-            remote_names,
-            remote_signatures,
-
-            applet: applet_class,
-            applet_ancestors,
-            helpers: helper_classes,
-            interface_ids,
-            mut parents,
-        } = read_classes(
+        let class_component = read_class_component(
             component(6)?,
             minor,
             framework,
@@ -2984,9 +2999,31 @@ impl Package {
                 suci_calculator: suci_package,
                 shareables: { &external_interfaces },
             },
-            owners,
-            index,
         )?;
+        let stripped = if modules.len() > 1 && components[11].is_none() {
+            Some(stripped_applets::Installers::read(
+                component(7)?,
+                component(9)?,
+                entries,
+                modules,
+                &class_component.classes,
+            )?)
+        } else {
+            None
+        };
+        let owners = stripped
+            .as_ref()
+            .map_or(owners, |value| value.owners.as_slice());
+        let Classes {
+            remote_names,
+            remote_signatures,
+
+            applet: applet_class,
+            applet_ancestors,
+            helpers: helper_classes,
+            interface_ids,
+            mut parents,
+        } = select_applet(class_component, owners, index)?;
         if remote_signatures
             .values()
             .flatten()
@@ -3022,7 +3059,9 @@ impl Package {
                 }
             }
         }
-        if (!helper_classes.is_empty()
+        if (helper_classes.values().any(|info| {
+            stripped.is_none() || !owners.contains(&info.offset) || info.parent.is_some()
+        }) || (stripped.is_some() && !applet_ancestors.is_empty())
             || !interface_ids.is_empty()
             || interfaces.declared.iter().any(|(&id, slots)| {
                 let [package, token] = id.to_be_bytes();
@@ -3106,12 +3145,6 @@ impl Package {
                 wide.consume(1 + 8 * index + 6)?;
             }
         }
-        // Without a Descriptor we can resolve a single internal statically bound
-        // method (its constructor). CAP offsets are independent of source order.
-        let mut internal = entries.iter().filter_map(|entry| match *entry {
-            [6, 0, hi, lo] => Some(usize::from(u16::from_be_bytes([hi, lo]))),
-            _ => None,
-        });
         let mut starts = alloc::vec![(install, Entry::Install), (process, Entry::Process)];
         if let Some(offset) = callback_offset(4) {
             starts.push((offset, Entry::Deselect));
@@ -3194,11 +3227,6 @@ impl Package {
                 if image.references != image.arrays.len() {
                     return Err(Error::Unsupported);
                 }
-                let ctor = internal.next().ok_or(Error::Unsupported)?;
-                if internal.any(|offset| offset != ctor) {
-                    return Err(Error::Unsupported);
-                }
-                starts.push((ctor, Entry::Constructor));
                 if let Some((slot, offset)) = applet_class
                     .applet_slot(0)
                     .and_then(|slot| Some((slot, method_offset(slot)?)))
@@ -3271,6 +3299,21 @@ impl Package {
                         }),
                     ));
                 }
+                let (ctor, access) = if let Some(inferred) = &stripped {
+                    let access = inferred.methods(index, modules, &helper_classes, &mut starts)?;
+                    (inferred.constructors[index], access)
+                } else {
+                    let mut internal = entries.iter().filter_map(|entry| match *entry {
+                        [6, 0, hi, lo] => Some(usize::from(u16::from_be_bytes([hi, lo]))),
+                        _ => None,
+                    });
+                    let ctor = internal.next().ok_or(Error::Unsupported)?;
+                    if internal.any(|offset| offset != ctor) {
+                        return Err(Error::Unsupported);
+                    }
+                    (ctor, MemberAccess::default())
+                };
+                starts.push((ctor, Entry::Constructor));
                 starts.sort_unstable_by_key(|s| s.0);
                 let mut table = InterfaceTable::default();
                 for &id in interfaces.declared.keys() {
@@ -3302,7 +3345,7 @@ impl Package {
                         wide,
                         true,
                     )?,
-                    MemberAccess::default(),
+                    access,
                     BTreeMap::new(),
                     table,
                 )
@@ -3927,6 +3970,15 @@ impl Package {
         } else {
             None
         };
+        // All wire references and descriptions have been resolved against the exports.
+        // Publish library-private layouts for virtual dispatch, heap tracing and recovery.
+        for (class, definition) in runtime_parents.runtime_classes {
+            interface_table
+                .array_components
+                .insert(class, MethodType::Helper(class));
+            helper_fields.insert(class, definition.fields.clone());
+            interface_table.class_imports.insert(class, definition);
+        }
         let first_library_equals = internal_methods.len()
             + usize::from(basic_service.is_some()) * 3
             + usize::from(rmi_service.is_some());
@@ -4037,7 +4089,7 @@ impl Package {
                 .into_iter()
                 .map(|method| Program::library_equals(method, interface_table.clone())),
         );
-        Program::link_peer_calls(&mut helpers, &interface_table)?;
+        Program::link_peer_calls(&mut helpers, &interface_table, shareable_getter)?;
         let helpers: Shared<[Program]> = helpers.into();
         for root in [&mut program, &mut selector, &mut deselector, &mut installer]
             .into_iter()

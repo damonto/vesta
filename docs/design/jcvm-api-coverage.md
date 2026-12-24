@@ -2,22 +2,22 @@
 
 SGP.22 v3.1 Â§2.4.11.1 Table 2 names eleven packages. This inventory counts each constructor and overload at its declaring class. It uses the Oracle Classic 3.0.5 Javadoc, the ETSI Release 9 annexes and the public and protected members of the GlobalPlatform 1.6 API. Inherited members appear once. Constants, class initialization and the optional NFC packages in Table 3 fall outside the count.
 
-The scan covers 376 DER fixtures in the [Java Card fixture directory](../../crates/vesta-testkit/fixtures/javacard). Each witness identifies one CAP load block containing a direct call. The scanner resolves import AIDs, class and member tokens, the invocation opcode and interface argument counts against the matching exports. Run the linked APDU or Rust test for evidence of execution, return values and exception behavior.
+The scan covers 400 DER fixtures in the [testkit](../../crates/vesta-testkit/fixtures/javacard) and [Profile runtime](../../crates/vesta-profile/tests/fixtures) fixture directories. Each witness identifies one CAP load block containing a direct call. The scanner resolves import AIDs, class and member tokens, the invocation opcode and interface argument counts against the matching exports. Run the linked APDU or Rust test for evidence of execution, return values and exception behavior.
 
 | Package | Classes and interfaces | Declared methods and constructors | Direct calls witnessed |
 | --- | ---: | ---: | ---: |
 | java.lang | 12 | 13 | 13 |
 | java.io | 1 | 1 | 1 |
-| javacard.framework | 23 | 121 | 115 |
-| javacard.security | 34 | 165 | 58 |
-| javacardx.crypto | 4 | 30 | 13 |
+| javacard.framework | 23 | 121 | 117 |
+| javacard.security | 34 | 165 | 73 |
+| javacardx.crypto | 4 | 30 | 17 |
 | uicc.access | 4 | 17 | 17 |
 | uicc.system | 2 | 3 | 3 |
 | uicc.toolkit | 18 | 81 | 80 |
 | uicc.usim.access | 2 | 0 | 0 |
 | uicc.usim.toolkit | 4 | 7 | 7 |
-| org.globalplatform | 12 | 48 | 23 |
-| **Total** | **116** | **486** | **330** |
+| org.globalplatform | 12 | 48 | 29 |
+| **Total** | **116** | **486** | **357** |
 
 ## Export versions and reproduction
 
@@ -93,11 +93,11 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | APDUException | `APDUException(short)` | [framework-reasons.der](../../crates/vesta-testkit/fixtures/javacard/framework-reasons.der) |
 | APDUException | `throwIt(short)` | [framework-reasons.der](../../crates/vesta-testkit/fixtures/javacard/framework-reasons.der) |
 | Applet | `Applet()` | [bcd.der](../../crates/vesta-testkit/fixtures/javacard/bcd.der) |
-| Applet | `install(byte[], short, byte)` | No direct call |
+| Applet | `install(byte[], short, byte)` | [applet-calls.der](../../crates/vesta-profile/tests/fixtures/applet-calls.der) |
 | Applet | `process(javacard.framework.APDU)` | [echo.der](../../crates/vesta-testkit/fixtures/javacard/echo.der) |
 | Applet | `select()` | [echo.der](../../crates/vesta-testkit/fixtures/javacard/echo.der) |
 | Applet | `deselect()` | No direct call |
-| Applet | `getShareableInterfaceObject(javacard.framework.AID, byte)` | No direct call |
+| Applet | `getShareableInterfaceObject(javacard.framework.AID, byte)` | [applet-calls.der](../../crates/vesta-profile/tests/fixtures/applet-calls.der) |
 | Applet | `register()` | [constructors.der](../../crates/vesta-testkit/fixtures/javacard/constructors.der) |
 | Applet | `register(byte[], short, byte)` | [echo.der](../../crates/vesta-testkit/fixtures/javacard/echo.der) |
 | Applet | `selectingApplet()` | [bcd.der](../../crates/vesta-testkit/fixtures/javacard/bcd.der) |
@@ -189,14 +189,14 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | --- | --- | --- |
 | AESKey | `setKey(byte[], short)` | [cmac.der](../../crates/vesta-testkit/fixtures/javacard/cmac.der) |
 | AESKey | `getKey(byte[], short)` | [aes-key.der](../../crates/vesta-testkit/fixtures/javacard/aes-key.der) |
-| Checksum | `Checksum()` | No direct call |
+| Checksum | `Checksum()` | [engine-imports.der](../../crates/vesta-profile/tests/fixtures/engine-imports.der) |
 | Checksum | `getInstance(byte, boolean)` | [checksum.der](../../crates/vesta-testkit/fixtures/javacard/checksum.der) |
 | Checksum | `init(byte[], short, short)` | [checksum.der](../../crates/vesta-testkit/fixtures/javacard/checksum.der) |
 | Checksum | `getAlgorithm()` | [checksum.der](../../crates/vesta-testkit/fixtures/javacard/checksum.der) |
 | Checksum | `doFinal(byte[], short, short, byte[], short)` | [checksum.der](../../crates/vesta-testkit/fixtures/javacard/checksum.der) |
 | Checksum | `update(byte[], short, short)` | [checksum.der](../../crates/vesta-testkit/fixtures/javacard/checksum.der) |
-| CryptoException | `CryptoException(short)` | No direct call |
-| CryptoException | `throwIt(short)` | No direct call |
+| CryptoException | `CryptoException(short)` | [security-imports.der](../../crates/vesta-profile/tests/fixtures/security-imports.der) |
+| CryptoException | `throwIt(short)` | [applet.der](../../crates/vesta-profile/tests/fixtures/rmi-exception-types/applet.der) |
 | DESKey | `setKey(byte[], short)` | [cipher.der](../../crates/vesta-testkit/fixtures/javacard/cipher.der) |
 | DESKey | `getKey(byte[], short)` | [aes-key.der](../../crates/vesta-testkit/fixtures/javacard/aes-key.der) |
 | DHKey | `setP(byte[], short, short)` | No direct call |
@@ -240,8 +240,8 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | ECPublicKey | `getW(byte[], short)` | No direct call |
 | HMACKey | `setKey(byte[], short, short)` | [hmac-key.der](../../crates/vesta-testkit/fixtures/javacard/hmac-key.der) |
 | HMACKey | `getKey(byte[], short)` | [hmac-key.der](../../crates/vesta-testkit/fixtures/javacard/hmac-key.der) |
-| InitializedMessageDigest | `InitializedMessageDigest()` | No direct call |
-| InitializedMessageDigest | `setInitialDigest(byte[], short, short, byte[], short, short)` | No direct call |
+| InitializedMessageDigest | `InitializedMessageDigest()` | [engine-imports.der](../../crates/vesta-profile/tests/fixtures/engine-imports.der) |
+| InitializedMessageDigest | `setInitialDigest(byte[], short, short, byte[], short, short)` | [initialized-digest.der](../../crates/vesta-profile/tests/fixtures/initialized-digest.der) |
 | InitializedMessageDigest.OneShot | `open(byte)` | [probe.der](../../crates/vesta-testkit/fixtures/javacard/initialized-digest/probe.der) |
 | InitializedMessageDigest.OneShot | `close()` | [probe.der](../../crates/vesta-testkit/fixtures/javacard/initialized-digest/probe.der) |
 | InitializedMessageDigest.OneShot | `setInitialDigest(byte[], short, short, byte[], short, short)` | [probe.der](../../crates/vesta-testkit/fixtures/javacard/initialized-digest/probe.der) |
@@ -253,15 +253,15 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | Key | `isInitialized()` | No direct call |
 | Key | `clearKey()` | No direct call |
 | Key | `getType()` | [aes-key.der](../../crates/vesta-testkit/fixtures/javacard/aes-key.der) |
-| Key | `getSize()` | No direct call |
-| KeyAgreement | `KeyAgreement()` | No direct call |
+| Key | `getSize()` | [security-imports.der](../../crates/vesta-profile/tests/fixtures/security-imports.der) |
+| KeyAgreement | `KeyAgreement()` | [agreement-imports.der](../../crates/vesta-profile/tests/fixtures/agreement-imports.der) |
 | KeyAgreement | `getInstance(byte, boolean)` | [factory.der](../../crates/vesta-testkit/fixtures/javacard/unavailable-factories/factory.der) |
-| KeyAgreement | `init(javacard.security.PrivateKey)` | No direct call |
-| KeyAgreement | `getAlgorithm()` | No direct call |
-| KeyAgreement | `generateSecret(byte[], short, short, byte[], short)` | No direct call |
+| KeyAgreement | `init(javacard.security.PrivateKey)` | [agreement-imports.der](../../crates/vesta-profile/tests/fixtures/agreement-imports.der) |
+| KeyAgreement | `getAlgorithm()` | [agreement-imports.der](../../crates/vesta-profile/tests/fixtures/agreement-imports.der) |
+| KeyAgreement | `generateSecret(byte[], short, short, byte[], short)` | [agreement-imports.der](../../crates/vesta-profile/tests/fixtures/agreement-imports.der) |
 | KeyBuilder | `buildKey(byte, short, boolean)` | [cmac.der](../../crates/vesta-testkit/fixtures/javacard/cmac.der) |
 | KeyBuilder | `buildKey(byte, byte, short, boolean)` | [aes-key.der](../../crates/vesta-testkit/fixtures/javacard/aes-key.der) |
-| KeyBuilder | `buildKeyWithSharedDomain(byte, byte, javacard.security.Key, boolean)` | No direct call |
+| KeyBuilder | `buildKeyWithSharedDomain(byte, byte, javacard.security.Key, boolean)` | [security-imports.der](../../crates/vesta-profile/tests/fixtures/security-imports.der) |
 | KeyPair | `KeyPair(byte, short)` | [factory.der](../../crates/vesta-testkit/fixtures/javacard/unavailable-factories/factory.der) |
 | KeyPair | `KeyPair(javacard.security.PublicKey, javacard.security.PrivateKey)` | No direct call |
 | KeyPair | `genKeyPair()` | No direct call |
@@ -269,7 +269,7 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | KeyPair | `getPrivate()` | No direct call |
 | KoreanSEEDKey | `setKey(byte[], short)` | No direct call |
 | KoreanSEEDKey | `getKey(byte[], short)` | No direct call |
-| MessageDigest | `MessageDigest()` | No direct call |
+| MessageDigest | `MessageDigest()` | [engine-imports.der](../../crates/vesta-profile/tests/fixtures/engine-imports.der) |
 | MessageDigest | `getInstance(byte, boolean)` | [digest.der](../../crates/vesta-testkit/fixtures/javacard/digest.der) |
 | MessageDigest | `getInitializedMessageDigestInstance(byte, boolean)` | [factory.der](../../crates/vesta-testkit/fixtures/javacard/unavailable-factories/factory.der) |
 | MessageDigest | `getAlgorithm()` | [digest.der](../../crates/vesta-testkit/fixtures/javacard/digest.der) |
@@ -302,9 +302,9 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | RSAPrivateKey | `getExponent(byte[], short)` | No direct call |
 | RSAPublicKey | `setModulus(byte[], short, short)` | No direct call |
 | RSAPublicKey | `setExponent(byte[], short, short)` | No direct call |
-| RSAPublicKey | `getModulus(byte[], short)` | No direct call |
+| RSAPublicKey | `getModulus(byte[], short)` | [security-imports.der](../../crates/vesta-profile/tests/fixtures/security-imports.der) |
 | RSAPublicKey | `getExponent(byte[], short)` | No direct call |
-| RandomData | `RandomData()` | No direct call |
+| RandomData | `RandomData()` | [engine-imports.der](../../crates/vesta-profile/tests/fixtures/engine-imports.der) |
 | RandomData | `getInstance(byte)` | [random.der](../../crates/vesta-testkit/fixtures/javacard/random.der) |
 | RandomData | `generateData(byte[], short, short)` | [random.der](../../crates/vesta-testkit/fixtures/javacard/random.der) |
 | RandomData | `nextBytes(byte[], short, short)` | [random.der](../../crates/vesta-testkit/fixtures/javacard/random.der) |
@@ -317,7 +317,7 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | RandomData.OneShot | `nextBytes(byte[], short, short)` | [random.der](../../crates/vesta-testkit/fixtures/javacard/random.der) |
 | RandomData.OneShot | `setSeed(byte[], short, short)` | No direct call |
 | SecretKey | No declared methods or constructors | â€” |
-| Signature | `Signature()` | No direct call |
+| Signature | `Signature()` | [engine-imports.der](../../crates/vesta-profile/tests/fixtures/engine-imports.der) |
 | Signature | `getInstance(byte, boolean)` | [cmac.der](../../crates/vesta-testkit/fixtures/javacard/cmac.der) |
 | Signature | `getInstance(byte, byte, byte, boolean)` | [cmac.der](../../crates/vesta-testkit/fixtures/javacard/cmac.der) |
 | Signature | `init(javacard.security.Key, byte)` | [cmac.der](../../crates/vesta-testkit/fixtures/javacard/cmac.der) |
@@ -360,7 +360,7 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 
 | Declaring class | Method or constructor | Fixture with direct call |
 | --- | --- | --- |
-| AEADCipher | `AEADCipher()` | No direct call |
+| AEADCipher | `AEADCipher()` | [engine-imports.der](../../crates/vesta-profile/tests/fixtures/engine-imports.der) |
 | AEADCipher | `init(javacard.security.Key, byte)` | No direct call |
 | AEADCipher | `init(javacard.security.Key, byte, byte[], short, short)` | No direct call |
 | AEADCipher | `init(javacard.security.Key, byte, byte[], short, short, short, short, short)` | No direct call |
@@ -369,7 +369,7 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | AEADCipher | `doFinal(byte[], short, short, byte[], short)` | No direct call |
 | AEADCipher | `retrieveTag(byte[], short, short)` | No direct call |
 | AEADCipher | `verifyTag(byte[], short, short, short)` | No direct call |
-| Cipher | `Cipher()` | No direct call |
+| Cipher | `Cipher()` | [engine-imports.der](../../crates/vesta-profile/tests/fixtures/engine-imports.der) |
 | Cipher | `getInstance(byte, boolean)` | [cipher.der](../../crates/vesta-testkit/fixtures/javacard/cipher.der) |
 | Cipher | `getInstance(byte, byte, boolean)` | [cipher.der](../../crates/vesta-testkit/fixtures/javacard/cipher.der) |
 | Cipher | `init(javacard.security.Key, byte)` | [cipher.der](../../crates/vesta-testkit/fixtures/javacard/cipher.der) |
@@ -388,8 +388,8 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | Cipher.OneShot | `getCipherAlgorithm()` | No direct call |
 | Cipher.OneShot | `getPaddingAlgorithm()` | No direct call |
 | Cipher.OneShot | `doFinal(byte[], short, short, byte[], short)` | No direct call |
-| KeyEncryption | `setKeyCipher(javacardx.crypto.Cipher)` | No direct call |
-| KeyEncryption | `getKeyCipher()` | No direct call |
+| KeyEncryption | `setKeyCipher(javacardx.crypto.Cipher)` | [agreement-imports.der](../../crates/vesta-profile/tests/fixtures/agreement-imports.der) |
+| KeyEncryption | `getKeyCipher()` | [agreement-imports.der](../../crates/vesta-profile/tests/fixtures/agreement-imports.der) |
 
 ## uicc.access
 
@@ -539,7 +539,7 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | Authority | `sign(byte[], short, short, byte[], short)` | No direct call |
 | Authority | `update(byte[], short, short)` | No direct call |
 | Authority | `recoverKey(byte[], short, short, byte[], short)` | No direct call |
-| CVM | `isActive()` | No direct call |
+| CVM | `isActive()` | [gp-imports.der](../../crates/vesta-profile/tests/fixtures/gp-imports.der) |
 | CVM | `isSubmitted()` | No direct call |
 | CVM | `isVerified()` | No direct call |
 | CVM | `isBlocked()` | No direct call |
@@ -558,20 +558,20 @@ The checker verifies declarations, links and summary counts. â€œNo direct callâ€
 | GPRegistryEntry | `isPrivileged(byte)` | [gp-registry-entry.der](../../crates/vesta-testkit/fixtures/javacard/gp-registry-entry.der) |
 | GPRegistryEntry | `registerService(short)` | [gp-registry-entry.der](../../crates/vesta-testkit/fixtures/javacard/gp-registry-entry.der) |
 | GPRegistryEntry | `setState(byte)` | [gp-registry-entry.der](../../crates/vesta-testkit/fixtures/javacard/gp-registry-entry.der) |
-| GPSystem | `GPSystem()` | No direct call |
+| GPSystem | `GPSystem()` | [gp-imports.der](../../crates/vesta-profile/tests/fixtures/gp-imports.der) |
 | GPSystem | `getCardContentState()` | [gp-state.der](../../crates/vesta-testkit/fixtures/javacard/gp-state.der) |
 | GPSystem | `getCardState()` | [gp-state.der](../../crates/vesta-testkit/fixtures/javacard/gp-state.der) |
-| GPSystem | `getCVM(byte)` | No direct call |
+| GPSystem | `getCVM(byte)` | [gp-imports.der](../../crates/vesta-profile/tests/fixtures/gp-imports.der) |
 | GPSystem | `getSecureChannel()` | [gp-applet-channel.der](../../crates/vesta-testkit/fixtures/javacard/gp-applet-channel.der) |
 | GPSystem | `lockCard()` | [gp-card-lifecycle.der](../../crates/vesta-testkit/fixtures/javacard/gp-card-lifecycle.der) |
 | GPSystem | `terminateCard()` | [gp-card-lifecycle.der](../../crates/vesta-testkit/fixtures/javacard/gp-card-lifecycle.der) |
 | GPSystem | `setATRHistBytes(byte[], short, byte)` | [cold-atr.der](../../crates/vesta-testkit/fixtures/javacard/cold-atr.der) |
 | GPSystem | `setCardContentState(byte)` | [gp-state.der](../../crates/vesta-testkit/fixtures/javacard/gp-state.der) |
 | GPSystem | `getRegistryEntry(javacard.framework.AID)` | [gp-registry-entry.der](../../crates/vesta-testkit/fixtures/javacard/gp-registry-entry.der) |
-| GPSystem | `getService(javacard.framework.AID, short)` | No direct call |
-| GlobalService | `getServiceInterface(org.globalplatform.GPRegistryEntry, short, byte[], short, short)` | No direct call |
+| GPSystem | `getService(javacard.framework.AID, short)` | [global-provider.der](../../crates/vesta-profile/tests/fixtures/global-provider.der) |
+| GlobalService | `getServiceInterface(org.globalplatform.GPRegistryEntry, short, byte[], short, short)` | [global-provider.der](../../crates/vesta-profile/tests/fixtures/global-provider.der) |
 | HTTPAdministration | `requestHTTPAdministrationSession(byte[], short, short)` | No direct call |
-| HTTPReportListener | `httpAdministationSessionReport(short)` | No direct call |
+| HTTPReportListener | `httpAdministationSessionReport(short)` | [gp-imports.der](../../crates/vesta-profile/tests/fixtures/gp-imports.der) |
 | Personalization | `processData(byte[], short, short, byte[], short)` | No direct call |
 | SecureChannel | `processSecurity(javacard.framework.APDU)` | [gp-applet-channel.der](../../crates/vesta-testkit/fixtures/javacard/gp-applet-channel.der) |
 | SecureChannel | `wrap(byte[], short, short)` | [gp-applet-channel.der](../../crates/vesta-testkit/fixtures/javacard/gp-applet-channel.der) |

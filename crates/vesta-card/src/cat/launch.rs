@@ -78,6 +78,7 @@ pub(crate) struct Launch {
     channel: Option<u8>,
     parameters: Vec<u8>,
     sent: usize,
+    send_limit: usize,
     // Set once the launch attempt has ended, while its CLOSE is pending.
     outcome: Option<Result<Vec<u8>>>,
 }
@@ -106,10 +107,8 @@ impl Launch {
     }
 
     fn send(&mut self, id: u8, available: usize) -> Result<()> {
-        // 255-byte FETCH minus BER tag/length, command/device TLVs and data header.
-        let limit = if self.client.is_some() { 231 } else { 240 };
         let remaining = &self.parameters[self.sent..];
-        let size = remaining.len().min(limit).min(available);
+        let size = remaining.len().min(self.send_limit).min(available);
         if size == 0 {
             return Err(Sw::LENGTH);
         }
@@ -167,7 +166,7 @@ impl Card {
         if !self.powered || self.port.terminated || self.proactive_pending() {
             return Err(Sw::CONDITIONS);
         }
-        let (registry, profile, state) = if let Some(id) = client {
+        let (registry, profile, state, send_limit) = if let Some(id) = client {
             let peer = self
                 .port
                 .ecat_clients
@@ -178,6 +177,8 @@ impl Card {
                 &peer.registry.applications,
                 &peer.profile,
                 &peer.registry.launch,
+                // BER header, two sets of command/device TLVs, data header.
+                peer.command_limit(255) - 24,
             )
         } else {
             let registry = &self.port.terminal_apps;
@@ -197,6 +198,7 @@ impl Card {
                 &registry.applications,
                 &self.port.terminal_profile,
                 &registry.launch,
+                240,
             )
         };
         if state.failed_close.is_some() || state.result.is_some() {
@@ -236,6 +238,7 @@ impl Card {
             channel: None,
             parameters: Vec::from(parameters),
             sent: 0,
+            send_limit,
             outcome: None,
         };
         launch.command(0x40, u8::from(!parameters.is_empty()), 0x82, &fields);

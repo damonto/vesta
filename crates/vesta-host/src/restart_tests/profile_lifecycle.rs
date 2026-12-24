@@ -447,7 +447,7 @@ fn default_server_survives_restart_and_reset_clears_it() {
     );
     assert_eq!(
         command(&mut host, 0xbf34, &[0x82, 2, 5, 0x20]),
-        [0xbf, 0x34, 3, 0x80, 1, 1, 0x90, 0]
+        [0xbf, 0x34, 3, 0x80, 1, 0, 0x90, 0]
     );
     drop(host);
     let mut host = Host::open(&path, None).unwrap();

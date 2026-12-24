@@ -472,6 +472,10 @@ impl InstalledProfile {
         }
     }
 
+    pub(crate) fn clear_removed_domain_keys(&mut self, aid: &[u8]) {
+        self.domain_memory.key_allocations.remove(aid);
+    }
+
     pub(crate) fn has_charged_domain_keys(&self, aid: &[u8]) -> bool {
         self.domain_memory.key_allocations.contains_key(aid)
     }

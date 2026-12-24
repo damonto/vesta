@@ -151,10 +151,6 @@ enum Op {
     Stack(StackOp),
     Construct,
     InvokeInternal(usize, MethodSignature),
-    DelegateLibraryConstructor {
-        target: usize,
-        arguments: usize,
-    },
     InvokeLibrary(Shared<ScalarMethod>),
     InvokeLibraryVirtual(Shared<ScalarMethod>, MethodSignature, Option<(u16, u8)>),
     InvokeDependencyVirtual(u16, u8, MethodSignature),
@@ -174,6 +170,11 @@ enum Op {
     InvokeMulti {
         token: u8,
         receiver: MethodType,
+    },
+    AppletInstall,
+    AppletShareable {
+        receiver: MethodType,
+        virtual_call: bool,
     },
     VirtualApplet {
         token: u8,
@@ -281,6 +282,7 @@ impl Op {
             Self::InvokeInternal(_, sig) if sig.invocation != Invocation::Static => {
                 sig.arguments.len()
             }
+            Self::AppletShareable { .. } => 3,
             Self::VirtualApplet { token, .. } => 1 + usize::from(*token == 7),
             Self::Resource(method) if !matches!(method, ResourceMethod::Instance) => {
                 method.arguments().len()
@@ -688,6 +690,21 @@ pub(super) fn unpack_object(word: i16) -> Option<(FieldType, i16)> {
     valid_object_index(ty, index).then_some((ty, index))
 }
 
+// Object and interface fields carry a tag distinguishing their possible runtime referents.
+pub(super) fn effective_field(declared: FieldType, word: i16) -> Option<(FieldType, i16)> {
+    if matches!(declared, FieldType::Object | FieldType::Interface(_)) {
+        unpack_object(word)
+    } else if matches!(declared, FieldType::Helper(_)) && word < 0 {
+        // InitializedMessageDigest fields store positive applet object indices
+        // or negative native digest indices. Heap tracing checks class and factory.
+        Some((FieldType::Digest, word.checked_neg()?))
+    } else if declared.allows_object_index() && word < 0 {
+        Some((FieldType::Object, word.checked_neg()?))
+    } else {
+        Some((declared, word))
+    }
+}
+
 impl Value {
     fn persistent_reference(self, pins: &[OwnerPin]) -> Option<(FieldType, i16)> {
         let (ty, index) = match self {
@@ -1027,15 +1044,6 @@ pub(super) struct MethodSignature {
     pub result: Option<MethodType>,
 }
 
-impl MethodSignature {
-    pub(super) fn uses_object_references(&self) -> bool {
-        self.arguments
-            .iter()
-            .chain(self.result.iter())
-            .any(|ty| matches!(ty, MethodType::Object | MethodType::ObjectArray))
-    }
-}
-
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Entry {
     Method(MethodSignature),
@@ -1208,7 +1216,8 @@ pub(super) struct InterfaceTable {
     pub library_class_array_signatures: bool,
     /// Package-visible virtual method bodies, addressed by runtime class token and private virtual token.
     pub local_virtual_methods: Option<Shared<BTreeMap<(u8, u8), usize>>>,
-    pub hidden_parents: BTreeMap<u8, (Option<u16>, u8)>,
+    /// Package-visible classes have runtime identities but no external CAP tokens.
+    pub hidden_classes: BTreeMap<u8, Shared<LibraryClass>>,
     pub class_exports: BTreeMap<u8, Shared<LibraryClass>>,
     /// Public types whose identity is only needed when an importing CAP names them.
     pub type_only_exports: BTreeMap<u8, Shared<LibraryClass>>,
@@ -1348,6 +1357,11 @@ impl VirtualTokens {
 }
 
 impl InterfaceTable {
+    pub(super) fn initialized_digest_class(&self) -> Option<u16> {
+        self.security_package
+            .map(|package| u16::from_be_bytes([package, 26]))
+    }
+
     pub(super) fn static_array_prefix<'a, T>(&self, image: &'a [T]) -> &'a [T] {
         &image[..self
             .static_arrays
@@ -1716,6 +1730,7 @@ pub(super) struct AppletEnvironment<'a> {
     pub uicc_command_array: Option<&'a core::cell::Cell<[u8; UICC_VOLATILE_BYTES]>>,
     pub gp_channel: Option<&'a dyn crate::GpChannelService>,
     pub card_reset_privilege: bool,
+    pub service_directory: &'a crate::application::ServiceDirectory,
     pub grant: Option<&'a crate::application::AppletGrant>,
     pub quota: crate::security_domain::MemoryQuota,
     /// Card-wide instance pool, before charges by individual applets.
@@ -2706,12 +2721,7 @@ impl Execution<'_> {
             .map(Vec::as_slice)
     }
 
-    fn get_shareable(
-        &mut self,
-        server: Value,
-        parameter: i8,
-        interface: u16,
-    ) -> Exec<Option<Value>> {
+    fn get_shareable(&mut self, server: Value, parameter: i8) -> Exec<Option<Value>> {
         if server == Value::Null || self.pending_instance_aid.is_some() {
             return Ok(Some(Value::Null));
         }
@@ -2753,9 +2763,12 @@ impl Execution<'_> {
             return Ok(None);
         }
         let value = outcome.ok_or(FAULT)?;
-        self.accepts(MethodType::Interface(interface), value)
-            .then_some(Some(value))
-            .ok_or(FAULT)
+        self.accepts(
+            MethodType::Interface(self.processor.interfaces.shareable),
+            value,
+        )
+        .then_some(Some(value))
+        .ok_or(FAULT)
     }
 
     fn object_exception_reason(&self, id: usize) -> Option<&core::cell::Cell<i16>> {
@@ -2926,11 +2939,16 @@ impl Execution<'_> {
             }
             return value == Value::Null || self.interface_targets(value, interface).is_some();
         }
-        if let (MethodType::Helper(class), Value::OneShot(OneShotKind::InitializedDigest, ..)) =
-            (ty, value)
-        {
-            return class.to_be_bytes()[1] == 26
-                && self.processor.interfaces.security_package == Some(class.to_be_bytes()[0]);
+        if let MethodType::Helper(class) = ty {
+            if Some(class) == self.processor.interfaces.initialized_digest_class() {
+                match value {
+                    Value::Digest(index) => {
+                        return self.engines.get(index).is_some_and(Engine::initializable)
+                    }
+                    Value::OneShot(OneShotKind::InitializedDigest, ..) => return true,
+                    _ => (),
+                }
+            }
         }
         if let (MethodType::Helper(class), Value::OneShotCrypto(handle)) = (ty, value) {
             let table = &self.processor.interfaces;
@@ -3178,7 +3196,13 @@ impl Execution<'_> {
     }
 
     fn invoke(&mut self, method: &Program, args: &[Value]) -> Exec<Option<Value>> {
-        self.invoke_in(method, args, self.internal_methods)
+        // A native callback dispatches in the applet's CAP, even when invoked by a library.
+        let refs = self.library_class_refs.take();
+        let programs = self.library_programs.take();
+        let result = self.invoke_in(method, args, self.internal_methods);
+        self.library_programs = programs;
+        self.library_class_refs = refs;
+        result
     }
 
     fn invoke_in(
@@ -3187,7 +3211,7 @@ impl Execution<'_> {
         args: &[Value],
         methods: &[Program],
     ) -> Exec<Option<Value>> {
-        if self.call_depth == 16 {
+        if self.call_depth == 16 || (self.delegated.is_some() && !method.peer_callable) {
             return Err(FAULT);
         }
         self.call_depth += 1;

@@ -71,15 +71,26 @@ impl SetupMenu {
         })
     }
 
-    fn from_profile(profile: &InstalledProfile, client: Option<u8>) -> Option<Self> {
+    fn from_profile(
+        profile: &InstalledProfile,
+        client: Option<u8>,
+        owner: Option<&[u8]>,
+        max_fetch: usize,
+    ) -> Option<Self> {
         let mut ordered = profile.ordered_menu_entries();
-        ordered.retain(|(app, item)| app.menu_selectable() && item.enabled);
+        ordered.retain(|(app, item)| {
+            app.menu_selectable() && item.enabled && owner.is_none_or(|aid| app.aid() == aid)
+        });
         let entries = || ordered.iter().map(|(_, item)| item);
         let mut title = MenuTitle::read(profile.content(&[0x7f, 0x10], 0x6f54).unwrap_or_default());
         // Images saved before EF.SUME writes were checked can contain a
         // title too large for FETCH. Keep the registered items reachable.
         // At the FETCH limit the container adds nine bytes to the BER value.
-        let limit = if client.is_some() { 247 } else { 256 };
+        let limit = if client.is_some() {
+            max_fetch - 9
+        } else {
+            max_fetch
+        };
         if title.command_len(entries()) > limit {
             title = MenuTitle::default();
         }
@@ -128,7 +139,7 @@ impl SetupMenu {
             wire::put(&mut body, 0x51, &attributes);
         }
         let command = wire::tlv(0xd0, &body);
-        if command.len() > 256 {
+        if command.len() > max_fetch {
             return None;
         }
         Some(Self {
@@ -190,17 +201,20 @@ impl MenuState {
         profile: &InstalledProfile,
         caps: &[u8],
         client: Option<u8>,
+        owner: Option<&[u8]>,
+        max_fetch: usize,
     ) -> Option<SetupMenu> {
         if !supports_menu(caps)
             || self.requested.is_none()
                 && !profile
                     .applets
                     .iter()
+                    .filter(|a| owner.is_none_or(|aid| a.aid() == aid))
                     .any(|a| a.menu_selectable() && a.menu_entries().iter().any(|e| e.enabled))
         {
             return None;
         }
-        let menu = SetupMenu::from_profile(profile, client)?;
+        let menu = SetupMenu::from_profile(profile, client, owner, max_fetch)?;
         if self.requested.as_ref() == Some(&menu) {
             return None;
         }
@@ -211,15 +225,22 @@ impl MenuState {
 
 impl Card {
     pub(super) fn next_menu(&mut self) -> Option<SetupMenu> {
-        let profile = &crate::CardProfile::active_on(&self.profiles, self.port.number)?.image;
+        let active = crate::CardProfile::active_on(&self.profiles, self.port.number)?;
+        let profile = &active.image;
+        let owner = self.ecat_endpoint.as_ref().and_then(|e| e.owner(active));
         self.port
             .menu
-            .next(profile, &self.port.terminal_profile, None)
+            .next(profile, &self.port.terminal_profile, None, None, 256)
             .or_else(|| {
-                self.port
-                    .ecat_clients
-                    .iter_mut()
-                    .find_map(|c| c.menu.next(profile, &c.profile, Some(c.identity)))
+                self.port.ecat_clients.iter_mut().find_map(|c| {
+                    c.menu.next(
+                        profile,
+                        &c.profile,
+                        Some(c.identity),
+                        owner,
+                        c.command_limit(256),
+                    )
+                })
             })
     }
 

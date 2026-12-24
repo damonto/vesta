@@ -29,10 +29,10 @@ def free_memory(store):
     return int.from_bytes(memory, 'big')
 
 
-def client(args):
+def client(args, *, connect_card=RPM['connect_card'], install=None):
     if args.mep:
         from sgp23_mep_reset import run_sequence
-        return run_sequence(args, INFO, PEER, RPM, free_memory, ROOT_DS)
+        return run_sequence(args, INFO, PEER, RPM, free_memory, ROOT_DS, connect_card=connect_card, install=install)
     if args.phase in ('first', 'second', 'third'):
         number = {'first': 1, 'second': 2, 'third': 3}[args.phase]
         INFO['install_profile'](args, number, INFO['ICCIDS'][number - 1], PEER, RPM)
@@ -41,7 +41,7 @@ def client(args):
         PEER['lpac'](args, 'profile', 'enable', PEER['ICCIDS'][0], '0')
         return
 
-    connection, send = RPM['connect_card']()
+    connection, send = connect_card()
     try:
         initialize(connection, send)
         store = RPM['select_isdr'](send)

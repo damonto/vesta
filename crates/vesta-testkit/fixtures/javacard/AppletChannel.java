@@ -57,7 +57,15 @@ public final class AppletChannel extends Applet implements ToolkitInterface {
             off = 0;
             break;
         default:
-            count = channel.processSecurity(apdu);
+            try {
+                count = channel.processSecurity(apdu);
+            } catch (ISOException e) {
+                short sw = e.getReason();
+                if ((sw & (short)0xff00) == (short)0x6100) {
+                    apdu.setOutgoingAndSend(off, (short)256);
+                }
+                throw e;
+            }
             break;
         }
         if (count > 0) apdu.setOutgoingAndSend(off, count);

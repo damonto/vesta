@@ -19,7 +19,10 @@ fn frame_parameters(context: u8) -> Result<(u8, usize)> {
 
 /// Validate a prefix without allocating against the advertised object length.
 fn frame_complete(context: u8, bytes: &[u8]) -> Result<bool> {
-    let (tag, limit) = frame_parameters(context)?;
+    complete_object(frame_parameters(context)?, bytes)
+}
+
+fn complete_object((tag, limit): (u8, usize), bytes: &[u8]) -> Result<bool> {
     if bytes.first() != Some(&tag) {
         return Err(Sw::DATA);
     }
@@ -159,7 +162,7 @@ impl AuthenticationBlocks {
         }
     }
 
-    fn receive(&mut self, c: &Command) -> Result<u16> {
+    fn receive(&mut self, c: &Command, frame: (u8, usize)) -> Result<u16> {
         if c.le.is_some() || c.data.is_empty() || c.data.len() > 255 {
             return Err(Sw::LENGTH);
         }
@@ -192,11 +195,11 @@ impl AuthenticationBlocks {
                 return Err(Sw::CONDITIONS);
             }
             let start = bytes.len();
-            if start + c.data.len() > frame_parameters(c.p2)?.1 {
+            if start + c.data.len() > frame.1 {
                 return Err(Sw::LENGTH);
             }
             bytes.extend_from_slice(c.data);
-            *complete = match frame_complete(c.p2, bytes) {
+            *complete = match complete_object(frame, bytes) {
                 Ok(complete) => complete,
                 Err(sw) => {
                     bytes.truncate(start);
@@ -214,11 +217,21 @@ impl AuthenticationBlocks {
         transport: ApduTransport,
         authenticate: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
     ) -> Result<(Vec<u8>, u16)> {
+        self.exchange_framed(c, transport, frame_parameters(c.p2)?, authenticate)
+    }
+
+    pub(crate) fn exchange_framed(
+        &mut self,
+        c: &Command,
+        transport: ApduTransport,
+        frame: (u8, usize),
+        authenticate: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+    ) -> Result<(Vec<u8>, u16)> {
         if c.extended {
             return Err(Sw::LENGTH);
         }
         match c.p1 {
-            0x80 | 0x00 | 0x40 => return Ok((Vec::new(), self.receive(c)?)),
+            0x80 | 0x00 | 0x40 => return Ok((Vec::new(), self.receive(c, frame)?)),
             0xa0 | 0x20 | 0x60 => (),
             _ => return Err(Sw::PARAM),
         }
@@ -235,9 +248,13 @@ impl AuthenticationBlocks {
             }
             let result = authenticate(bytes);
             *self = Self::Idle;
+            let bytes = result?;
+            if bytes.is_empty() {
+                return Ok((bytes, 0x9000));
+            }
             *self = Self::Response {
                 context: c.p2,
-                bytes: result?,
+                bytes,
                 next: 0,
                 last: None,
             };

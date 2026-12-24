@@ -1,6 +1,6 @@
 # TCA Annex K applicability
 
-SGP.23-1 v3.1.3 Annex K selects TCA Test Specification v3.3.1.2. For the 2.3.1 base version, 102 of 155 Table 2 rows apply to the Linux card configuration, 21 conditions are false, 31 rows target other versions and one is VOID. The 3.1, 3.2 and 3.3.1 columns have 110, 112 and 127 applicable cases respectively. A 3.x implementation declaring O_PP_V2 also needs the twelve compatible v2 cases.
+SGP.23-1 v3.1.3 Annex K selects TCA Test Specification v3.3.1.2. Vesta [advertises](profile-download.md#capability-negotiation-and-installation-policy) base version 2.3.1 and additional version 3.3.1. For the 2.3.1 base version, 102 of 155 Table 2 rows apply to the Linux card configuration, 21 conditions are false, 31 rows target other versions and one is VOID. The 3.1, 3.2 and 3.3.1 columns have 110, 112 and 127 applicable cases respectively. The base manifest already includes the twelve compatible v2 cases required by O_PP_V2.
 
 Combine the clause and suffix to identify a case. For example, the first case in the table is §8.2.1.1. A cross marks an unmet Table 3 condition, and a dash marks a version to which the case does not apply. The card accepts the C7 limit 000FFFFF, so the two C004 controls exercise behavior outside O_MEMORY_LIMIT. The contact interface meets C027. SCP03, SCP80 and SCP81 are available in this SSD configuration. The device-record column describes historical evidence for that row.
 
@@ -96,6 +96,25 @@ Combine the clause and suffix to identify a case. For example, the first case in
 
 ## Reproduce the installation checks
 
-The [base manifest](annex-k-installation.tsv) includes the two C004 capacity controls alongside the 102 applicable orders. The [v3 manifest](annex-k-v3.tsv) lists 127 orders. The recorded run installed 85 of the applicable base orders and rejected 17 as expected.
+The [host regression](../../crates/vesta-host/src/rsp/bpp_failures/annex_k.rs) starts at installation with an authenticated session and a fresh database for each order. It checks the input SHA-256, verifies the signed installation result and compares the result bytes with the manifest. After reopening, it checks the Profile count, stored package for successful installs and queued receipt for every outcome. Cases with a [file trace](../../crates/vesta-testkit/fixtures/tca/file-traces.tsv) also exercise file APDUs after activation.
 
-Rebuild the original order inputs and check their hashes using the fixture checker. After preparing the lab, supply its directory to compare the generated orders. The download checker exercises the signed result, notification delivery, post-install files and recovery. [Fixture checker](../../crates/vesta-testkit/tools/check-tca-csim-fixtures.py) · [Download checker](../../crates/vesta-testkit/tools/check-annex-k-download.py)
+| Inputs | Installed | Rejected | Comparison with the test procedure |
+| --- | ---: | ---: | --- |
+| [2.3.1 applicable orders](annex-k-installation.tsv) | 85 | 17 | All 102 match |
+| Two C004 capacity controls in the same manifest | 2 | 0 | Outside applicability |
+| [3.3.1 orders](annex-k-v3.tsv) | 105 | 22 | 123 match, four differ |
+| [Derived v3 CSIM controls](annex-k-csim-controls.tsv) | 4 | 0 | Separate diagnostic inputs |
+
+In §§8.2.4.13–15 and 8.2.4.20 the published v3 packages assign identifier 132 to both `PE-OPT-CSIM-by-Template-2-v2` and `PE-RFM-2`. [TCA Profile Package v3.3.1](../references/supporting/sources/tca-profile-format-v3.3.1.md) §8.1.3 requires a unique identifier for each PE. The procedure expects installation, while Vesta reports status 3 for identifier 132 at offset 2. The v3 manifest preserves both outcomes in `procedure_installation` and `expected_installation`. Each control changes only the `PE-RFM-2` identifier to 133. The TCA v3.4 archive also assigns 132 in both ASN.1 source elements. The four discrepancies in the Annex K edition remain open. [TCA test specifications and archives](https://trustedconnectivityalliance.org/technology-library-sim-specifications/)
+
+For §8.2.3.32, the [v3 file trace](../../crates/vesta-testkit/fixtures/tca/8.2.3.32-v3.apdus) expects SFI 1 (`88 01 08`) when selecting EF.PWS_SNPN under DF.SNPN, following the template in §9.5.13.
+
+From the repository root, use the [public fixture setup](../../README.md#run-all-tests-with-public-fixtures) to create `$lab_parent/lab`. Run both targeted tests without a reader.
+
+```sh
+VESTA_TEST_LAB="$lab_parent/lab" cargo test --locked -p vesta-host rsp::bpp_failures::annex_k:: -- --ignored
+```
+
+The [fixture checker](../../crates/vesta-testkit/tools/check-tca-csim-fixtures.py) can independently rebuild the two manifests' inputs from the published test tables with `--matrix --v2` and `--matrix`. This requires Ghostscript and pycrate with `pycrate_asn1compile.py` on PATH. Pass `--lab "$lab_parent/lab"` to compare the prepared orders byte for byte. Omit both matrix and version flags to check the four v3 CSIM originals and their controls.
+
+The separate [download checker](../../crates/vesta-testkit/tools/check-annex-k-download.py) exercises an external SM-DP+ and software USB/IP reader. It selects the base manifest by default, the additional version with `--v3` and the four controls with `--csim-controls`. Use `--require-procedure` for an acceptance run that exits nonzero on any `PROCEDURE-MISMATCH`. A loopback ES9+ and USB/IP run on build `3ac5aae5` verified the signed rejection of all four original CSIM orders and the signed acceptance of all four controls. The 32 post-install authentication checks on the controls passed. The counts for the full matrices above come from the host regression.

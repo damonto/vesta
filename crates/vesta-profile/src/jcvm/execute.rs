@@ -74,7 +74,7 @@ impl Program {
             .iter()
             .find(|handler| {
                 handler.range.contains(&instruction)
-                    && cx.accepts(
+                    && cx.accepts_frame_type(
                         handler.exception,
                         cx.raised_object
                             .map_or(Value::Exception(class), Value::Object),
@@ -275,16 +275,6 @@ impl Program {
                         stack.push(value);
                     }
                 }
-                Op::DelegateLibraryConstructor { target, arguments } => {
-                    let start = stack.len().checked_sub(arguments).ok_or(FAULT)?;
-                    // The provider verified the callee against its own class offset.
-                    // The object carries the client's class token at execution time.
-                    if stack.get(start).copied() != entry_receiver {
-                        return Err(FAULT);
-                    }
-                    cx.invoke_in(methods.get(target).ok_or(FAULT)?, &stack[start..], methods)?;
-                    stack.truncate(start);
-                }
                 Op::ConstructDependency(owner, token, ref signature, _) => {
                     let start = stack
                         .len()
@@ -377,10 +367,7 @@ impl Program {
                     } else if let Some(&index) = table.helper_virtuals.get(&(actual, actual_token))
                     {
                         let target = cx.internal_methods.get(index).ok_or(FAULT)?;
-                        let outer = cx.library_class_refs.take();
-                        let result = cx.invoke(target, &stack[start..]);
-                        cx.library_class_refs = outer;
-                        result?
+                        cx.invoke(target, &stack[start..])?
                     } else {
                         let method = table
                             .library_virtual(actual, actual_token)
@@ -518,6 +505,24 @@ impl Program {
                         .ok_or(FAULT)?;
                     if let Some(value) = cx.invoke(target, &[receiver, flag])? {
                         stack.push(value);
+                    }
+                }
+                Op::AppletInstall => {
+                    // The Applet base implementation always throws SW_FUNC_NOT_SUPPORTED.
+                    cx.exception_from_applet = true;
+                    cx.raise_with_reason(ExceptionClass::Iso, 0x6a81);
+                }
+                Op::AppletShareable { virtual_call, .. } => {
+                    let parameter = pop()?;
+                    let aid = pop()?;
+                    if pop()? != Value::This {
+                        return Err(FAULT);
+                    }
+                    if let Some(index) = cx.environment.shareable_getter.filter(|_| virtual_call) {
+                        let method = cx.internal_methods.get(index).ok_or(FAULT)?;
+                        stack.extend(cx.invoke(method, &[Value::This, aid, parameter])?);
+                    } else {
+                        stack.push(Value::Null);
                     }
                 }
                 Op::VirtualApplet { token, .. } => {
@@ -770,8 +775,16 @@ impl Program {
                                                 && cx.accepts(MethodType::OwnerPin, v)))
                                     {
                                         -index
+                                    } else if let FieldType::Helper(class) = ty {
+                                        if !cx.accepts(MethodType::Helper(class), v) {
+                                            return Err(FAULT);
+                                        }
+                                        if actual == FieldType::Digest {
+                                            -index
+                                        } else {
+                                            index
+                                        }
                                     } else if index == 0
-                                        || matches!(ty,FieldType::Helper(class) if cx.accepts(MethodType::Helper(class),v))
                                         || matches!(ty, FieldType::TypedArray(id) if cx.accepts(MethodType::TypedArray(id), v))
                                         || ty == actual
                                         || (ty == FieldType::This && v == Value::This)
@@ -817,11 +830,7 @@ impl Program {
                             }
                             None if ty.reference() => {
                                 let (actual, word) =
-                                    if matches!(ty, FieldType::Object | FieldType::Interface(_)) {
-                                        unpack_object(slot.get()).ok_or(FAULT)?
-                                    } else {
-                                        (ty, slot.get())
-                                    };
+                                    effective_field(ty, slot.get()).ok_or(FAULT)?;
                                 stack.push(Value::from_reference(actual, word).ok_or(FAULT)?);
                             }
                             None => {
@@ -858,10 +867,10 @@ impl Program {
                         }
                     }
                 }
-                Op::GetShareable(interface) => {
+                Op::GetShareable(_) => {
                     let parameter = pop()?.short()? as i8;
                     let server = pop()?;
-                    stack.extend(cx.get_shareable(server, parameter, interface)?);
+                    stack.extend(cx.get_shareable(server, parameter)?);
                 }
                 Op::Call([8, 3]) => stack.push(if cx.pending_instance_aid.is_some() {
                     Value::Null
@@ -1274,10 +1283,7 @@ impl Program {
                     let result = util::aid_method(token, &stack[start..], cx);
                     stack.truncate(start);
                     match result {
-                        Ok((value, changed)) => {
-                            cx.record_mutation(changed);
-                            stack.push(Value::Short(value));
-                        }
+                        Ok(value) => stack.extend(value.map(Value::Short)),
                         Err(error) => error.raise(cx)?,
                     }
                 }
@@ -1619,10 +1625,10 @@ impl Program {
                     pop()?;
                     stack.push(Value::Null);
                 }
-                Op::LookupGlobalService(_) => {
-                    pop()?;
-                    pop()?;
-                    stack.push(Value::Null);
+                Op::LookupGlobalService(interface) => {
+                    let name = pop()?.short()? as u16;
+                    let aid = pop()?;
+                    stack.extend(cx.lookup_global_service(aid, name, interface)?);
                 }
                 Op::SetAtrHistBytes => {
                     let length = pop()?.short()?;
@@ -1724,6 +1730,15 @@ impl Program {
                         return Err(FAULT);
                     }
                     stack.push(Value::Buffer);
+                }
+                // After an interrupted T=0 transfer the APDU is in an error state.
+                // RE 9.4.1.3 gives sendBytes and sendBytesLong their own reason.
+                Op::Call([10, token @ 3..=10]) if matches!(cx.output, Outgoing::Interrupted(_)) => {
+                    cx.apdu_error(if matches!(token, 4 | 5) {
+                        ApduError::IllegalUse
+                    } else {
+                        ApduError::IoError
+                    });
                 }
                 Op::Call([10, 3]) => {
                     let offset = pop()?.short()?;
@@ -1843,9 +1858,6 @@ impl Program {
                         return Err(FAULT);
                     }
                     match source {
-                        _ if matches!(cx.output, Outgoing::Interrupted(_)) => {
-                            cx.apdu_error(ApduError::IllegalUse);
-                        }
                         Value::Null => cx.raised = Some(ExceptionClass::NullPointer),
                         Value::Buffer | Value::Array(_, ArrayKind::Byte) => {
                             let bytes = match source {
@@ -2005,9 +2017,10 @@ impl Program {
                     let target = match receiver {
                         Value::Object(id) if virtual_call => {
                             cx.objects.get(id).and_then(|o| o.class).and_then(|class| {
-                                self.interfaces
+                                let table = &cx.processor.interfaces;
+                                table
                                     .helper_virtuals
-                                    .get(&self.interfaces.platform_dispatch_slot(class, token)?)
+                                    .get(&table.platform_dispatch_slot(class, token)?)
                             })
                         }
                         _ => None,
@@ -2052,7 +2065,7 @@ impl Program {
                     }
                 }
                 Op::UnavailableCryptoFactory { .. } | Op::UnavailableKeyPairConstructor { .. } => {
-                    // No KeyPair, KeyAgreement or externally initialized digest algorithms.
+                    // No KeyPair or KeyAgreement algorithms.
                     // The exception dispatcher clears the operands on entering a handler.
                     cx.raise_with_reason(ExceptionClass::Crypto, 3);
                 }

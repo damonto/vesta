@@ -38,6 +38,47 @@ pub trait SecurityDomainBackend {
         Err(Sw(0x6982))
     }
 
+    /// Verify one reassembled certificate; the reference is [KVN, KID].
+    /// Return an opaque context scoped to this SD. An empty leaf context selects
+    /// the latest persistent OCE binding at MUTUAL AUTHENTICATE.
+    fn verify_scp11_certificate(
+        &mut self,
+        _domain: &vesta_profile::security_domain::Scp11Domain<'_>,
+        _reference: [u8; 2],
+        _previous: Option<&[u8]>,
+        _certificate: &[u8],
+        _last: bool,
+    ) -> Result<Vec<u8>> {
+        Err(Sw(0x6a81))
+    }
+
+    /// A replacement allowlist invalidates this SD's persistent and pending OCE bindings.
+    fn invalidate_scp11_peer(&mut self, _iccid: &[u8; 10], _aid: &[u8]) -> Result<()> {
+        Ok(())
+    }
+
+    /// Establish SCP11 using the selected SD key (KVN, KID) and verified OCE.
+    /// If the temporary context is absent, consult the SD's persistent OCE binding.
+    fn start_domain_scp11(
+        &mut self,
+        _domain: &vesta_profile::security_domain::Scp11Domain<'_>,
+        _reference: [u8; 2],
+        _verified: Option<&[u8]>,
+        _request: &[u8],
+    ) -> Result<(AraSession, Vec<u8>)> {
+        Err(Sw(0x6a81))
+    }
+
+    /// Read the certificate store or CA mappings provisioned for the selected SD.
+    fn get_scp11_data(
+        &mut self,
+        domain: &vesta_profile::security_domain::Scp11Domain<'_>,
+        tag: u16,
+        query: &[u8],
+    ) -> Result<Vec<u8>> {
+        crate::security_domain::scp11_data(domain, tag, query)
+    }
+
     /// Start the configured SCP03 variant. Provisioned keys may have committed replacements.
     fn start_domain_scp03(
         &mut self,

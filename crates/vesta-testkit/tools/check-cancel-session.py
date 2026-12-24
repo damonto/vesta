@@ -184,10 +184,20 @@ def check_authentication_response(raw, directory, ca, card, tx, request, address
     chain.verify_cert_chain(x509.load_der_x509_certificate(leaf))
 
 
-def run_cases(directory, curve, icons):
-    connection, send = RPM['connect_card']()
-    initialize(connection, send)
-    store = RPM['select_isdr'](send)
+def run_cases(directory, curve, icons, *, reset_card=None, mep=False, on_pass=None):
+    if reset_card is None:
+        connection, send = RPM['connect_card']()
+
+        def reset_card(capability):
+            initialize(connection, send, terminal_capability=capability)
+            return RPM['select_isdr'](send)
+
+    def passed(sequence, detail=''):
+        print(f'{sequence} passed ({curve}{detail})', flush=True)
+        if on_pass:
+            on_pass(sequence)
+
+    store = reset_card(7)
     card = x509.load_der_x509_certificate((directory / 'euicc.der').read_bytes()).public_key()
     ca = x509.load_der_x509_certificate((directory / 'ci.der').read_bytes())
     kid = ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest
@@ -236,13 +246,13 @@ def run_cases(directory, curve, icons):
     assert info['euiccCiPKIdListForVerification'][0] == kid
     signed = encode('SmdpSigned2', dict(transactionId=os.urandom(16), ccRequiredFlag=False))
     expect_prepare_error(tlv(0xbf21, signed + tlv(0x5f37, os.urandom(64)) + binding.get_cert_as_der()), 4)
-    print(f'4.2.10.2.4/06 passed ({curve})', flush=True)
+    passed('4.2.10.2.4/06')
 
     tx, _, session = authenticate()
     other_tx = bytes([tx[0] ^ 1]) + tx[1:]
     expect_prepare_error(prepare_request(other_tx, session['euiccSignature1']), 5)
     expect_prepare_error(prepare_request(tx, session['euiccSignature1']), 4)
-    print(f'4.2.10.2.4/05 passed ({curve})', flush=True)
+    passed('4.2.10.2.4/05')
 
     for sequence, certificate, signer, code in [
         (2, (directory / 'invalid-pb.der').read_bytes(), binding, 1),
@@ -253,7 +263,7 @@ def run_cases(directory, curve, icons):
         tx, _, session = authenticate()
         request = prepare_request(tx, session['euiccSignature1'], signer=signer, certificate=certificate)
         expect_prepare_error(request, code, tx)
-        print(f'4.2.10.2.4/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.10.2.4/{sequence:02}')
 
     ds = CertAndPrivkey()
     ds.cert_from_der_file(directory / 'dsauth.der')
@@ -285,7 +295,7 @@ def run_cases(directory, curve, icons):
             assert choice == 'authenticateResponseError' and error['authenticateErrorCode'] in codes, (choice, error)
             if sequence != no_session:
                 assert error['transactionId'] == tx
-            print(f'4.2.18.2.{8 if discovery else 4}/{sequence:02} passed ({curve})', flush=True)
+            passed(f'4.2.18.2.{8 if discovery else 4}/{sequence:02}')
 
     for discovery, address, signer, base_context in [
         (False, ADDRESS, auth, context), (True, DISCOVERY, ds, ds_context),
@@ -309,12 +319,12 @@ def run_cases(directory, curve, icons):
             ctx = encode('CtxParams1', (kind, params))
             tx, request = authentication_request(challenge(), signer=signer, address=address, ctx=ctx)
             check_authentication_response(store(request), directory, ca, card, tx, request, address, ctx)
-            print(f'4.2.18.2.{family}/{sequence:02} passed ({curve})', flush=True)
+            passed(f'4.2.18.2.{family}/{sequence:02}')
 
     unknown = encode('CancelSessionRequest', {'transactionId': bytes(16), 'reason': 0})
     invalid = ('cancelSessionResponseError', 5)
     assert decode('CancelSessionResponse', store(unknown)) == invalid
-    print(f'4.2.19.2.4/01 passed ({curve})', flush=True)
+    passed('4.2.19.2.4/01')
     for sequence, reason in enumerate((0, 1, 2, 3, 4, 5, 5, 127), start=1):
         tx, request, session = authenticate()
         prepare = prepare_request(tx, session['euiccSignature1'])
@@ -326,7 +336,7 @@ def run_cases(directory, curve, icons):
             kind, ready = decode('PrepareDownloadResponse', store(prepare))
             assert kind == 'downloadResponseOk' and ready['euiccSigned2']['transactionId'] == tx
             if sequence == 5:
-                print(f'4.2.19.2.4/02 passed ({curve})', flush=True)
+                passed('4.2.19.2.4/02')
             segments = bpp_segments(tx, ready['euiccSigned2']['euiccOtpk'], eid, binding)
             init, configure = next(segments), next(segments)
             if sequence == 7:
@@ -347,18 +357,16 @@ def run_cases(directory, curve, icons):
                                             ('AuthenticateServerResponse', request, 'authenticateResponseError', 'authenticateErrorCode')]:
             kind, error = decode(name, store(payload))
             assert kind == choice and error[code] == 4, (kind, error)
-        print(f'4.2.19.2.{1 if curve == "NIST" else 2}/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.19.2.{1 if curve == "NIST" else 2}/{sequence:02}')
 
-    for sequence in (1, 2, 3):
+    def prepare_with_cc(code, previous_key=None):
         tx, _, session = authenticate()
-        fields = dict(transactionId=tx, ccRequiredFlag=sequence != 1)
-        if sequence == 3:
-            unknown_key = ec.generate_private_key(binding.get_curve()).public_key()
-            fields['bppEuiccOtpk'] = unknown_key.public_bytes(serialization.Encoding.X962,
-                                                             serialization.PublicFormat.UncompressedPoint)
+        fields = dict(transactionId=tx, ccRequiredFlag=code is not None)
+        if previous_key is not None:
+            fields['bppEuiccOtpk'] = previous_key
         signed = encode('SmdpSigned2', fields)
         sig = tlv(0x5f37, binding.ecdsa_sign(signed + tlv(0x5f37, session['euiccSignature1'])))
-        hashed = sha256(sha256(b'0102030405').digest() + tx).digest() if sequence != 1 else None
+        hashed = sha256(sha256(code).digest() + tx).digest() if code is not None else None
         request = tlv(0xbf21, signed + sig + (tlv(4, hashed) if hashed else b'') + binding.get_cert_as_der())
         raw = store(request)
         kind, ready = decode('PrepareDownloadResponse', raw)
@@ -371,7 +379,19 @@ def run_cases(directory, curve, icons):
         ok, _ = field(envelope, 0xa0)
         body, _ = field(ok, 0x30)
         verify_signature(card, ready['euiccSignature2'], tlv(0x30, body) + sig)
-        print(f'4.2.10.2.{1 if curve == "NIST" else 2}/{sequence:02} passed ({curve})', flush=True)
+        return result['euiccOtpk']
+
+    for sequence in (1, 2, 3):
+        unknown_key = None
+        if sequence == 3:
+            peer = ec.generate_private_key(binding.get_curve()).public_key()
+            unknown_key = peer.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        prepare_with_cc(b'0102030405' if sequence != 1 else None, unknown_key)
+        passed(f'4.2.10.2.{1 if curve == "NIST" else 2}/{sequence:02}')
+
+    first_key = prepare_with_cc(b'0102030405')
+    prepare_with_cc(b'ABCDEFGHIJ', first_key)
+    passed('5.2.1.2.2/01')
 
     def start_download(*, ctx=None, **package_options):
         package_options.setdefault('proprietary', tlv(0xb8, tlv(6, oid)))
@@ -393,23 +413,20 @@ def run_cases(directory, curve, icons):
     assert last[0] == 0x86
     for segment in prefix:
         assert store(segment) == b''
-    initialize(connection, send)
-    store = RPM['select_isdr'](send)
+    store = reset_card(7)
     query = encode('ProfileInfoListRequest', {'searchCriteria': ('iccid', ICCID)})
     assert decode('ProfileInfoListResponse', store(query)) == ('profileInfoListOk', [])
     assert decode('ListNotificationResponse', store(listing)) == ('notificationMetadataList', [])
-    print(f'4.2.7.2.1/06 passed ({curve})', flush=True)
+    passed('4.2.7.2.1/06')
 
     check_receipt = partial(installation_receipt, card)
-    check_downloads(store, check_receipt, curve, start_download, common, icons)
+    check_downloads(store, check_receipt, curve, start_download, common, icons, passed, mep)
+
 
     def enterprise_terminal():
-        nonlocal store, context
-        initialize(connection, send, terminal_capability=0x27)
-        store = RPM['select_isdr'](send)
-        kind, params = decode('CtxParams1', context)
-        params['deviceInfo']['lpaRspCapability'] = (bytes([0x10]), 4)
-        context = encode('CtxParams1', (kind, params))
+        nonlocal store
+        # §5.7.13: keep the same signed context across both terminal configurations.
+        store = reset_card(0x27)
         return store
 
     def promote_reference(iccid, configuration):
@@ -431,7 +448,7 @@ def run_cases(directory, curve, icons):
         assert not rest
         verify_signature(card, signature, tlv(0xa0, signed) + tlv(0x5f37, proof))
 
-    check_enterprise_downloads(store, enterprise_terminal, start_download, check_receipt, promote_reference, curve, icons)
+    check_enterprise_downloads(store, enterprise_terminal, start_download, check_receipt, promote_reference, passed, icons, mep)
 
 
 def installation_receipt(card, tx, raw, expected_iccid):
@@ -453,7 +470,7 @@ def installation_receipt(card, tx, raw, expected_iccid):
     verify_signature(card, proof, outer[:-len(signature)])
     return data['finalResult']
 
-def check_downloads(store, check_receipt, curve, start_download, common, icons):
+def check_downloads(store, check_receipt, curve, start_download, common, icons, passed, mep):
     query = encode('ProfileInfoListRequest', {'searchCriteria': ('iccid', ICCID),
                                               'tagList': bytes.fromhex('5a4f9f70')})
     notifications = encode('ListNotificationRequest', {})
@@ -503,7 +520,41 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons):
     assert store(segment, (0x6985, 0x6a88)) == b''
     assert decode('ProfileInfoListResponse', store(query)) == ('profileInfoListOk', [])
     assert decode('ListNotificationResponse', store(notifications)) == ('notificationMetadataList', [])
-    print(f'4.2.11.2.4/02 passed ({curve})', flush=True)
+    passed('4.2.11.2.4/02')
+
+    # §4.2.3.2.1: change exactly one field and sign the modified request
+    # with the lab binding key, except for the invalid signature case.
+    generate = es8p.gen_initialiseSecureChannel
+
+    def initial_request(transaction, host, public, card_point, signer):
+        request = generate(transaction, host, public, card_point, signer)
+        if sequence == 1:
+            request['remoteOpId'] = 8
+        elif sequence == 2:
+            proof = request['smdpSign']
+            request['smdpSign'] = bytes([proof[0] ^ 1]) + proof[1:]
+            return request
+        elif sequence == 3:
+            original = request['transactionId']
+            request['transactionId'] = bytes([original[0] ^ 1]) + original[1:]
+        elif sequence == 4:
+            request['controlRefTemplate']['keyType'] = bytes([0x80])
+        signed = es8p.gen_init_sec_chan_signed_part(request) + tlv(0x5f49, card_point)
+        request['smdpSign'] = signer.ecdsa_sign(signed)
+        return request
+
+    for sequence, reason in enumerate((5, 2, 3, 4), 1):
+        with patch.object(es8p, 'gen_initialiseSecureChannel', initial_request):
+            tx, parts = start_download(host_id=b'GSMA SM-XX', store_metadata=encode('StoreMetadataRequest', common))
+        result = check_receipt(tx, store(next(parts)), None)
+        assert result == ('errorResult', {'bppCommandId': 0, 'errorReason': reason}), result
+        passed(f'4.2.3.2.1/{sequence:02}')
+
+    _, parts = start_download(host_id=b'GSMA SM-XX', store_metadata=encode('StoreMetadataRequest', common))
+    init = next(parts)
+    assert store(init) == b'' and store(next(parts)) == b''
+    assert store(init, (0x6985, 0x6a88)) == b''
+    passed('4.2.3.2.1/05')
 
     # Annex G's unknown tag must leave the accepted configureISDP in effect.
     tx, parts = start_download()
@@ -513,12 +564,12 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons):
     assert store(configure) == b''
     assert store(bytes.fromhex('c9050102030405'), 0x6a88) == b''
     finish_download(tx, parts)
-    print(f'4.2.11.2.4/01 passed ({curve})', flush=True)
+    passed('4.2.11.2.4/01')
 
     for sequence in (1, 2):
         tx, parts = start_download(replace_keys=sequence == 2)
         finish_download(tx, parts)
-        print(f'4.2.11.2.{1 if curve == "NIST" else 2}/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.11.2.{1 if curve == "NIST" else 2}/{sequence:02}')
 
     tx, parts = start_download(replacement_test='invalid-size')
     for segment in parts:
@@ -532,7 +583,7 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons):
         raise AssertionError('BPP has no ReplaceSessionKeys segment')
     assert next(parts)[0] == 0xa3
     assert decode('ProfileInfoListResponse', store(query)) == ('profileInfoListOk', [])
-    print(f'4.2.6.2.1/01 passed ({curve}, reason {failure["errorReason"]})', flush=True)
+    passed('4.2.6.2.1/01', f', reason {failure["errorReason"]}')
 
     for sequence, case in enumerate(('session-chain', 'session-mac', 'session-enc'), start=3):
         tx, parts = start_download(replacement_test=case, store_metadata=encode('StoreMetadataRequest', common))
@@ -547,13 +598,13 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons):
         else:
             raise AssertionError('Expected a signed loadProfileElements failure')
         assert decode('ProfileInfoListResponse', store(query)) == ('profileInfoListOk', [])
-        print(f'4.2.7.2.1/{sequence:02} passed ({curve}, reason {failure["errorReason"]})', flush=True)
+        passed(f'4.2.7.2.1/{sequence:02}', f', reason {failure["errorReason"]}')
 
     # SGP.23-1 §4.2.7.2.1/07 changes only the ProfileHeader ICCID.
     other_iccid = bytes.fromhex('989209013254769810f9')
     tx, parts = start_download(header_iccid=other_iccid)
     finish_download(tx, parts)
-    print(f'4.2.7.2.1/07 passed ({curve})', flush=True)
+    passed('4.2.7.2.1/07')
 
     # SGP.26 Variant O uses OID 2.999.10. The limit includes the B8 header.
     oid = tlv(6, bytes.fromhex('88370a'))
@@ -572,7 +623,7 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons):
             assert decode('ProfileInfoListResponse', store(query)) == ('profileInfoListOk', [])
         else:
             finish_download(tx, parts, proprietary)
-        print(f'4.2.4.2.1/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.4.2.1/{sequence:02}')
 
     # The SM-DP+ estimate is advisory. GetProfilesInfo reports the card's own estimate.
     estimate = 1 << 32
@@ -591,7 +642,7 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons):
         tx, parts = start_download(store_metadata=tlv(0xbf25, command_fields + extensions))
         expected = tlv(0xbf2d, tlv(0xa0, tlv(0xe3, response_fields + returned)))
         installed_sizes.append(finish_download(tx, parts, metadata_response=expected))
-        print(f'4.2.5.2.2/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.5.2.2/{sequence:02}')
 
     charge = len(field(stored, 0xbf22)[0])
     assert installed_sizes[0] == installed_sizes[2] == installed_sizes[1] + charge
@@ -617,7 +668,7 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons):
                                             'profilePolicyRules': (bytes([0x20]), 3)}, ICCID)):
         request = encode('StoreMetadataRequest', dict(basic, **override))
         rejected_metadata(request, iccid, 0x86, 5, 13)
-        print(f'4.2.7.2.1/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.7.2.1/{sequence:02}')
 
     basic_fields, _ = field(encode('StoreMetadataRequest', basic), 0xbf25)
     for extension, reason in ((bytes.fromhex('9f810100'), 26), (bytes.fromhex('9f0100'), 1)):
@@ -652,12 +703,12 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons):
 
 
     jpeg = (icons / 'ICON_JPG.jpg' if icons else TOOLS.parent / 'fixtures/rsp/metadata.jpg').read_bytes()
-    check_store_metadata(store, start_download, check_receipt, curve, basic, common, jpeg)
-    check_group_identifiers(store, start_download, check_receipt, curve, basic)
-    check_nai_download(store, start_download, check_receipt, curve, common, icons)
+    check_store_metadata(store, start_download, check_receipt, passed, basic, common, jpeg, mep)
+    check_group_identifiers(store, start_download, check_receipt, passed, basic)
+    check_nai_download(store, start_download, check_receipt, passed, common, icons)
 
 
-def check_group_identifiers(store, start_download, check_receipt, curve, profile1):
+def check_group_identifiers(store, start_download, check_receipt, passed, profile1):
     iccid9 = bytes.fromhex('989209012143658776f5')
     profile9 = dict(iccid=iccid9, serviceProviderName='SP Name 9', profileName='Operational Profile Name 9')
     package9 = make_operational_package(9, iccid9, bytes.fromhex('082999984365870921'))
@@ -698,10 +749,10 @@ def check_group_identifiers(store, start_download, check_receipt, curve, profile
         if sequence == 8:
             reset = encode('EuiccMemoryResetRequest', {'resetOptions': (bytes([0x80]), 1)})
             assert decode('EuiccMemoryResetResponse', store(reset))['resetResult'] == 0
-        print(f'4.2.7.2.1/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.7.2.1/{sequence:02}')
 
 
-def check_nai_download(store, start_download, check_receipt, curve, common, icons):
+def check_nai_download(store, start_download, check_receipt, passed, common, icons):
     iccid = bytes.fromhex('98109909002143658779')
     package = make_operational_package(10, iccid, None)
     metadata = dict(common, iccid=iccid, profileName='Operational Profile Name 10')
@@ -741,11 +792,11 @@ def check_nai_download(store, start_download, check_receipt, curve, common, icon
         else:
             assert result == ('errorResult', {'bppCommandId': 5, 'errorReason': 13}), result
         assert decode('ProfileInfoListResponse', store(query)) == ('profileInfoListOk', [])
-        print(f'4.2.7.2.1/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.7.2.1/{sequence:02}')
 
 
-def check_store_metadata(store, start_download, check_receipt, curve, basic, common, jpeg):
-    """SGP.23-1 §4.2.5.2.1. Each new order starts on an empty single-port card."""
+def check_store_metadata(store, start_download, check_receipt, passed, basic, common, jpeg, mep):
+    """SGP.23-1 §4.2.5.2.1. Each new order starts on an empty card."""
     owner = common['profileOwner']
     notifications = common['notificationConfigurationInfo']
     ppr1, ppr2, both = (b'\x40', 2), (b'\x20', 3), (b'\x60', 3)
@@ -780,6 +831,8 @@ def check_store_metadata(store, start_download, check_receipt, curve, basic, com
     ]
     empty = ('profileInfoListOk', [])
     for sequence, fields in enumerate(cases, 1):
+        if mep and sequence in (1, 5):
+            continue  # PPR1 is SEP-only.
         assert decode('ProfileInfoListResponse', store(listing)) == empty
         tx, segments = start(fields)
         *prefix, last = segments
@@ -796,11 +849,11 @@ def check_store_metadata(store, start_download, check_receipt, curve, basic, com
         if 'profileOwner' not in fields and 'profileOwner' in actual:
             expected['profileOwner'] = owner
         assert actual == expected, (sequence, actual, expected)
-        print(f'4.2.5.2.1/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.5.2.1/{sequence:02}')
         if sequence == 6:
             check_rejection(fields, 9)
             assert decode('ProfileInfoListResponse', store(listing)) == (kind, profiles)
-            print(f'4.2.5.2.1/07 passed ({curve})', flush=True)
+            passed('4.2.5.2.1/07')
         reset = encode('EuiccMemoryResetRequest', {'resetOptions': (b'\x80', 1)})
         assert decode('EuiccMemoryResetResponse', store(reset))['resetResult'] == 0
 
@@ -808,7 +861,7 @@ def check_store_metadata(store, start_download, check_receipt, curve, basic, com
                              (9, dict(basic, profilePolicyRules=ppr2, profileOwner={'mccMnc': bytes.fromhex('92f9ee')}))]:
         check_rejection(fields, 15)
         assert decode('ProfileInfoListResponse', store(listing)) == empty
-        print(f'4.2.5.2.1/{sequence:02} passed ({curve})', flush=True)
+        passed(f'4.2.5.2.1/{sequence:02}')
 
 
 def main():

@@ -69,7 +69,7 @@ enum CardOperation {
         id: u64,
         t0: bool,
         classes: Classes,
-        command: Vec<u8>,
+        command: zeroize::Zeroizing<Vec<u8>>,
         cancelled: Arc<AtomicBool>,
     },
     Delivered(Vec<u8>),
@@ -189,7 +189,7 @@ impl CardPort {
                     id,
                     t0: reader.protocol == 0,
                     classes,
-                    command: command.to_vec(),
+                    command: zeroize::Zeroizing::new(command.to_vec()),
                 });
                 Ok(Vec::new())
             },
@@ -386,7 +386,11 @@ fn event_loop(
     }
 }
 
-pub(super) fn run(mut stream: TcpStream, card: &mut (impl ReaderCard + Send)) -> io::Result<()> {
+pub(super) fn run(
+    mut stream: TcpStream,
+    card: &mut (impl ReaderCard + Send),
+    pin: Option<Arc<crate::ReaderPin>>,
+) -> io::Result<()> {
     let mut input = stream.try_clone()?;
     thread::scope(|scope| {
         let (send, events) = mpsc::channel();
@@ -424,6 +428,7 @@ pub(super) fn run(mut stream: TcpStream, card: &mut (impl ReaderCard + Send)) ->
             next_id: 0,
             pending: None,
         });
+        reader.pin = pin;
         let result = event_loop(&mut stream, &mut reader, events, next);
         let _ = stream.shutdown(Shutdown::Both);
         if reader.activation.is_none() && reader.card.pending.is_some() {
@@ -523,7 +528,7 @@ mod tests {
                 id: 1,
                 t0: true,
                 classes: Default::default(),
-                command: vec![0, 0xa4, 0, 0, 1, 0, 1],
+                command: vec![0, 0xa4, 0, 0, 1, 0, 1].into(),
                 cancelled,
             })
             .unwrap();
@@ -607,7 +612,7 @@ mod tests {
                 id,
                 t0: false,
                 classes: Classes::default(),
-                command: vec![0, 0x84, 0, 0, 8],
+                command: vec![0, 0x84, 0, 0, 8].into(),
                 cancelled: Arc::new(AtomicBool::new(cancelled)),
             })
             .unwrap();

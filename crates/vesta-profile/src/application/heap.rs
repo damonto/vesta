@@ -109,6 +109,13 @@ impl Heap<'_> {
             FieldType::PredecrementPin => MethodType::PredecrementPin,
             FieldType::Resources => MethodType::Resources,
             FieldType::Checksum => MethodType::Checksum,
+            FieldType::Digest if self.engines.get(index).is_some_and(Engine::initializable) => {
+                MethodType::Helper(
+                    self.interfaces
+                        .initialized_digest_class()
+                        .ok_or(Error::Encoding)?,
+                )
+            }
             FieldType::Digest => MethodType::Digest,
             FieldType::RandomData => MethodType::RandomData,
             _ => return Err(Error::Encoding),
@@ -209,8 +216,16 @@ impl Heap<'_> {
                     pending.push(Node::Array(index));
                 }
             } else if ty.is_engine() {
-                if self.engines.get(index).is_none_or(|e| e.field_type() != ty) {
+                let engine = self.engines.get(index).ok_or(Error::Encoding)?;
+                if engine.field_type() != ty {
                     return Err(Error::Encoding);
+                }
+                if let FieldType::Helper(class) = declared {
+                    if Some(class) != self.interfaces.initialized_digest_class()
+                        || !engine.initializable()
+                    {
+                        return Err(Error::Encoding);
+                    }
                 }
                 map.engines.mark(index)?;
             } else if ty.is_pin() {
@@ -424,7 +439,7 @@ impl HeapMap {
         let new = slots.0[old as usize - 1];
         if matches!(declared, FieldType::Object | FieldType::Interface(_)) {
             pack_object(ty, new).expect("compaction only decreases indices")
-        } else if declared.allows_object_index() && ty == FieldType::Object {
+        } else if word < 0 {
             -new
         } else {
             new

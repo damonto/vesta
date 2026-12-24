@@ -309,14 +309,6 @@ impl Servers {
                 .any(|server| server.role == ServerRole::Discovery)
     }
 
-    pub fn has_v3_chain(&self) -> bool {
-        self.trust_presented_chains
-            || self
-                .peers
-                .iter()
-                .any(|server| !server.chain.issuers.is_empty())
-    }
-
     pub fn authenticate(
         &self,
         address: &[u8],

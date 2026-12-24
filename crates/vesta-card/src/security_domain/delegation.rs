@@ -21,7 +21,13 @@ pub(super) struct Authorities<'a> {
 
 impl<'a> Authorities<'a> {
     pub(super) fn resolve(profile: &'a CardProfile, actor: &SecurityDomain<'_>) -> Result<Self> {
-        if !delegated(actor) || actor.life_cycle != 15 || actor.conflicting_management_privileges()
+        if !(delegated(actor)
+            || actor
+                .privileges
+                .get(1)
+                .is_some_and(|flags| flags & 0x40 != 0))
+            || actor.life_cycle != 15
+            || actor.conflicting_management_privileges()
         {
             return Err(SECURITY);
         }

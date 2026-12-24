@@ -959,6 +959,10 @@ impl Program {
                                     owner: MethodType::This,
                                     dispatch: EqualsDispatch::Super,
                                 },
+                                None if native == Some(5) => Op::AppletShareable {
+                                    receiver: MethodType::This,
+                                    virtual_call: false,
+                                },
                                 None if matches!(native, Some(4 | 6)) => {
                                     Op::Call([3, native.ok_or(Error::Encoding)?])
                                 }
@@ -992,6 +996,12 @@ impl Program {
                             Op::Equals {
                                 owner,
                                 dispatch: EqualsDispatch::Super,
+                            }
+                        }
+                        [4, hi, lo, 5] if u16::from_be_bytes([hi, lo]) == class_offset => {
+                            Op::AppletShareable {
+                                receiver: MethodType::This,
+                                virtual_call: false,
                             }
                         }
                         [4, hi, lo, token @ (4 | 6)]
@@ -1190,6 +1200,20 @@ impl Program {
                             dispatch: EqualsDispatch::Virtual {
                                 applet: override_method,
                             },
+                        }
+                    } else if (opcode, kind, package, class, token) == (0x8d, 6, framework, 3, 1) {
+                        Op::AppletInstall
+                    } else if (opcode, kind) == (0x8b, 3)
+                        && (local || (package == framework && class == 3))
+                        && applet_callback == Some(5)
+                    {
+                        Op::AppletShareable {
+                            receiver: if local {
+                                MethodType::This
+                            } else {
+                                MethodType::Applet
+                            },
+                            virtual_call: true,
                         }
                     } else if (opcode, kind, package, class, token) == (0x8d, 6, framework, 3, 2) {
                         Op::ReselectingApplet
@@ -1595,12 +1619,16 @@ impl Program {
                                 },
                                 token,
                             ),
-                            (0x8d, 6, 11, 2) | (0x8d, 6, 22, 0) => {
-                                let result_class = if class == 11 { 26 } else { 22 };
-                                Op::UnavailableCryptoFactory {
-                                    result: u16::from_be_bytes([package, result_class]),
-                                }
-                            }
+                            (0x8d, 6, 11, 2) => Op::Security(
+                                SecurityMethod::NewInitializedDigest(u16::from_be_bytes([
+                                    package, 26,
+                                ])),
+                                None,
+                                (owner_class, token),
+                            ),
+                            (0x8d, 6, 22, 0) => Op::UnavailableCryptoFactory {
+                                result: owner_class,
+                            },
                             (_, _, 15 | 33, _) => Op::Signature(
                                 u16::from_be_bytes([package, class]),
                                 signature::Method::resolve(opcode, kind, token, class == 33)?,

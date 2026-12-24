@@ -185,6 +185,13 @@ def verify_v3_server_cases(connection, lab, variant):
         authenticate(connection, lab, variant, lab, variant, context)
         print(f'4.2.18.2.9/{number:02} passed (SM-DP+ {variant})', flush=True)
 
+    for number in range(1, 9):
+        store, _, info, _ = start_authentication(connection, lab, variant, lab)
+        verify_v3_server_error(store, info, lab, variant, number)
+
+
+def verify_v3_server_error(store, info, lab, variant, sequence):
+    index = 'ABC'.index(variant)
     fixtures = TOOLS.parent / 'fixtures/standards/SGP.26_v3.0.2-2026_files_v2.zip'
     with ZipFile(fixtures) as archive:
         prefix = f'/Invalid Test Cases/Variant {variant}/SM-DP+/SM_DPauth/'
@@ -209,25 +216,24 @@ def verify_v3_server_cases(connection, lab, variant):
         ('no session', 4, auth, None),
         ('invalid certificate for RPM', 1, auth, bad_cert),
     ]
-    for sequence, (case, code, signer, cert) in enumerate(cases, 1):
-        store, _, info, chain = start_authentication(connection, lab, variant, lab)
-        kid = chain.root_cert_id
-        assert kid == info['euiccCiPKIdListForSigningV3'][0] == info['euiccCiPKIdListForVerification'][0]
-        echo = os.urandom(16) if case == 'no session' else get_challenge(store)
-        if case == 'challenge mismatch':
-            echo = bytes([echo[0] ^ 1]) + echo[1:]
-        if case == 'unknown CI':
-            kid = bytes([kid[0] ^ 1]) + kid[1:]
-            assert kid not in info['euiccCiPKIdListForSigningV3']
-        rpm = case == 'invalid certificate for RPM'
-        context = device_context(rpm=rpm, iccid=bytes.fromhex('989209012143658709f5') if rpm else None)
-        fields, request = server_request(info['highestSvn'], kid, echo, context, (signer, issuers, crls),
-                                         certificate=cert)
-        kind, error = rsp.asn1_v3.decode('AuthenticateServerResponse', store(request))
-        assert kind == 'authenticateResponseError' and error['authenticateErrorCode'] == code, (case, kind, error)
-        if case != 'no session':
-            assert error['transactionId'] == fields['transactionId']
-        print(f'4.2.18.2.{10 + index}/{sequence:02} passed (SM-DP+ {variant}, {case}, error {code})', flush=True)
+    case, code, signer, cert = cases[sequence - 1]
+    kid = CertificateSet(RPM['certificate'](lab / 'identity', 'ci.der')).root_cert_id
+    assert kid == info['euiccCiPKIdListForSigningV3'][0] == info['euiccCiPKIdListForVerification'][0]
+    echo = os.urandom(16) if case == 'no session' else get_challenge(store)
+    if case == 'challenge mismatch':
+        echo = bytes([echo[0] ^ 1]) + echo[1:]
+    if case == 'unknown CI':
+        kid = bytes([kid[0] ^ 1]) + kid[1:]
+        assert kid not in info['euiccCiPKIdListForSigningV3']
+    rpm = case == 'invalid certificate for RPM'
+    context = device_context(rpm=rpm, iccid=bytes.fromhex('989209012143658709f5') if rpm else None)
+    fields, request = server_request(info['highestSvn'], kid, echo, context, (signer, issuers, crls),
+                                     certificate=cert)
+    kind, error = rsp.asn1_v3.decode('AuthenticateServerResponse', store(request))
+    assert kind == 'authenticateResponseError' and error['authenticateErrorCode'] == code, (case, kind, error)
+    if case != 'no session':
+        assert error['transactionId'] == fields['transactionId']
+    print(f'4.2.18.2.{10 + index}/{sequence:02} passed (SM-DP+ {variant}, {case}, error {code})', flush=True)
 
 
 def trusted_identity(lab, card, identity, roots):

@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 from pySim.esim.rsp import asn1_v3
 from pySim.esim.x509_cert import CertAndPrivkey, CertificateSet
-from sgp23 import fetch_refresh, initialize, proactive_response
+from sgp23 import fetch_refresh, initialize, make_operational_package, proactive_response
 from sgp23_fixtures import profile_icon
 import sgp23_mep as mep
 
@@ -42,6 +42,30 @@ def credential(certs, role):
 
 def install(store, number, certs, identity, icons, eid):
     address, iccid = addresses[number - 1], iccids[number - 1]
+    metadata = operational_metadata(number, iccid, icons)
+    return install_order(store, number, certs, identity, eid, address, metadata)
+
+
+def operational_metadata(number, iccid, icons, *, events=0xf0, recipient=None):
+    metadata = {
+        'iccid': iccid, 'serviceProviderName': f'SP Name {number}', 'profileName': f'Operational Profile Name {number}',
+        'iconType': 1, 'icon': profile_icon(icons, number),
+        'profileOwner': {'mccMnc': bytes.fromhex('92f918' if number == 1 else '92f928')},
+    }
+    if number == 4:
+        metadata.update(profileOwner={'mccMnc': bytes.fromhex('92f948')},
+                        profilePolicyRules=(bytes([0x40]), 2))
+        recipient = 'testsmdpplus4.example.com'
+    if number == 3:
+        metadata['profilePolicyRules'] = (bytes([0x20]), 3)
+    else:
+        metadata['notificationConfigurationInfo'] = [
+            {'profileManagementOperation': notifications['bit_string'](events),
+             'notificationAddress': recipient or addresses[number - 1]}]
+    return asn1_v3.encode('StoreMetadataRequest', metadata)
+
+
+def prepare_order(store, certs, identity, address, *, during_auth=None):
     chain = CertificateSet(rpm['certificate'](identity, 'ci.der'))
     info = asn1_v3.decode('EUICCInfo1', store(tlv(0xbf20, b'')))
     assert 'euiccCiPKIdListForSigningV3' not in info
@@ -52,6 +76,8 @@ def install(store, number, certs, identity, icons, eid):
     fields, request = auth['server_request'](info['highestSvn'], chain.root_cert_id, auth['get_challenge'](store),
                                             ctx, credentials, address=address, legacy=True)
     reply = auth['verify_authentication'](store(request), fields, ctx, chain, identity)
+    if during_auth:
+        during_auth()
     tx = fields['transactionId']
     binding = credential(certs, 'pb')
     signed = asn1_v3.encode('SmdpSigned2', {'transactionId': tx, 'ccRequiredFlag': False})
@@ -62,21 +88,30 @@ def install(store, number, certs, identity, icons, eid):
     signed2 = field(field(field(raw, 0xbf21)[0], 0xa0)[0], 0x30)[0]
     packages['verify_signature'](rpm['certificate'](identity, 'euicc.der').public_key(),
                                  ready['euiccSignature2'], tlv(0x30, signed2) + proof)
-    metadata = asn1_v3.encode('StoreMetadataRequest', {
-        'iccid': iccid, 'serviceProviderName': f'SP Name {number}', 'profileName': f'Operational Profile Name {number}',
-        'iconType': 1, 'icon': profile_icon(icons, number),
-        'profileOwner': {'mccMnc': bytes.fromhex('92f918' if number == 1 else '92f928')},
-        'notificationConfigurationInfo': [{'profileManagementOperation': (bytes([0xf0]), 4),
-                                          'notificationAddress': address}],
-    })
-    package = (FIXTURES / f'rsp/sgp23-operational{number}.der').read_bytes()
-    segments = packages['bpp_segments'](tx, ready['euiccSigned2']['euiccOtpk'], bytes.fromhex(eid),
-                                        binding, host_id=b'GSMA SM-XX', package=package, store_metadata=metadata)
+    return tx, ready['euiccSigned2']['euiccOtpk'], binding
+
+
+def install_order(store, number, certs, identity, eid, address, metadata, proprietary=b'', *, reject_ppr=False):
+    tx, point, binding = prepare_order(store, certs, identity, address)
+    if number == 4:
+        wire, imsi = map(bytes.fromhex, tool('check-additional-rat.py')['IDENTITIES'][4])
+        package = make_operational_package(number, wire, imsi)
+    else:
+        package = (FIXTURES / f'rsp/sgp23-operational{number}.der').read_bytes()
+    segments = packages['bpp_segments'](tx, point, bytes.fromhex(eid),
+                                        binding, host_id=b'GSMA SM-XX', package=package,
+                                        store_metadata=metadata, proprietary=proprietary)
     for segment in segments:
         if receipt := store(segment):
             break
     else:
         raise AssertionError('missing installation result')
+    if reject_ppr:
+        assert segment[0] == 0x88 and number == 4
+        result = packages['installation_receipt'](rpm['certificate'](identity, 'euicc.der').public_key(),
+                                                  tx, receipt, wire)
+        assert result == ('errorResult', {'bppCommandId': 2, 'errorReason': 15}), result
+        return
     assert next(segments, None) is None
     verify_notification(receipt, identity, True)
     data = asn1_v3.decode('ProfileInstallationResult', receipt)['profileInstallationResultData']
@@ -127,9 +162,9 @@ def acknowledge(store, numbers):
     notifications['list_local'](store, [])
 
 
-def initialize_ports(send, mode):
+def initialize_ports(send, mode, *, capability=7):
     if mode == 'sep':
-        initialize(None, send, reset=False)
+        initialize(None, send, reset=False, terminal_capability=capability)
         return
     highest = 1 if mode == 'b' else 2
     # §2.2.3.2 proposes LSI 3 and the modes in A1/A2/B order.
@@ -138,15 +173,20 @@ def initialize_ports(send, mode):
     assert response == bytes([0x80, 1, highest, 0x90, 2, number, number, 0x91, 1, 2]), response.hex()
     for port in range(highest + 1):
         mep.select_port(send, port)
-        initialize(None, send, mep.TERMINAL, reset=False)
+        initialize(None, send, mep.TERMINAL, reset=False, terminal_capability=capability)
     mep.select_port(send, 0)
 
 
-def run(args, work, mode):
+def prepare_second_server(lab, work):
     identity = work / 'identity'
-    shutil.copytree(args.lab / 'identity', identity)
+    shutil.copytree(lab / 'identity', identity)
     with ZipFile(TOOLS.parent / 'fixtures/standards/SGP.26_v3.0.2-2026_files_v2.zip') as archive:
-        notifications['prepare_server'](args.lab, work / 'dp2', 1, identity, archive)
+        notifications['prepare_server'](lab, work / 'dp2', 1, identity, archive)
+    return identity
+
+
+def run(args, work, mode):
+    identity = prepare_second_server(args.lab, work)
     reader = tool('check-annex-k-download.py')['card_reader']
     linux = tool('check-linux.py')
     db = work / 'card.db'

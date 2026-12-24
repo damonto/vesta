@@ -261,9 +261,9 @@ impl ScalarMethod {
                     | Op::InvokeDependencyStatic(..)
                     | Op::InvokeDependencySuper(..)
                     | Op::InvokeDependencyVirtual(..)
+                    | Op::GetShareable(_)
                     | Op::NewReferenceArray(_)
                     | Op::ConstructEmptyHelper(_)
-                    | Op::DelegateLibraryConstructor { .. }
                     | Op::Field { .. } => return false,
                     Op::TypeCheck { target, .. } if needs_class_binding(target) => return false,
                     Op::Return(Some(ty)) if needs_class_binding(ty) => return false,
@@ -347,10 +347,6 @@ impl ScalarMethod {
             Reference { array: true, class } if *class == u16::from_be_bytes([java_lang, 0]) => {
                 Ok(MethodType::ObjectArray)
             }
-            Reference {
-                array: false,
-                class,
-            } if class.to_be_bytes()[0] == java_lang => Err(Error::Unsupported),
             Reference { array, class } => {
                 let component = local_types
                     .and_then(|types| types.get(class))
@@ -420,14 +416,11 @@ impl ScalarMethod {
             interface_ids,
         } = fields;
         let constructor = matches!(signature.invocation, Invocation::HelperConstructor(_));
-        let object_method = signature.uses_object_references()
-            || image.is_some_and(|fields| {
-                fields
-                    .fields
-                    .iter()
-                    .any(|(_, ty)| *ty == FieldType::ObjectArray)
-            });
         let mut interfaces = InterfaceTable {
+            framework,
+            java_lang: Some(java_lang),
+            io_exception_class: java_io.map(|p| u16::from_be_bytes([p, 0])),
+            shareable: framework.map_or(u16::MAX, |p| u16::from_be_bytes([p, 2])),
             library_resources: resources,
             local_virtual_methods: library_dependencies
                 .and_then(|deps| deps.local_virtual_methods.clone()),
@@ -436,7 +429,6 @@ impl ScalarMethod {
         if let Some(parent) = library_parent {
             interfaces.helper_parents.insert(owner, parent);
         } else if lang_parent != 0 {
-            interfaces.java_lang = Some(java_lang);
             interfaces
                 .helper_parents
                 .insert(owner, u16::from_be_bytes([java_lang, lang_parent]));
@@ -453,6 +445,17 @@ impl ScalarMethod {
                     None
                 }
             });
+        let imports = Imports {
+            framework: framework.unwrap_or(0),
+            library_dependencies,
+            java_io,
+            java_lang: Some(java_lang),
+            external_classes,
+            external_interfaces,
+            scalar_int,
+            interfaces: interface_ids,
+            ..Default::default()
+        };
         let imported_components = pool.iter().filter_map(|entry| {
             let &[1, package, token, 0] = entry else {
                 return None;
@@ -461,8 +464,10 @@ impl ScalarMethod {
             (external_classes.binary_search(&id).is_ok()
                 || ImportedInterface::find(external_interfaces, id).is_some()
                 || (ancestry.is_some()
-                    && (package < 0x80 || (package == java_lang && (1..=11).contains(&token)))))
-            .then_some(id)
+                    && (package < 0x80
+                        || package == java_lang && token <= 11
+                        || Some(package) == framework)))
+                .then_some(id)
         });
         let field_components = image
             .into_iter()
@@ -475,20 +480,10 @@ impl ScalarMethod {
             .chain(imported_components)
             .chain(field_components)
         {
-            let component = if interface_ids.binary_search(&class).is_ok()
-                || ImportedInterface::find(external_interfaces, class).is_some()
-            {
-                MethodType::Interface(class)
-            } else {
-                MethodType::Helper(class)
-            };
+            let component = imports.reference_type(class, u16::MAX)?;
             interfaces.array_components.insert(class, component);
         }
-        let has_ancestry = ancestry.is_some();
-        if has_ancestry {
-            interfaces.java_lang = Some(java_lang);
-            interfaces.library_ancestry = ancestry;
-        }
+        interfaces.library_ancestry = ancestry;
         let typed_arrays = !interfaces.array_components.is_empty();
         let mut helper_fields = BTreeMap::new();
         if let Some(classes) = imported_classes {
@@ -500,25 +495,10 @@ impl ScalarMethod {
                 helper_fields.insert(id, class.fields.clone());
             }
         }
-        let class_method = signature.invocation != Invocation::Static
-            && matches!(signature.arguments.first(),Some(MethodType::Helper(id)) if *id == owner)
-            || signature
-                .arguments
-                .iter()
-                .skip(usize::from(signature.invocation != Invocation::Static))
-                .chain(signature.result.iter())
-                .any(needs_class_binding);
-        let (class_offset, field_types) = match signature.invocation {
-            _ if constructor || class_method || library_parent.is_some() => {
-                helper_fields.insert(owner, instance.to_vec());
-                interfaces
-                    .helper_field_ranges
-                    .insert(owner, inherited_slots..instance.len());
-                (u16::MAX, Some(instance))
-            }
-            Invocation::HelperVirtual(owner, _) => (owner, Some(instance)),
-            _ => (0, None),
-        };
+        helper_fields.insert(owner, instance.to_vec());
+        interfaces
+            .helper_field_ranges
+            .insert(owner, inherited_slots..instance.len());
         interfaces.include_library_interfaces();
         let mut program = Program::link_with_locations(
             Entry::Method(signature.clone()),
@@ -528,24 +508,10 @@ impl ScalarMethod {
                 interfaces: &Shared::new(interfaces),
                 helper_fields: &helper_fields,
                 pool,
-                imports: Imports {
-                    framework: framework.unwrap_or(0),
-                    library_dependencies,
-                    java_io,
-                    java_lang: (has_ancestry
-                        || constructor
-                        || object_method
-                        || !body.handlers.is_empty())
-                    .then_some(java_lang),
-                    external_classes,
-                    external_interfaces,
-                    scalar_int,
-                    interfaces: interface_ids,
-                    ..Default::default()
-                },
-                class_offset,
+                imports,
+                class_offset: u16::MAX, // An executable library has no applet class.
                 field_count: u8::try_from(instance.len()).map_err(|_| Error::Encoding)?,
-                field_types,
+                field_types: Some(instance),
                 static_fields: image.map_or(&[], |i| i.fields.as_slice()),
                 internal_methods: methods,
                 constructor_offset: None,
@@ -574,37 +540,13 @@ impl ScalarMethod {
                 };
             }
         }
-        let virtual_method = matches!(signature.invocation, Invocation::HelperVirtual(..));
-        let class_fields = class_method || library_parent.is_some();
         let supported = |op: &Op| match op {
-            Op::NewReferenceArray(_)
-            | Op::TypeCheck {
-                target: MethodType::TypedArray(_),
-                ..
-            } => typed_arrays,
-            Op::TypeCheck {
-                target: MethodType::Helper(class),
-                ..
-            } => library_dependencies.is_some_and(|deps| deps.allocations.contains_key(class)),
-            Op::TypeCheck {
-                target:
-                    MethodType::BooleanArray
-                    | MethodType::Buffer
-                    | MethodType::ShortArray
-                    | MethodType::IntArray
-                    | MethodType::ObjectArray
-                    | MethodType::Object,
-                ..
-            } => true,
+            Op::NewReferenceArray(_) => typed_arrays,
             Op::Field {
                 owner: MethodType::Helper(_),
                 ..
-            } => class_fields || constructor,
-            Op::Field {
-                owner: MethodType::This,
-                implicit,
-                ..
-            } => *implicit || virtual_method,
+            }
+            | Op::TypeCheck { .. } => true,
             Op::ConstructEmptyHelper(_) => constructor,
             Op::ArrayLength
             | Op::ByteLoad
@@ -613,9 +555,21 @@ impl ScalarMethod {
                 kind: ArrayKind::Reference | ArrayKind::Short | ArrayKind::Int,
                 ..
             }
-            | Op::NewArray {
-                transient: false, ..
-            }
+            | Op::NewArray { .. }
+            | Op::AppletInstall
+            | Op::AppletShareable { .. }
+            | Op::VirtualApplet { .. }
+            | Op::Call([8 | 10 | 16, _])
+            | Op::Raise(_)
+            | Op::FrameworkReason { .. }
+            | Op::InBlockSize
+            | Op::OutBlockSize
+            | Op::Protocol
+            | Op::WaitExtension
+            | Op::CurrentApdu
+            | Op::GetShareable(_)
+            | Op::CurrentBuffer
+            | Op::ClaChannel
             | Op::Null
             | Op::Push(_)
             | Op::Integer(_)
@@ -649,22 +603,7 @@ impl ScalarMethod {
         if !program.ops.iter().all(supported) {
             return Err(Error::Unsupported);
         }
-        // The verifier used the provider's field layout. The caller holds the
-        // actual instance on its object heap, including for a local subclass.
-        for op in &mut program.ops {
-            if let Op::Field { owner, .. } = op {
-                if !class_fields {
-                    *owner = MethodType::Object;
-                }
-            } else if let Op::InvokeInternal(target, sig) = op {
-                if matches!(sig.invocation, Invocation::HelperConstructor(_)) {
-                    *op = Op::DelegateLibraryConstructor {
-                        target: *target,
-                        arguments: sig.arguments.len(),
-                    };
-                }
-            }
-        }
+        program.peer_callable = program.ops.iter().all(super::shareable::peer_instruction);
         Ok(program)
     }
 }

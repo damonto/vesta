@@ -67,9 +67,30 @@ fn derive(key: &[u8], label: u8, output: &mut [u8], context: &[u8]) -> Result<()
     Ok(())
 }
 
+pub(crate) struct DataEncryptionKey {
+    bytes: Zeroizing<Vec<u8>>,
+    usage: u8,
+}
+
+impl DataEncryptionKey {
+    pub(crate) fn new(bytes: &[u8], usage: u8) -> Self {
+        Self {
+            bytes: Zeroizing::new(bytes.to_vec()),
+            usage,
+        }
+    }
+
+    fn for_operation(&self, encrypt: bool) -> Result<&[u8]> {
+        let direction = if encrypt { 0x80 } else { 0x40 };
+        (self.usage & direction != 0)
+            .then_some(&self.bytes[..])
+            .ok_or(Sw::CONDITIONS)
+    }
+}
+
 pub struct Session {
     version: u8,
-    dek: Zeroizing<Vec<u8>>,
+    dek: DataEncryptionKey,
     mac: Zeroizing<Vec<u8>>,
     enc: Zeroizing<Vec<u8>>,
     chain: [u8; 16],
@@ -80,9 +101,37 @@ pub struct Session {
     option: u8,
     rmac: Zeroizing<Vec<u8>>,
     base_level: Option<u8>,
+    scp11: Option<(bool, Option<Vec<u8>>)>,
 }
 
 impl Session {
+    pub(crate) fn from_scp11(
+        keys: [Zeroizing<Vec<u8>>; 3],
+        dek: DataEncryptionKey,
+        receipt: [u8; 16],
+        width: usize,
+        level: u8,
+        scp11c: bool,
+        rules: Option<Vec<u8>>,
+    ) -> Self {
+        let [enc, mac, rmac] = keys;
+        Self {
+            version: 0,
+            dek,
+            mac,
+            enc,
+            rmac,
+            chain: receipt,
+            mac_len: width,
+            host_proof: None,
+            security_level: level,
+            counter: 0,
+            option: 0,
+            base_level: None,
+            scp11: Some((scp11c, rules)),
+        }
+    }
+
     pub fn begin(version: u8, keys: [&[u8]; 3], host: &[u8]) -> Result<(Self, Vec<u8>)> {
         Self::begin_with_option(version, keys, host, u8::from(host.len() == 16))
     }
@@ -150,7 +199,7 @@ impl Session {
         Ok((
             Self {
                 version,
-                dek: Zeroizing::new(kdek.into()),
+                dek: DataEncryptionKey::new(kdek, 0xc8),
                 mac,
                 enc,
                 chain: [0; 16],
@@ -161,6 +210,7 @@ impl Session {
                 option,
                 rmac,
                 base_level: None,
+                scp11: None,
             },
             reply,
         ))
@@ -190,6 +240,40 @@ impl Session {
 }
 
 impl AraManagement for Session {
+    fn is_scp11c(&self) -> bool {
+        matches!(self.scp11, Some((true, _)))
+    }
+
+    fn authorize_domain_command(
+        &self,
+        profile: &vesta_card::CardProfile,
+        aid: &[u8],
+        header: [u8; 4],
+        clear: &[u8],
+        recipient: Option<&[u8]>,
+    ) -> Result<()> {
+        if self.security_level & 0x40 != 0 {
+            let (scp11c, rules) = self.scp11.as_ref().ok_or(Sw::CONDITIONS)?;
+            if !scp11c {
+                // Single-byte SCP11 v1.3 options enable BF20 only for SCP11c.
+                // Token-verified content management has its own authorization path.
+                if matches!(header[1], 0xd8 | 0xe2 | 0xe4 | 0xe6 | 0xe8 | 0xf0 | 0xf2) {
+                    return Err(Sw(0x6982));
+                }
+                return Ok(());
+            }
+            return crate::rsp::scp11_cert::authorize(
+                rules.as_deref(),
+                profile,
+                aid,
+                header,
+                clear,
+                recipient,
+            );
+        }
+        Ok(())
+    }
+
     fn command_mac_len(&self) -> usize {
         self.mac_len
     }
@@ -205,6 +289,9 @@ impl AraManagement for Session {
         p2: u8,
         data: &[u8],
     ) -> Result<Vec<u8>> {
+        if self.scp11.is_some() {
+            return Err(Sw::CONDITIONS);
+        }
         let current = self.security_level;
         let next = match (ins, p1, p2) {
             (0x7a, 0x10 | 0x30, 1) => {
@@ -261,9 +348,14 @@ impl AraManagement for Session {
         width: usize,
         keys: &mut [u8],
     ) -> Result<[u8; 9]> {
-        if self.security_level & 0x81 != 0x81 || (version != 0 && version != self.version) {
+        // PUT KEY P1 names the target SCP03 keys independently of SCP11a's ECKA key.
+        if self.security_level & 0x81 != 0x81
+            || self.is_scp11c()
+            || (self.scp11.is_none() && version != 0 && version != self.version)
+        {
             return Err(Sw(0x6982));
         }
+        let dek = self.dek.for_operation(false)?;
         let (&new_version, mut fields) = fields.split_first().ok_or(Sw::DATA)?;
         if !(0x30..=0x3f).contains(&new_version)
             || !matches!(width, 16 | 24 | 32)
@@ -297,7 +389,7 @@ impl AraManagement for Session {
                 return Err(Sw::DATA);
             };
             *check = [*a, *b, *c];
-            unwrap_aes_component(&self.dek, encrypted, check, key)?;
+            unwrap_aes_component(dek, encrypted, check, key)?;
             fields = next;
         }
         if !fields.is_empty() {
@@ -323,9 +415,10 @@ impl AraManagement for Session {
     }
 
     fn sensitive_data(&self, data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
-        if self.host_proof.is_some() || self.security_level & 0x80 == 0 {
+        if self.host_proof.is_some() || self.security_level & 0xc0 == 0 {
             return Err(Sw::CONDITIONS);
         }
+        let dek = self.dek.for_operation(encrypt)?;
         // Amendment D §6.2.8: padding for application data is application specific.
         if data.is_empty() || !data.len().is_multiple_of(16) {
             return Err(Sw::LENGTH);
@@ -335,7 +428,7 @@ impl AraManagement for Session {
         } else {
             Mode::Decrypt
         };
-        crypt(cbc(self.dek.len())?, mode, &self.dek, Some(&[0; 16]), data)
+        crypt(cbc(dek.len())?, mode, dek, Some(&[0; 16]), data)
     }
 }
 
@@ -390,6 +483,7 @@ impl Session {
             return Ok(Vec::new());
         }
         if !application
+            && !(self.scp11.is_some() && matches!(header[1], 0x2a | 0x12))
             && !matches!(
                 header[1],
                 0x78 | 0x7a | 0xca | 0xd8 | 0xe2 | 0xe4 | 0xe6 | 0xe8 | 0xf0 | 0xf2
@@ -489,6 +583,67 @@ mod tests {
     }
 
     #[test]
+    fn pysim_scp03_s16_authenticates_and_protects_both_directions() {
+        // pySim aa5048d, SCP03(s_mode=16), security level 0x33.
+        let host = bytes("000102030405060708090a0b0c0d0e0f");
+        let card = bytes("101112131415161718191a1b1c1d1e1f");
+        for (width, proof, auth, query, response) in [
+            (
+                16,
+                "656ab04634d1da9c5c70665259340852",
+                "e10f25d48dce684a5b56eb04aef877b015ff03bcfcc2a4cd42b1f8981bf1e01e",
+                "31eed0b04c6b1f351ea8c038ee09ad8bff1717229e742d85b2f592e59fb14b26",
+                "1f8c0e6bbf67b8230ba42101161ae35fcda8547da6277bd7c4a739071c014f48",
+            ),
+            (
+                24,
+                "f7a58f47dff0360668e4a9d0545f0523",
+                "addfea2f5a8d1438cd377b31f1cf3e19595ba01c63a1c62831d2c6b6b3e9f5be",
+                "dc126c2e76bef46dfa6660df60b4aa070ce1a3ad602b2e2fb64afc1ca43052e6",
+                "566a9971fb5fc99982d0aedd537290216ee746440bcd94bf8606a995b9ffc699",
+            ),
+            (
+                32,
+                "c387f24ef3a31cb9bce0024d0a7a2cb7",
+                "f6af9d97b14aed25681a8ad5378df5b80b0bdeb9641038515b4e35f9da07d314",
+                "6d14aee548f868528940c6267c0d5322f47f323bee4a86b06a7ae8d12f7b7678",
+                "bd33e0f370388e0ec7ada604b109288d798834942914248e8f68851dde621ec7",
+            ),
+        ] {
+            let keys =
+                [0, 16, 32].map(|base| (0..width).map(|i| base + i % 16).collect::<Vec<_>>());
+            let (mut session, reply) = Session::with_option_and_challenge(
+                0x30,
+                keys.each_ref().map(Vec::as_slice),
+                &host,
+                &card,
+                0x61,
+            )
+            .unwrap();
+            assert_eq!(
+                reply,
+                [
+                    bytes("00000000000000000000300361"),
+                    card.clone(),
+                    bytes(proof)
+                ]
+                .concat()
+            );
+            session.open([0x84, 0x82, 0x33, 0], &bytes(auth)).unwrap();
+            assert_eq!(
+                session.open([0x84, 0xf2, 0x40, 2], &bytes(query)).unwrap(),
+                bytes("4f00")
+            );
+            assert_eq!(
+                session
+                    .protect_response(bytes("e3049f700107"), 0x9000)
+                    .unwrap(),
+                bytes(response)
+            );
+        }
+    }
+
+    #[test]
     fn pysim_response_protection_with_long_aes_keys() {
         // pySim tests/unittests/test_globalplatform.py, AES192_11 and AES256_33.
         let response = bytes("bf3e125a1089882119900000000000000000000005");
@@ -543,7 +698,7 @@ mod tests {
         // Build a sender's S8 command with an explicit protected Lc of 0x0108.
         let mut session = Session {
             version: 0x30,
-            dek: Zeroizing::new(vec![0x29; 16]),
+            dek: DataEncryptionKey::new(&[0x29; 16], 0xc8),
             mac: Zeroizing::new(vec![0x18; 16]),
             enc: Zeroizing::new(vec![0x23; 16]),
             chain: [0x12; 16],
@@ -554,6 +709,7 @@ mod tests {
             option: 0,
             rmac: Default::default(),
             base_level: None,
+            scp11: None,
         };
         let payload = vec![0x51; 256];
         let header = [0x84, 0xe6, 2, 0];

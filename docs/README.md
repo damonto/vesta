@@ -6,6 +6,7 @@ Vesta is a Rust consumer eUICC emulator. An independent LPA can use the virtual 
 | --- | --- |
 | Trace a command from the reader to the card and host database | [Architecture](design/architecture.md) |
 | Drive power, reset, channels and Profile switching | [Card interface](design/card-api.md) |
+| Configure a protected eCAT client and exercise its APDU exchanges | [eCAT sessions](design/ecat.md) |
 | Follow mutual authentication, installation, notification and activation | [Profile download](design/profile-download.md) |
 | Reproduce a Linux download or inspect a public test order | [Linux interoperability](design/interoperability.md) · [TS.48 Profiles](standards.md#ts48-test-profiles) |
 | Inspect an installed applet or access rule | [Java Card runtime](design/java-card.md) · [ARA-M](design/ara-m.md) |

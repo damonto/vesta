@@ -28,7 +28,13 @@ fn invalid(message: &'static str) -> io::Error {
 
 /// Serve one virtual USB CCID device on a numeric loopback socket address.
 /// The default USB/IP TCP port is 3240. The card can be attached by one host.
-pub fn serve(address: &str, card: impl ReaderCard + Send + 'static) -> io::Result<()> {
+/// Supplying a PIN enables simulated verification (CCID bPINSupport bit 0).
+pub fn serve(
+    address: &str,
+    card: impl ReaderCard + Send + 'static,
+    pin: Option<crate::ReaderPin>,
+) -> io::Result<()> {
+    let pin = pin.map(Arc::new);
     let address: SocketAddr = address
         .parse()
         .map_err(|_| invalid("expected an IP address and port"))?;
@@ -59,10 +65,11 @@ pub fn serve(address: &str, card: impl ReaderCard + Send + 'static) -> io::Resul
             continue;
         }
         let reader = reader.clone();
+        let pin = pin.clone();
         if let Err(e) = thread::Builder::new()
             .name("vesta-usbip".into())
             .spawn(move || {
-                if let Err(e) = connection(stream, &reader) {
+                if let Err(e) = connection(stream, &reader, pin) {
                     if !matches!(
                         e.kind(),
                         ErrorKind::UnexpectedEof
@@ -103,7 +110,11 @@ fn device_info() -> [u8; 312] {
     d
 }
 
-fn connection<C: ReaderCard + Send>(mut stream: TcpStream, reader: &Mutex<C>) -> io::Result<()> {
+fn connection<C: ReaderCard + Send>(
+    mut stream: TcpStream,
+    reader: &Mutex<C>,
+    pin: Option<Arc<crate::ReaderPin>>,
+) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -133,7 +144,7 @@ fn connection<C: ReaderCard + Send>(mut stream: TcpStream, reader: &Mutex<C>) ->
             management_reply(&mut stream, 3, 0)?;
             stream.write_all(&device_info())?;
             stream.set_read_timeout(None)?;
-            session::run(stream, &mut *reader)
+            session::run(stream, &mut *reader, pin)
         }
         _ => Err(invalid("unknown USB/IP management operation")),
     }
@@ -421,8 +432,8 @@ impl Device {
         if let Some(reply) = reply {
             let kind = match (frame[0], reply[7] & 0xc0, reply[9]) {
                 (0x62, 0, _) => waiting.map_or(ReplyKind::PowerOn, ReplyKind::Activating),
-                (0x6f, 0, 0x10) => ReplyKind::CommandChainAck,
-                (0x6f, 0, 0) => waiting.map_or(ReplyKind::Apdu, ReplyKind::Waiting),
+                (0x6f | 0x69, 0, 0x10) => ReplyKind::CommandChainAck,
+                (0x6f | 0x69, 0, 0) => waiting.map_or(ReplyKind::Apdu, ReplyKind::Waiting),
                 _ => ReplyKind::Other,
             };
             self.bulk_in.push_back(BulkResponse {
@@ -510,7 +521,12 @@ impl Device {
         }
         let mut data =
             match (setup[0], setup[1]) {
-                (0x80, 6) => descriptors::descriptor((value >> 8) as u8, value as u8, index)?,
+                (0x80, 6) => descriptors::descriptor(
+                    (value >> 8) as u8,
+                    value as u8,
+                    index,
+                    reader.pin.is_some(),
+                )?,
                 (0x80, 0) if value == 0 && index == 0 && len == 2 => vec![0, 0],
                 (0x81, 0) if self.configured && value == 0 && index == 0 && len == 2 => vec![0, 0],
                 (0x82, 0) if value == 0 && len == 2 => {

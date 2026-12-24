@@ -13,6 +13,10 @@ mod content;
 mod delegation;
 pub(crate) mod http;
 mod keys;
+mod scp11;
+mod self_deletion;
+pub(super) mod transaction;
+pub(crate) use scp11::data as scp11_data;
 
 impl CardProfile {
     pub(super) fn registry_entries<'a>(
@@ -233,6 +237,12 @@ impl CardProfile {
     }
 }
 
+pub(super) struct StoreAuthority {
+    pub(super) authenticated: bool,
+    pub(super) owner: bool,
+    pub(super) scp11c: bool,
+}
+
 pub(super) enum Personalization {
     Ara(super::ara::Store),
     Applet {
@@ -249,6 +259,7 @@ pub(super) enum Personalization {
         format: u8,
         remaining: usize,
         authenticated: bool,
+        owner: bool,
     },
 }
 impl Personalization {
@@ -263,6 +274,8 @@ impl Personalization {
 #[derive(Default)]
 pub(super) struct DomainChannel {
     secure: Option<AraSession>,
+    content_transaction: bool,
+    pub(super) scp11: scp11::Certificates,
     aborted: bool,
     // A channel borrowed from this parent can only install the first complete key set.
     initial_owner: Option<Vec<u8>>,
@@ -304,7 +317,7 @@ impl DomainChannel {
     }
 
     pub(super) fn can_suspend(&self) -> bool {
-        !self.aborted && self.secure.is_none() && !self.retained_by_ram()
+        !self.aborted && self.secure.is_none() && self.scp11.is_idle() && !self.retained_by_ram()
     }
 
     pub(super) fn awaiting_management_block(&self) -> bool {
@@ -376,7 +389,7 @@ impl DomainChannel {
             return Ok(Some(Cow::Borrowed(c.data)));
         }
         let operation = c.p1 & 0x7f;
-        let valid_delete = c.ins == 0xe4 && c.p2 & 0x40 == 0;
+        let valid_delete = c.ins == 0xe4 && (c.p2 & 0x40 == 0 || c.p2 == 0x40);
         if !valid_delete
             && !matches!(
                 (c.ins, operation, c.p2),
@@ -804,18 +817,35 @@ impl Card {
         accepted: &mut Option<AraSession>,
     ) -> Result<(Vec<u8>, u16)> {
         let memory = (self.free_nvm_bytes, self.free_ram_bytes);
+        // With an inferred KVN the CRT selects the SD key and P2 is ignored.
+        let mutual = c.is_scp11_mutual();
+        let other_scp11c = mutual
+            && self.port.channels[i].as_ref().is_some_and(|selected| {
+                self.scp11c_domains_except(i)
+                    .any(|domain| domain == selected.aid)
+            });
         let channel = self.port.channels[i].as_mut().ok_or(Sw::CONDITIONS)?;
         let state = channel.domain.as_mut().ok_or(Sw::CONDITIONS)?;
         if !protected || c.ins == 0x82 {
             state.ara_blocks = Default::default();
         }
         let session = state.secure.take();
-        if c.ins == 0x50 && !protected {
+        if mutual || c.ins == 0x50 {
+            state.content_transaction = false;
+        }
+        if !protected && (c.ins == 0x50 || mutual) {
             state.aborted = false;
         } else if state.aborted {
             return Err(Sw(0x6982));
         }
-        c.check_scp_initiation_length(self.transport)?;
+        if mutual || c.ins == 0x2a {
+            if let Err(sw) = c.check_scp11_length(self.transport) {
+                state.scp11 = Default::default();
+                return Err(sw);
+            }
+        } else {
+            c.check_scp_initiation_length(self.transport)?;
+        }
         let mut pending = state.load.take();
         if !protected || c.ins == 0x82 || (c.ins, c.p1) == (0xe6, 0x20) {
             state.personalization = None;
@@ -836,6 +866,24 @@ impl Card {
             .ok_or(Sw::CONDITIONS)?;
         if domain.life_cycle & 0x80 != 0 {
             return Err(Sw::CONDITIONS);
+        }
+        if mutual {
+            let verified = state.scp11.consume()?;
+            if c.p1 & 0x80 != 0 || c.p2 & 0x80 != 0 {
+                return Err(Sw::PARAM);
+            }
+            let (new_session, response) = rsp.start_domain_scp11(
+                &profile.image.scp11_domain(domain.aid).ok_or(Sw::UNKNOWN)?,
+                [c.p1, c.p2],
+                verified.as_deref(),
+                c.data,
+            )?;
+            if other_scp11c && new_session.is_scp11c() {
+                return Err(Sw::CONDITIONS);
+            }
+            state.initial_owner = None;
+            state.secure = Some(new_session);
+            return Ok((response, 0x9000));
         }
         if c.ins == 0x50 && !protected {
             if c.p2 != 0 {
@@ -871,6 +919,15 @@ impl Card {
                 state.aborted = true;
                 return Err(Sw(0x6982));
             }
+            if c.ins == 0x2a {
+                state.initial_owner = None;
+                return state.scp11.submit(
+                    c,
+                    c.data,
+                    &profile.image.scp11_domain(domain.aid).ok_or(Sw::UNKNOWN)?,
+                    rsp,
+                );
+            }
             // An authenticated-only session may read public data without a MAC.
             // Keep the authorization for confidential data tied to a protected command.
             state.secure = session.filter(|s| s.current_security_level() == 0x80);
@@ -888,7 +945,8 @@ impl Card {
             }
         }
         let protected_data = if matches!(c.ins, 0xd8 | 0xe4 | 0xe6) {
-            if session.current_security_level() & 0x81 != 0x81 {
+            let level = session.current_security_level();
+            if level & 1 == 0 || level & 0xc0 == 0 {
                 return Err(Sw(0x6982));
             }
             // Individual SCP03 messages use short Lc. INSTALL supports up to
@@ -898,7 +956,9 @@ impl Card {
                 return Err(Sw::LENGTH);
             }
             let limit = match c.ins {
-                0xe4 if !delegation::delegated(&domain) => 32 + session.command_mac_len(),
+                0xe4 if !delegation::delegated(&domain) && level & 0x40 == 0 => {
+                    32 + session.command_mac_len()
+                }
                 0xd8 => 128 + session.command_mac_len(),
                 _ => u16::MAX.into(),
             };
@@ -925,6 +985,29 @@ impl Card {
                 state.management_chain = None;
             })?;
         let security_level = session.current_security_level();
+        let token = if security_level & 0x40 == 0 {
+            false
+        } else if session.is_scp11c() {
+            domain
+                .privileges
+                .get(1)
+                .is_some_and(|flags| flags & 0x40 != 0)
+                && content::presents_token(c, &plain, pending.as_ref())?
+        } else {
+            // GPCS §9.1.3.2: a non-owner needs Token Verification for content
+            // management. The combined load/install token arrives on the final INSTALL.
+            matches!(c.ins, 0xe6 | 0xe8) && (c.ins, c.p1) != (0xe6, 0x20)
+                || c.ins == 0xe4 && plain.first() == Some(&0x4f) && c.p2 != 0x20
+        };
+        let cumulative_delete = (c.ins, c.p2) == (0xe4, 0x40);
+        if !token || cumulative_delete {
+            state
+                .authorize(session.as_ref(), profile, domain.aid, c, &plain)
+                .inspect_err(|_| {
+                    state.interrupt_command();
+                    state.aborted = true;
+                })?;
+        }
         let session = accepted.insert(session);
         if security_level == 0x80 && !matches!(c.ins, 0x82 | 0xca | 0x78 | 0x7a) {
             return Err(Sw(0x6982));
@@ -959,6 +1042,42 @@ impl Card {
             let data = self.put_scp03_keys(index, &aid, &plain, session.as_ref(), initial, rsp)?;
             return Ok((data, 0x9000));
         }
+        if c.ins == 0x12 {
+            if !session.is_scp11c() {
+                return Err(Sw(0x6d00));
+            }
+            if !plain.is_empty() || c.le.is_some() {
+                return Err(Sw::LENGTH);
+            }
+            let key = (self.port.number, i as u8);
+            match (c.p1, c.p2, state.content_transaction) {
+                (0, 0x80, false) => {
+                    self.content_transactions.begin(key, profile.wire_iccid());
+                    state.content_transaction = true;
+                }
+                (0, 0x80, true) => {
+                    accepted.take();
+                    state.interrupt_command();
+                    state.aborted = true;
+                    return Err(Sw::CONDITIONS);
+                }
+                (0, 0x81, true) => {
+                    self.free_nvm_bytes += self.content_transactions.commit(key);
+                    state.content_transaction = false;
+                }
+                (0, 0x81, false) => return Err(Sw::CONDITIONS),
+                _ => return Err(Sw::PARAM),
+            }
+            return Ok((Vec::new(), 0x9000));
+        }
+        if c.ins == 0x2a {
+            return state.scp11.submit(
+                c,
+                &plain,
+                &profile.image.scp11_domain(domain.aid).ok_or(Sw::UNKNOWN)?,
+                rsp,
+            );
+        }
         if c.ins == 0xca {
             return get_data(&plain, Some(security_level), rsp);
         }
@@ -985,7 +1104,11 @@ impl Card {
                     le,
                     ..*c
                 },
-                true,
+                StoreAuthority {
+                    authenticated: true,
+                    owner: security_level & 0x80 != 0,
+                    scp11c: session.is_scp11c(),
+                },
                 rsp,
             );
         }
@@ -994,14 +1117,37 @@ impl Card {
             self.set_registry_status(index, &actor, &Command { data: &plain, ..*c }, rsp)?;
             return Ok((Vec::new(), 0x9000));
         }
+        if c.ins == 0xe4 && c.p2 == 0x20 {
+            if c.p1 != 0 {
+                return Err(Sw::PARAM);
+            }
+            if security_level & 0x80 == 0 {
+                return Err(Sw(0x6982));
+            }
+            let (tag, aid) = wire::single(&plain)?;
+            if tag != 0x4f || aid != domain.aid {
+                return Err(Sw::DATA);
+            }
+            if !profile.image.domain_created_in_scp11c(aid) {
+                return Err(Sw::CONDITIONS);
+            }
+            self.delete_hierarchy(index, Some(i), aid, rsp)?;
+            accepted.take();
+            self.port.channels[i] = Some(Channel::default());
+            return Ok((Vec::new(), 0x9000));
+        }
         if c.ins == 0xe4 {
-            let (deletion, receipt) = content::managed_deletion(rsp, &domain, profile, c, &plain)?;
+            if cumulative_delete && !session.is_scp11c() {
+                return Err(Sw(0x6982));
+            }
+            let (deletion, receipt) =
+                content::managed_deletion(rsp, &domain, profile, c, &plain, token)?;
             self.delete_registry_entry(index, deletion, i as u8, rsp)?;
             return Ok((delegation::finish(rsp, receipt)?, 0x9000));
         }
         if matches!(c.ins, 0xe6 | 0xe8) {
             let prepared =
-                content::Prepared::new(rsp, profile, &domain, c, &plain, pending.as_ref())?;
+                content::Prepared::new(rsp, profile, &domain, c, &plain, pending.as_ref(), token)?;
             let record = content::command_prepared(
                 rsp,
                 &domain,
@@ -1012,8 +1158,28 @@ impl Card {
                 &mut pending,
             )?;
             state.load = pending;
-            if let Some(record) = record {
-                self.apply_registry_change(index, record, None)?;
+            if let Some(mut record) = record {
+                if session.is_scp11c() {
+                    record.mark_scp11c_creation();
+                }
+                let installed = self.content_transactions.prepare(
+                    profile.wire_iccid(),
+                    state
+                        .content_transaction
+                        .then_some((self.port.number, i as u8)),
+                    &record,
+                )?;
+                let reserved = transaction::reserve(&installed);
+                self.free_nvm_bytes = self
+                    .free_nvm_bytes
+                    .checked_sub(reserved)
+                    .ok_or(Sw(0x6a84))?;
+                if let Err(error) = self.apply_registry_change(index, record, None) {
+                    self.free_nvm_bytes += reserved;
+                    return Err(error);
+                }
+                self.content_transactions
+                    .mark((self.port.number, i as u8), installed);
             }
             return Ok((delegation::finish(rsp, prepared.receipt)?, 0x9000));
         }
@@ -1027,7 +1193,25 @@ impl Card {
         channel: u8,
         rsp: &mut dyn CardBackend,
     ) -> Result<()> {
+        if deletion.target == content::DeleteTarget::Hierarchy {
+            return self.delete_hierarchy(index, None, &deletion.aid, rsp);
+        }
         let profile = &mut self.profiles[index];
+        // Keep an endpoint in use until its last protected response and
+        // session end. This also covers deleting a package with its instances.
+        if self
+            .port
+            .busy_ecat_aid(self.ecat_endpoint.as_ref(), profile)
+            .is_some_and(|aid| {
+                aid == deletion.aid
+                    || deletion
+                        .slots
+                        .iter()
+                        .any(|&i| profile.image.applets[i].aid() == aid)
+            })
+        {
+            return Err(Sw::CONDITIONS);
+        }
         let extra = profile
             .image
             .deletion_reservation_growth(&deletion.aid)
@@ -1121,6 +1305,7 @@ impl Card {
                     .update_ram_domain(|sd| sd.interrupt_ara_for(aid));
                 Ok(())
             }
+            content::DeleteTarget::Hierarchy => unreachable!(),
             content::DeleteTarget::Domain => {
                 let aid = &deletion.aid;
                 let iccid = profile.wire_iccid();
@@ -1147,6 +1332,9 @@ impl Card {
             content::DeleteTarget::LoadFile => profile.image.delete_gp_load(&deletion.aid),
         }
         .map_err(|_| Sw::CONDITIONS)?;
+        if deletion.target == content::DeleteTarget::Domain {
+            rsp.invalidate_scp11_peer(&profile.wire_iccid(), &deletion.aid)?;
+        }
         quota.settle(profile, &mut self.free_nvm_bytes);
         Ok(())
     }
@@ -1361,9 +1549,14 @@ impl Card {
         mut target: super::ara::StoreTarget,
         aid: &[u8],
         cmd: &Command,
-        authenticated: bool,
+        authority: StoreAuthority,
         backend: &mut dyn CardBackend,
     ) -> Result<(Vec<u8>, u16)> {
+        let StoreAuthority {
+            authenticated,
+            owner,
+            scp11c,
+        } = authority;
         let image = &self.profiles[index].image;
         let domain = image
             .security_domains()
@@ -1403,6 +1596,7 @@ impl Card {
                 remaining: 0,
                 format,
                 authenticated,
+                owner,
             });
         }
         match state.personalization.as_mut().ok_or(Sw::CONDITIONS)? {
@@ -1447,7 +1641,10 @@ impl Card {
                 format,
                 remaining,
                 authenticated: all_authenticated,
+                owner: all_owner,
             } => {
+                *all_owner &= owner;
+                let may_set_allowlist = *all_owner;
                 *all_authenticated &= authenticated;
                 let may_set_parameters = *all_authenticated;
                 let dgi = *format & 8 != 0;
@@ -1462,24 +1659,39 @@ impl Card {
                     state.personalization = None;
                 }
                 if let Some(fields) = result? {
-                    if !dgi && !may_set_parameters {
+                    let mut allowlist = false;
+                    if !dgi {
                         let mut body = fields.as_slice();
                         while !body.is_empty() {
-                            let (tag, _) = wire::take(&mut body)?;
-                            if vesta_profile::security_domain::ParameterSet::from_tag(tag).is_some()
+                            let (tag, value) = wire::take(&mut body)?;
+                            if tag == 0xa6
+                                && value.first() == Some(&0x83)
+                                && matches!(body.first(), Some(0x70 | 0x92))
+                            {
+                                if !may_set_allowlist {
+                                    return Err(Sw(0x6982));
+                                }
+                                allowlist = true;
+                            }
+                            if !may_set_parameters
+                                && (tag == 0xa6
+                                    || vesta_profile::security_domain::ParameterSet::from_tag(tag)
+                                        .is_some())
                             {
                                 return Err(Sw(0x6982));
                             }
                         }
                     }
-                    let record =
-                        image
-                            .management_record(aid, &fields, dgi)
-                            .map_err(|e| match e {
-                                vesta_profile::Error::Unsupported => Sw::UNKNOWN,
-                                _ => Sw::DATA,
-                            })?;
+                    let record = image.management_record(aid, &fields, dgi, scp11c).map_err(
+                        |e| match e {
+                            vesta_profile::Error::Unsupported => Sw::UNKNOWN,
+                            _ => Sw::DATA,
+                        },
+                    )?;
                     self.apply_registry_record(index, &record)?;
+                    if allowlist {
+                        backend.invalidate_scp11_peer(&self.profiles[index].wire_iccid(), aid)?;
+                    }
                 }
                 Ok((Vec::new(), 0x9000))
             }
@@ -1554,7 +1766,11 @@ impl Card {
             return Ok(alloc::vec![0]);
         }
         if cmd.ins == 0xe4 {
-            let (deletion, receipt) = content::managed_deletion(rsp, &domain, profile, cmd, &data)?;
+            if cmd.p2 == 0x40 {
+                return Err(Sw::PARAM);
+            }
+            let (deletion, receipt) =
+                content::managed_deletion(rsp, &domain, profile, cmd, &data, false)?;
             let interrupts_ara = deletion.target == content::DeleteTarget::AraMaster
                 || deletion.target == content::DeleteTarget::AraClient
                     && state.ara_recipient == deletion.aid;
@@ -1565,7 +1781,8 @@ impl Card {
             return delegation::finish(rsp, receipt);
         }
         let mut load = state.load.take();
-        let prepared = content::Prepared::new(rsp, profile, &domain, cmd, &data, load.as_ref())?;
+        let prepared =
+            content::Prepared::new(rsp, profile, &domain, cmd, &data, load.as_ref(), false)?;
         let record = content::command_prepared(
             rsp,
             &domain,
@@ -1576,6 +1793,8 @@ impl Card {
             &mut load,
         )?;
         if let Some(record) = record {
+            self.content_transactions
+                .prepare(profile.wire_iccid(), None, &record)?;
             self.apply_registry_change(index, record, Some(state))?;
         }
         state.load = load;
@@ -1656,6 +1875,7 @@ impl Card {
             if group.lock {
                 clear_locked_sessions(&mut self.port.channels, &group.journaled, profile);
                 self.port.channels.discard_locked(profile);
+                self.reconcile_ecat_endpoint();
             }
             return Ok(());
         }
@@ -1678,7 +1898,10 @@ impl Card {
                     }
                 }
             }
-            None => set_applet_status(&domain, profile, c, c.data)?,
+            None => {
+                set_applet_status(&domain, profile, c, c.data)?;
+                self.reconcile_ecat_endpoint();
+            }
         }
         Ok(())
     }
@@ -1762,6 +1985,16 @@ pub(super) fn domain_data(
     }
     if c.ins != 0xca {
         return Err(Sw::PARAM);
+    }
+    if matches!(tag, 0xbf21 | 0xff33 | 0xff34) || tag == 0x83 && c.cla & 0x80 != 0 {
+        return Ok((
+            backend.get_scp11_data(
+                &profile.image.scp11_domain(domain.aid).ok_or(Sw::UNKNOWN)?,
+                tag,
+                data,
+            )?,
+            0x9000,
+        ));
     }
     if !data.is_empty() && !matches!(tag, 0xa5 | 0xf5) {
         return Err(Sw::LENGTH);
@@ -2263,6 +2496,22 @@ fn visible_entries<'a>(
     selected: Option<&'a [u8]>,
     subset: u8,
 ) -> Vec<RegistryEntry<'a>> {
+    if subset == 8 {
+        return profile
+            .image
+            .logically_deleted_load_files()
+            .map(|f| RegistryEntry {
+                aid: f.aid,
+                state: 0,
+                parent: &[],
+                provider: None,
+                object: RegistryObject::LoadFile {
+                    version: f.version,
+                    modules: &[],
+                },
+            })
+            .collect();
+    }
     // TCA §8.6.2 defines the first installed SD as the MNO-SD.
     let mut domains = profile.image.security_domains().peekable();
     let Some(mno) = domains.peek().map(|d| d.aid) else {
@@ -2329,7 +2578,7 @@ fn visible_entries<'a>(
             provider: app.provider(),
             state: app.life_cycle(),
             object: RegistryObject::Application {
-                privileges: if app.has_card_reset() { &[4] } else { &[0] },
+                privileges: app.privileges(),
                 package: Some(app.package_aid()),
             },
             parent: app.security_domain().unwrap_or(mno),
@@ -2445,7 +2694,7 @@ pub(super) fn registry_status(
     let previous = state.next.take();
     // Amendment C Table 11-9 assigns b4 and b3. The two low bits remain RFU.
     let subset = c.p1 & 0xfc;
-    if subset == 0 || subset & 0x0c != 0 {
+    if subset == 0 || subset != 8 && subset & 0x0c != 0 {
         return Err(Sw::PARAM);
     }
     let mut data = query;
@@ -2506,6 +2755,9 @@ pub(super) fn registry_status(
     let limit = c.le.unwrap_or(256).min(256);
     // Global Registry grants read access within this Profile only (GP §11.4.2.3).
     let global = has_global_registry(domain);
+    if subset == 8 && !global && !domain.privileges.get(1).is_some_and(|b| b & 0x10 != 0) {
+        return Err(Sw(0x6982));
+    }
     let issuer = profile
         .image
         .security_domains()

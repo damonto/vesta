@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use vesta_profile::security_domain::{ExtraditionContent, ExtraditionDirection};
 
 mod delegated;
-pub(super) use delegated::Prepared;
+pub(super) use delegated::{presents_token, Prepared};
 
 pub(super) struct Load {
     // The signed INSTALL authorization is checked again before publishing a LOAD.
@@ -57,7 +57,10 @@ impl CardProfile {
             || image
                 .security_domains()
                 .any(|s| s.aid == id || s.package == id)
-            || image.load_files().any(|f| f.aid == id)
+            || image
+                .load_files()
+                .chain(image.logically_deleted_load_files())
+                .any(|f| f.aid == id)
             || self
                 .details
                 .ara
@@ -87,6 +90,20 @@ pub(super) enum RegistryChange {
     AraClientTransfer { aid: Vec<u8>, destination: Vec<u8> },
 }
 
+impl RegistryChange {
+    pub(super) fn mark_scp11c_creation(&mut self) {
+        use vesta_profile::security_domain::{INSTALL_DOMAIN_RECORD, SCP11C_INSTALL_DOMAIN_RECORD};
+        let record = match self {
+            Self::ProfileRecord(record) => record,
+            Self::LoadAndInstall { instance, .. } => instance,
+            Self::AraClientTransfer { .. } => return,
+        };
+        if record.first() == Some(&INSTALL_DOMAIN_RECORD) {
+            record[0] = SCP11C_INSTALL_DOMAIN_RECORD;
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) fn command(
     rsp: &mut dyn crate::SecurityDomainBackend,
@@ -97,7 +114,7 @@ pub(super) fn command(
     memory: (u32, u32),
     next_load: &mut Option<Load>,
 ) -> Result<Option<RegistryChange>> {
-    let prepared = Prepared::new(rsp, profile, sd, c, data, next_load.as_ref())?;
+    let prepared = Prepared::new(rsp, profile, sd, c, data, next_load.as_ref(), false)?;
     command_prepared(rsp, sd, profile, c, &prepared, memory, next_load)
 }
 
@@ -1001,7 +1018,7 @@ fn install<'a>(
         append_registry_parameters(&mut record, provider, None);
         return Ok((record, provider));
     }
-    if !matches!(privileges, [0 | 4] | [0 | 4, 0, 0]) {
+    if !matches!(privileges, [0 | 4] | [0 | 4, 0 | 1, 0]) {
         return Err(Sw::DATA);
     }
     let constructor = &params[..params.len() - remaining.len()];
@@ -1101,6 +1118,7 @@ fn authorized(sd: &SecurityDomain<'_>) -> Result<()> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum DeleteTarget {
+    Hierarchy,
     Domain,
     Instance,
     Rfm,
@@ -1125,9 +1143,10 @@ pub(super) fn managed_deletion(
     profile: &CardProfile,
     c: &Command,
     data: &[u8],
+    token_present: bool,
 ) -> Result<(Deletion, Option<super::delegation::Confirmation>)> {
     use super::delegation::{append_lv, delegated, Authorities};
-    if !delegated(sd) {
+    if !delegated(sd) && !token_present {
         return deletion(sd, profile, c, data).map(|plan| (plan, None));
     }
     let authorities = Authorities::resolve(profile, sd)?;
@@ -1157,7 +1176,9 @@ pub(super) fn deletion(
     c: &Command,
     data: &[u8],
 ) -> Result<Deletion> {
-    authorized(sd)?;
+    if c.p2 != 0x40 {
+        authorized(sd)?;
+    }
     deletion_plan(sd, profile, c, data)
 }
 
@@ -1167,10 +1188,9 @@ fn deletion_plan(
     c: &Command,
     data: &[u8],
 ) -> Result<Deletion> {
-    // GP Tables 11-21/22 and Amendment C Table 11-8. Preserve the
-    // cumulative-delete selector, which this implementation does not support.
-    let p2 = c.p2 & 0xc0;
-    if c.p1 & 0x80 != 0 || p2 & 0x40 != 0 {
+    // GP Tables 11-21/22 and Amendment C Table 11-8.
+    let p2 = c.p2 & 0xe0;
+    if c.p1 & 0x80 != 0 || p2 & 0x60 != 0 && (c.p1, c.p2) != (0, 0x40) {
         return Err(Sw::PARAM);
     }
     let image = &profile.image;
@@ -1183,6 +1203,25 @@ fn deletion_plan(
     }
     let issuer = image.security_domains().next().ok_or(Sw::CONDITIONS)?;
     let global_delete = sd.privileges.get(1).is_some_and(|bits| bits & 0x10 != 0);
+    if p2 == 0x40 {
+        if !global_delete || sd.life_cycle != 15 {
+            return Err(Sw(0x6982));
+        }
+        let root = image
+            .security_domains()
+            .find(|domain| domain.aid == aid)
+            .ok_or(Sw::UNKNOWN)?;
+        // Amendment C §10.3 targets a self-associated hierarchy root.
+        if root.parent != Some(aid) || aid == issuer.aid {
+            return Err(Sw::CONDITIONS);
+        }
+        return Ok(Deletion {
+            aid: aid.to_vec(),
+            target: DeleteTarget::Hierarchy,
+            size_change: 0,
+            slots: Vec::new(),
+        });
+    }
     let check_owner = |owner: Option<&[u8]>| {
         let owner = owner.unwrap_or(issuer.aid);
         let within_scope = !super::delegation::delegated(sd)

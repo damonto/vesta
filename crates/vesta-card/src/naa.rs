@@ -36,7 +36,8 @@ pub fn suci_service_table<'a>(
     {
         return Err(Sw::CONDITIONS);
     }
-    if context != 1 && (context != 2 || available(130)) {
+    // TS 33.501 §S.3.2 step 3 permits both IMSI and NAI subscriptions for NSWO.
+    if !matches!(context, 1 | 2) {
         return Err(Sw(0x6a81));
     }
     Ok(table)

@@ -244,6 +244,8 @@ impl Card {
         // cannot be suspended. Decline any other context we cannot restore.
         if self.proactive_pending()
             || p.location.is_some()
+            || !p.eap.is_empty()
+            || p.event_list.secure_event_pending()
             || p.fetched
             || p.cat_tp.is_some()
             || !p.csim_programming.is_empty()
@@ -692,6 +694,7 @@ impl Channel {
         if !self.applet_scp.is_empty()
             || !self.csim.is_idle()
             || self.mobile_ip.is_some()
+            || self.eap_blocks.context().is_some()
             || self.auth_blocks.context().is_some_and(|context| {
                 profile.is_none_or(|p| !AuthenticationBlocks::allowed_on(context, p, &self.aid))
             })

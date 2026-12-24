@@ -61,6 +61,7 @@ pub(super) fn link(
     let shareable = framework.map_or(u16::MAX, |p| u16::from_be_bytes([p, 2]));
     let mut table = InterfaceTable {
         library_resources: Some(resources),
+        framework,
         shareable,
         java_lang,
         remote_marker: rmi.map(|p| u16::from_be_bytes([p, 0])),
@@ -84,10 +85,11 @@ pub(super) fn link(
     };
     let mut classes = component(6)?;
     let size = classes.len();
-    // Remote interface declarations have names but no remote method bodies.
-    if header.minor >= 2 && word(&mut classes)? != 0 {
-        return Err(Error::Unsupported);
-    }
+    let signatures = if header.minor >= 2 {
+        remote::read_signatures(&mut classes)?
+    } else {
+        BTreeMap::new()
+    };
     let mut ids = Vec::new();
     if framework.is_some() {
         table.parents.insert(shareable, Vec::new());
@@ -124,6 +126,19 @@ pub(super) fn link(
         }
         table.parents.insert(offset, parents);
         ids.push(offset);
+    }
+    // JCVM §6.9 permits a signature pool when this package defines a
+    // remote interface, including packages containing only declarations.
+    if !signatures.is_empty()
+        && (!ids
+            .iter()
+            .any(|id| table.remote_interfaces.contains_key(id))
+            || signatures
+                .values()
+                .flatten()
+                .any(|ty| !ty.in_import_range(header.import_count)))
+    {
+        return Err(Error::Encoding);
     }
     table.parents.extend(imported_parents);
     for parents in table.parents.values() {

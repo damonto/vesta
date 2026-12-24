@@ -61,18 +61,7 @@ pub(super) fn verify_signature(
             )
         }
         DapPublicKey::Ec { point, parameter } => {
-            let nid = match parameter {
-                0 => Nid::X9_62_PRIME256V1,
-                1 => Nid::SECP384R1,
-                2 => Nid::SECP521R1,
-                3 => Nid::BRAINPOOL_P256R1,
-                4 => Nid::BRAINPOOL_P256T1,
-                5 => Nid::BRAINPOOL_P384R1,
-                6 => Nid::BRAINPOOL_P384T1,
-                7 => Nid::BRAINPOOL_P512R1,
-                8 => Nid::BRAINPOOL_P512T1,
-                _ => return Err(SECURITY),
-            };
+            let nid = curve(parameter).ok_or(SECURITY)?;
             let group = EcGroup::from_curve_name(nid).map_err(failure)?;
             let width = group.degree().div_ceil(8) as usize;
             if signature.len() != 2 * width
@@ -104,4 +93,20 @@ pub(super) fn verify_signature(
         }
     };
     valid.then_some(minimum).ok_or(SECURITY)
+}
+
+/// Named curves in GlobalPlatform Card Specification Table B-2.
+pub(crate) fn curve(parameter: u8) -> Option<Nid> {
+    Some(match parameter {
+        0 => Nid::X9_62_PRIME256V1,
+        1 => Nid::SECP384R1,
+        2 => Nid::SECP521R1,
+        3 => Nid::BRAINPOOL_P256R1,
+        4 => Nid::BRAINPOOL_P256T1,
+        5 => Nid::BRAINPOOL_P384R1,
+        6 => Nid::BRAINPOOL_P384T1,
+        7 => Nid::BRAINPOOL_P512R1,
+        8 => Nid::BRAINPOOL_P512T1,
+        _ => return None,
+    })
 }

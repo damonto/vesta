@@ -217,7 +217,16 @@ fn exercise_signed_session(
         session: &mut session,
         identity: Some(&id),
         eid,
-        info2: Card::new(vesta_card::Eid::try_from(eid).unwrap()).info2(),
+        info2: {
+            let mut card = Card::new(vesta_card::Eid::try_from(eid).unwrap());
+            let signer = id.signers.primary().id();
+            if signer.v3 {
+                card.signing_ids_v3.push(signer.ci);
+            } else {
+                card.signing_ids.push(signer.ci);
+            }
+            card.info2()
+        },
         db: &db,
         installed: None,
         transaction: None,

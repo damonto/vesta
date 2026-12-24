@@ -1,4 +1,6 @@
 //! GlobalPlatform Java Card API access to the caller's associated Security Domain.
+mod scp11;
+
 use super::{keys, AraSession, Card, CardBackend, Command, Result, Sw};
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::cell::RefCell;
@@ -10,17 +12,62 @@ use vesta_profile::{
 pub(crate) struct State {
     session: Option<AraSession>,
     aborted: bool,
+    certificates: super::scp11::Certificates,
+    scp11_domain: Option<Vec<u8>>,
+    remaining: alloc::collections::VecDeque<u8>,
+}
+impl State {
+    pub(crate) fn check_continuation(&mut self, cmd: Option<&Command>) -> Result<()> {
+        self.certificates.check_continuation(cmd)
+    }
+
+    pub(crate) fn has_pending_response(&self) -> bool {
+        !self.remaining.is_empty()
+    }
+
+    fn scp11c_domain(&self) -> Option<&[u8]> {
+        self.session
+            .as_ref()
+            .filter(|session| session.is_scp11c())
+            .and(self.scp11_domain.as_deref())
+    }
+
+    fn next_page(&mut self) -> Vec<u8> {
+        self.remaining
+            .drain(..self.remaining.len().min(256))
+            .collect()
+    }
 }
 pub(crate) type Sessions = BTreeMap<Vec<u8>, State>;
 
 struct Adapter<'a> {
     iccid: [u8; 10],
+    other_scp11c: Vec<Vec<u8>>,
     states: RefCell<&'a mut Sessions>,
     backend: RefCell<&'a mut dyn CardBackend>,
     files: &'a dyn WritableFiles,
 }
 
 impl Card {
+    pub(super) fn scp11c_domains_except(&self, channel: usize) -> impl Iterator<Item = &[u8]> {
+        self.port
+            .channels
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, ch)| (i != channel).then_some(ch.as_ref()).flatten())
+            .flat_map(|ch| {
+                let direct = ch
+                    .domain
+                    .as_ref()
+                    .and_then(|sd| sd.secure.as_ref())
+                    .filter(|s| s.is_scp11c())
+                    .map(|_| ch.aid.as_slice());
+                direct
+                    .into_iter()
+                    .chain(ch.applet_scp.values().filter_map(State::scp11c_domain))
+            })
+    }
+
     pub(crate) fn with_applet_security<T>(
         &mut self,
         channel: usize,
@@ -35,9 +82,14 @@ impl Card {
                 .ok_or(Sw::CONDITIONS)?
                 .applet_scp,
         );
+        let other_scp11c = self
+            .scp11c_domains_except(channel)
+            .map(<[u8]>::to_vec)
+            .collect();
         let result = self.with_applets(channels, |apps, session| {
             let service = Adapter {
                 iccid,
+                other_scp11c,
                 states: RefCell::new(&mut states),
                 backend: RefCell::new(backend),
                 files: session.writable_files.ok_or(Sw::CONDITIONS)?,
@@ -59,6 +111,13 @@ impl Card {
 }
 
 impl GpChannelService for Adapter<'_> {
+    fn remaining_response(&self, applet: &[u8]) -> usize {
+        self.states
+            .borrow()
+            .get(applet)
+            .map_or(0, |state| state.remaining.len())
+    }
+
     fn exchange(
         &self,
         associated: Option<&[u8]>,
@@ -112,9 +171,7 @@ impl Adapter<'_> {
             } else {
                 (cla & 0x90) | (cla & 0x20) >> 3
             };
-            if !matches!(class, 0x80 | 0x84) {
-                return Err(Sw::CLASS);
-            }
+
             let cmd = Command {
                 cla,
                 ins,
@@ -124,6 +181,36 @@ impl Adapter<'_> {
                 le,
                 extended,
             };
+            if !(matches!(class, 0x80 | 0x84) || class == 0 && matches!(ins, 0xca | 0xc0)) {
+                return Err(Sw::CLASS);
+            }
+            if ins == 0xc0 && class != 0x84 {
+                if !cmd.is_get_response() {
+                    return Err(Sw::PARAM);
+                }
+                let state = state
+                    .filter(|s| s.has_pending_response())
+                    .ok_or(Sw::CONDITIONS)?;
+                return Ok(state.next_page());
+            }
+            let mutual = cmd.is_scp11_mutual();
+            if let Some(s) = states.get_mut(applet) {
+                if matches!(ins, 0x50 | 0x82 | 0x2a | 0x78 | 0x7a)
+                    || ins == 0xca && scp11::is_data_object(p1, p2)
+                {
+                    s.remaining.clear();
+                }
+            }
+            if mutual || ins == 0x2a || ins == 0xca && class != 0x84 {
+                let occupied = mutual
+                    && (self.other_scp11c.iter().any(|aid| aid == domain.aid)
+                        || states.iter().any(|(aid, state)| {
+                            aid != applet && state.scp11c_domain() == Some(domain.aid)
+                        }));
+                let state = states.entry(applet.to_vec()).or_default();
+                return self.process_scp11(state, associated, applet, &cmd, occupied, transport);
+            }
+            let state = states.get_mut(applet);
             cmd.check_scp_initiation_length(transport)?;
             match ins {
                 0x50 if class == 0x80 => {
@@ -137,7 +224,7 @@ impl Adapter<'_> {
                         applet.to_vec(),
                         State {
                             session: Some(session),
-                            aborted: false,
+                            ..State::default()
                         },
                     );
                     return Ok(bytes);
@@ -181,6 +268,15 @@ impl Adapter<'_> {
             Op::Unwrap => {
                 let cla = *input.first().ok_or(Sw::LENGTH)?;
                 let secure = cla & if cla & 0x40 == 0 { 0x0c } else { 0x20 } != 0;
+                if !secure
+                    && state.as_ref().is_some_and(|s| s.scp11_domain.is_some())
+                    && level & 1 != 0
+                {
+                    let state = state.ok_or(Sw::CONDITIONS)?;
+                    state.session = None;
+                    state.aborted = true;
+                    return Err(Sw(0x6982));
+                }
                 if !secure || level & 0x33 == 0 {
                     return Ok(input.to_vec());
                 }

@@ -2,7 +2,11 @@
 
 Vesta is a consumer eUICC emulator written in Rust. An external Local Profile Assistant (LPA) handles ES9+ over HTTPS and sends ES10 APDUs to the emulated card. On Linux, Vesta exports a single-slot CCID reader over USB/IP for use with the kernel's virtual USB host controller and PC/SC.
 
-Linux interoperability tests cover downloading, installing, and enabling profiles over CCID with a controlled osmo-smdpp server and a public sysmocom order. The ISD-R SELECT response advertises a minimum specification version number (SVN) of 2.1.0. ES10b EUICCInfo1 and EUICCInfo2 report a minimum of 2.1.0 and a maximum of 3.1.0. Coverage of mandatory SGP.22 v3.1 behavior is incomplete. Windows and macOS support is deferred. [Interoperability results and reproduction steps](docs/design/interoperability.md)
+Linux interoperability tests cover downloading, installing, and enabling profiles over CCID with a controlled osmo-smdpp server and a public sysmocom order. The ISD-R SELECT response advertises a minimum specification version number (SVN) of 2.1.0. With a download identity, ES10b EUICCInfo1 and EUICCInfo2 report a minimum of 2.1.0 and a maximum of 3.1.0. Without a signing identity these two queries return `6985`. GetEID and local Profile management remain available. Windows and macOS support is deferred. [Interoperability results and reproduction steps](docs/design/interoperability.md)
+
+EUICCInfo2 advertises SAIP 2.3.1 as the base Profile Package version and 3.3.1 as an additional version. The card uses TERMINAL CAPABILITY on the command port for enterprise and LPA Proxy installation checks. [Capability negotiation and installation policy](docs/design/profile-download.md#capability-negotiation-and-installation-policy) · [Annex K results and four CSIM fixture discrepancies](docs/design/tca-annex-k.md#reproduce-the-installation-checks)
+
+The [SGP.23-1 sequence report](docs/design/sgp23-card-cases.md#sequence-reports) covers SEP, MEP-A1, MEP-A2 and MEP-B over a software reader. It distinguishes mandatory checks from those that depend on additional options. Full SGP.22 v3.1 conformance remains unverified. The Linux USIM supports enhanced AKA resynchronisation for Milenage and TUAK when enabled in EF.eAKA. Linux Security Domains implement SCP11a/c, with S8 and S16, and enforce SCP11c certificate authorizations. [Protocol coverage](docs/design/profile-download.md#scp11-and-s16) The card API and [Linux `serve --ecat-endpoint FILE`](docs/design/ecat.md#linux-reader) support secured eCAT with a pre-shared key, AES-CMAC and optional AES-CBC encryption.
 
 ## Build and run
 
@@ -21,11 +25,24 @@ Supply a 32-digit EID when creating a card. For download tests, the EID must mat
 
 The host accepts only the current database format. To create a card after a format change, keep the original file and run `vesta init` with a new path. [Database format version](crates/vesta-host/src/schema.rs)
 
+The [Linux OS update manager](docs/design/os-update.md) installs verified, EUM-signed simulator binaries into an isolated release store and reports the active firmware version through ES10.
+
 ## Configure identities and servers
 
 The identity directory holds the card's signing credentials in `ci.der`, `eum.der`, `euicc.der`, and `euicc-key.pem`. The host uses `ci.der` to validate the EUM certificate chain. Pin the SM-DP+ leaf certificates with `dpauth.der` and `dppb.der`, or identify a service allowed to rotate its leaf certificates with `dp-oid.der`.
 
 If the SM-DP+ uses a different root, supply `server-ci.der`. The SM-DS uses the SM-DP+ root by default. Supply `ds-ci.der` to override it. EUICCInfo1, EUICCInfo2, and GetEuiccConfiguredData expose the server verification roots to the LPA, listing the SM-DP+ root first and each key identifier once. [Host identity implementation](crates/vesta-host/src/identity.rs)
+
+The host reads optional issuer settings from the identity directory on each open. Keep these files private to the service account.
+
+| File | Test functionality |
+| --- | --- |
+| `bdn.tsv` | [Barred dialling number comparisons](docs/design/sim-coverage.md#barred-dialling-numbers) for classic SIM and USIM |
+| `isim-digest.tsv` | [ISIM service 3 HTTP Digest](docs/design/sim-coverage.md#isim-http-digest) for the first request with a new nonce and a configured method and URI |
+| `eap-sim.tsv` | [EAP-SIM full and fast authentication](docs/design/sim-coverage.md#eap-sim) with a USIM, DF and permanent identity |
+| `eap-md5.tsv` | [EAP-MD5 test credentials](docs/design/sim-coverage.md#eap-md5) for a specific subscription, application, DF and key reference |
+
+The [5G NSWO identity check](docs/design/sim-coverage.md#usim-identity-for-5g-nswo) covers IMSI and network-specific identifiers through the USIM GET IDENTITY response. WLAN authentication requires a separate test.
 
 ### Provision multiple servers
 
@@ -71,6 +88,8 @@ The `VESTA-JC` order installs a profile with a compact CAP. Select the instance 
 | `VESTA-UICC-SYSTEM`, `VESTA-TERMINAL-PROFILE` | Both applets are compiled against ETSI Release 9 export files. The first accesses the UICC global array and throws, catches, and updates UICCException reason codes. The second uses TerminalProfile to read terminal capability bits during installation and APDU processing. [UICC API and tests](docs/design/java-card.md) |
 | `VESTA-DIGEST`, `VESTA-DIGEST-FIELDS` | SHA-1, MD5, RIPEMD-160, SHA-2, SHA-3, and SM3 digests. Two applet instances retain separate digest objects in fields across APDUs. After reset the fields still reference those objects, and each digest starts with an empty message. [Java Card coverage and examples](docs/design/java-card.md) |
 | `VESTA-CMAC`, `VESTA-HMAC-KEY` | Multipart signing and verification through the Java Card Signature API. AES-CMAC accepts 128-, 192-, and 256-bit keys. After reattachment a Signature initialized with a persistent key can process a fresh message. [AES-CMAC vectors](crates/vesta-testkit/fixtures/javacard/cmac.apdus) · [HMAC vectors](crates/vesta-testkit/fixtures/javacard/hmac-key.apdus) |
+
+A separate [InitializedMessageDigest applet](docs/design/java-card.md#resume-a-sha-2-digest) exercises SHA-224, SHA-256, SHA-384 and SHA-512 with an intermediate state.
 
 Other controlled orders exercise OwnerPIN retry counts, ArrayLogic repacking and transactions, and GlobalPlatform lifecycle and self-locking across instances in one package. The Linux acceptance workflow installs orders with lpac, restarts Vesta, then uses euicc-go to check enablement and run the orders' APDUs. [Linux acceptance workflow](docs/design/interoperability.md)
 

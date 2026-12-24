@@ -24,6 +24,20 @@ fn mandatory_services_distinguish_encoding_runtime_and_feature_errors() {
             .position(|w| w == services)
             .unwrap();
         let offset = start + 4; // Second service, normally Java Card.
+        for service in 0x9a..=0x9d {
+            let mut package = input.to_vec();
+            package[offset] = service;
+            interpret_with_entropy(
+                &package,
+                ApduTransport::T0,
+                |bytes| {
+                    bytes.fill(0x42);
+                    Ok(())
+                },
+                |_| (),
+            )
+            .unwrap();
+        }
         for (encoded, error, code) in [
             ([0xab, 0].as_slice(), Error::Encoding, 5), // Constructed NULL.
             (&[0x8b, 1, 0], Error::Encoding, 5),        // Nonempty NULL.

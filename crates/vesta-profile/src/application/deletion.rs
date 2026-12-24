@@ -58,19 +58,25 @@ impl Applet {
 }
 
 impl InstalledProfile {
-    fn removable_native_domain(&self, aid: &[u8]) -> Result<usize> {
-        let (index, initial) = self
-            .provisioning
+    fn dynamic_domain(&self, aid: &[u8]) -> Result<(usize, u8, bool)> {
+        self.provisioning
             .iter()
             .enumerate()
             .find_map(|(i, rec)| {
-                if !self.dynamic_domains.contains(&rec.identification) {
-                    return None;
-                }
+                let &created_in_scp11c = self.dynamic_domains.get(&rec.identification)?;
                 let sd = crate::security_domain::SecurityDomain::parse(&rec.encoded_fields).ok()?;
-                (sd.aid == aid).then_some((i, sd.life_cycle))
+                (sd.aid == aid).then_some((i, sd.life_cycle, created_in_scp11c))
             })
-            .ok_or(Error::Conflict)?;
+            .ok_or(Error::Conflict)
+    }
+
+    /// Amendment F v1.3 Annex B.5 restricts self-deletion to an SSD created through SCP11c.
+    pub fn domain_created_in_scp11c(&self, aid: &[u8]) -> bool {
+        matches!(self.dynamic_domain(aid), Ok((_, _, true)))
+    }
+
+    fn removable_native_domain(&self, aid: &[u8]) -> Result<usize> {
+        let (index, initial, _) = self.dynamic_domain(aid)?;
         let current = self
             .registry_states
             .get(&self.provisioning[index].identification)
@@ -111,6 +117,10 @@ impl InstalledProfile {
 
     pub(super) fn remove_native_domain(&mut self, aid: &[u8]) -> Result<()> {
         let index = self.removable_native_domain(aid)?;
+        self.remove_domain_at(index, aid)
+    }
+
+    fn remove_domain_at(&mut self, index: usize, aid: &[u8]) -> Result<()> {
         self.release_domain_grant(aid, self.provisioning[index].encoded_fields.len())?;
         if self
             .security_domains()
@@ -121,6 +131,75 @@ impl InstalledProfile {
         let id = self.provisioning.remove(index).identification;
         self.dynamic_domains.remove(&id);
         self.registry_states.remove(&id);
+        Ok(())
+    }
+
+    /// Journal the removal of an online-installed SSD, including personalization
+    /// applied after its installation, when an SCP11c transaction aborts.
+    pub fn rollback_gp_domain(&mut self, aid: &[u8]) -> Result<()> {
+        self.remove_pending_domain(aid)?;
+        self.pending_gp.push(deletion_record(
+            crate::security_domain::ROLLBACK_DOMAIN_RECORD,
+            aid,
+        ));
+        Ok(())
+    }
+
+    pub(super) fn remove_pending_domain(&mut self, aid: &[u8]) -> Result<()> {
+        let (index, _, _) = self.dynamic_domain(aid)?;
+        self.remove_domain_resources(index, aid)
+    }
+
+    pub fn delete_hierarchy_domain(&mut self, aid: &[u8]) -> Result<()> {
+        self.remove_hierarchy_domain(aid)?;
+        self.pending_gp.push(deletion_record(
+            crate::security_domain::CUMULATIVE_DOMAIN_RECORD,
+            aid,
+        ));
+        Ok(())
+    }
+
+    pub(super) fn remove_hierarchy_domain(&mut self, aid: &[u8]) -> Result<()> {
+        if self
+            .security_domains()
+            .next()
+            .is_none_or(|mno| mno.aid == aid)
+        {
+            return Err(Error::Conflict);
+        }
+        let index = self
+            .provisioning
+            .iter()
+            .position(|r| {
+                r.tag == 0xa6
+                    && crate::security_domain::SecurityDomain::parse(&r.encoded_fields)
+                        .is_ok_and(|d| d.aid == aid)
+            })
+            .ok_or(Error::Conflict)?;
+        self.remove_domain_resources(index, aid)
+    }
+
+    fn remove_domain_resources(&mut self, index: usize, aid: &[u8]) -> Result<()> {
+        self.remove_domain_at(index, aid)?;
+        self.domain_process_data.remove(aid);
+        self.domain_objects.remove(aid);
+        self.domain_restrictions.remove(aid);
+        self.clear_removed_domain_keys(aid);
+        let issuer = self.security_domains().next().map(|sd| sd.aid.to_vec());
+        self.release_implicit_channels(aid, issuer.as_deref())
+    }
+
+    /// Undo an online installation without executing an uninstall callback
+    /// or replaying application code during host recovery.
+    pub fn rollback_gp_instance(&mut self, aid: &[u8]) -> Result<()> {
+        let index = self
+            .applets
+            .iter()
+            .position(|app| app.aid() == aid && app.installed_online())
+            .ok_or(Error::Conflict)?;
+        let issuer = self.security_domains().next().map(|sd| sd.aid.to_vec());
+        self.remove_instance(index, issuer.as_deref());
+        self.reindex_after_removal(1 << index);
         Ok(())
     }
 
@@ -354,6 +433,40 @@ impl InstalledProfile {
             .is_some_and(|state| state & 0x80 != 0))
     }
 
+    /// Suspended contexts retain live VM references that cannot be renumbered.
+    pub fn can_remove_hierarchy_instances(&self) -> bool {
+        self.applets
+            .iter()
+            .all(|a| a.suspended.borrow().is_none() && Shared::strong_count(&a.heap_pin) == 1)
+    }
+
+    /// Clear references and remove every targeted instance in a single renumbering pass.
+    /// Slots must be validated, unique and ascending.
+    pub fn delete_hierarchy_instances(&mut self, slots: &[usize]) -> Result<()> {
+        if slots.is_empty() {
+            return Ok(());
+        }
+        if slots.windows(2).any(|w| w[0] >= w[1])
+            || slots.last().is_some_and(|&i| i >= self.applets.len())
+            || !self.can_remove_hierarchy_instances()
+        {
+            return Err(Error::Conflict);
+        }
+        let issuer = self
+            .security_domains()
+            .next()
+            .ok_or(Error::Conflict)?
+            .aid
+            .to_vec();
+        let mut removed = 0;
+        for &slot in slots.iter().rev() {
+            self.remove_instance(slot, Some(&issuer));
+            removed |= 1 << slot;
+        }
+        self.reindex_after_removal(removed);
+        Ok(())
+    }
+
     pub fn delete_gp_load(&mut self, aid: &[u8]) -> Result<()> {
         self.remove_load(aid, 0)
     }
@@ -422,6 +535,61 @@ impl InstalledProfile {
         })
     }
 
+    /// Cumulative deletion releases the modules once their final importer disappears.
+    pub fn delete_hierarchy_load(&mut self, aid: &[u8]) -> Result<()> {
+        self.retire_hierarchy_load(aid, true)
+    }
+
+    pub(super) fn retire_hierarchy_load(&mut self, aid: &[u8], journal: bool) -> Result<()> {
+        let p = self
+            .packages
+            .iter_mut()
+            .find(|p| !p.logically_deleted && p.aid == aid)
+            .ok_or(Error::Conflict)?;
+        p.logically_deleted = true;
+        p.security_domain = None;
+        if journal {
+            self.pending_gp.push(deletion_record(
+                crate::security_domain::CUMULATIVE_LOAD_RECORD,
+                aid,
+            ));
+        }
+        self.release_retired_loads(journal);
+        Ok(())
+    }
+
+    fn release_retired_loads(&mut self, journal: bool) {
+        while let Some(index) = self
+            .packages
+            .iter()
+            .filter(|p| p.logically_deleted)
+            .find_map(|p| self.check_load_removal(&p.aid, 0).ok())
+        {
+            let p = self.packages.remove(index);
+            if let Some(load) = self.dynamic_loads.remove(&p.aid).filter(|_| journal) {
+                // Its importers and instances are gone. Retire the online LOAD
+                // and its own marker together so a later LOAD may reuse the AID.
+                let marker =
+                    deletion_record(crate::security_domain::CUMULATIVE_LOAD_RECORD, &p.aid);
+                self.reclaimed_load_bytes += load.size + marker.len() as u32;
+                self.remove_gp_record(load.prefix);
+                self.remove_gp_record(marker);
+                for transfer in &p.extraditions {
+                    self.reclaimed_load_bytes += transfer.len() as u32;
+                    self.remove_gp_record(transfer.clone());
+                }
+            }
+            if journal && p.has_static_image() {
+                self.removed_package_fields.push(p.aid);
+            }
+        }
+    }
+
+    /// Journal bytes returned when deleting an importer also frees retired online libraries.
+    pub fn take_reclaimed_load_bytes(&mut self) -> u32 {
+        core::mem::take(&mut self.reclaimed_load_bytes)
+    }
+
     fn check_load_removal(&self, aid: &[u8], removed: u64) -> Result<usize> {
         let index = self
             .packages
@@ -483,6 +651,7 @@ impl InstalledProfile {
             self.pending_gp
                 .push(deletion_record(DELETE_PROFILE_LOAD, aid));
         }
+        self.release_retired_loads(true);
         Ok(())
     }
 
@@ -497,6 +666,7 @@ impl InstalledProfile {
             return Err(Error::Conflict);
         }
         self.packages.remove(index);
+        self.release_retired_loads(false);
         Ok(())
     }
 
@@ -551,6 +721,13 @@ impl InstalledProfile {
     /// Commit one preflighted instance removal without invoking application code.
     fn remove_instance(&mut self, index: usize, issuer: Option<&[u8]>) {
         let aid = self.applets[index].aid().to_vec();
+        for fields in self
+            .packages
+            .iter()
+            .filter_map(|p| p.exports().scalar_fields.as_ref())
+        {
+            fields.clear_owner(&aid);
+        }
         let target = &self.applets[index];
         if !target.installed_online() {
             self.pending_gp
@@ -592,6 +769,11 @@ impl InstalledProfile {
 
     fn reindex_after_removal(&mut self, removed: u64) {
         let aids = self.applets.iter().map(|app| app.aid().to_vec()).collect();
+        let service_directory = self
+            .applets
+            .iter()
+            .map(|app| app.service_directory[app.current].clone())
+            .collect();
         let mut servers = ShareableServers::default();
         for (i, app) in self.applets.iter_mut().enumerate() {
             app.reindex_fields(removed);
@@ -609,6 +791,7 @@ impl InstalledProfile {
             .collect();
         if let Some(last) = self.applets.last_mut() {
             last.aids = aids;
+            last.service_directory = service_directory;
             last.shareable_servers = servers;
             last.peer_classes = classes;
         }
@@ -632,7 +815,11 @@ fn reindexed_id(id: i16, removed: u64) -> i16 {
     if !(1..=MAX_APPLETS as i16).contains(&id) {
         return id;
     }
-    let preceding = (1u64 << (id - 1)) - 1;
+    let bit = 1u64 << (id - 1);
+    if removed & bit != 0 {
+        return 0;
+    }
+    let preceding = bit - 1;
     id - (removed & preceding).count_ones() as i16
 }
 
@@ -654,6 +841,9 @@ impl Applet {
                 return value;
             }
             self.dirty.set(true);
+            if new_index == 0 {
+                return 0;
+            }
             if matches!(declared, FieldType::Object | FieldType::Interface(_)) {
                 pack_object(kind, new_index).expect("decreasing a valid reference")
             } else {

@@ -72,6 +72,7 @@ def verify(sequence):
                   'euiccCiPKIdListForVerification', 'euiccCiPKIdListForSigningV3'):
         assert first.get(field) == second.get(field), field
     assert bytes.fromhex('020301') <= second['baseProfilePackageVersion'] < bytes.fromhex('030000')
+    assert second['additionalProfilePackageVersions'] == [bytes.fromhex('030301')]
     assert second['globalplatformVersion'] >= bytes.fromhex('020300')
     # This CI-trusted configuration supports all conditional options in
     # 4.2.13.2.8 except OS update. Bit 1 is the deprecated LoadCRL command.
@@ -79,7 +80,7 @@ def verify(sequence):
     required = {0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23}
     assert required <= rsp and not {1, 19} & rsp, sorted(rsp)
     uicc = bits(second['uiccCapability'])
-    assert 4 in uicc and uicc.intersection({6, 7}), sorted(uicc)
+    assert {4, 27, 28, 29} <= uicc and uicc.intersection({6, 7}), sorted(uicc)
     resources = second['extCardResource']
     tag, _, count, _ = bertlv_parse_one_rawtag(resources)
     assert (tag, count) == (0x81, bytes(1))

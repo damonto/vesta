@@ -12,6 +12,38 @@ use std::{fs::OpenOptions, path::Path};
 use vesta_card::lsi::{LsiBase, MepMode};
 
 impl Host {
+    fn recover_pending_content(&mut self) -> Result<(), Error> {
+        let pending = self
+            .db
+            .prepare("SELECT iccid,aid FROM scp11_pending_content ORDER BY position DESC")?
+            .query_map([], |r| {
+                Ok((r.get::<_, [u8; 10]>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !pending.is_empty() {
+            let tx = self.db.transaction()?;
+            let old: Vec<_> = self
+                .card
+                .profiles()
+                .iter()
+                .map(vesta_card::CardProfile::wire_iccid)
+                .collect();
+            let enabled = Self::enabled_profiles(&self.card);
+            for (iccid, aid) in pending {
+                self.card
+                    .rollback_pending_content(iccid, &aid)
+                    .map_err(|_| "could not roll back pending SCP11c content")?;
+            }
+            Self::sync(&self.card, &tx, &old, &enabled, self.id.as_ref())?;
+            schema::DeleteRows::prepare(&tx, "scp11_pending_content")?.execute(&[])?;
+            self.card.free_nvm_bytes = available_profile_space(&tx, &self.card)?;
+            self.card.free_ram_bytes = available_ram(&self.card)?;
+            tx.commit()?;
+            self.card.clear_modified_files();
+        }
+        Ok(())
+    }
+
     pub(crate) fn open(path: &Path, identity: Option<(&Path, &str)>) -> Result<Self, Error> {
         Self::open_configured(
             path,
@@ -102,6 +134,7 @@ impl Host {
             failed: false,
             _lock: lock,
         };
+        host.recover_pending_content()?;
         host.recover_memory_reset()?;
         Ok(host)
     }

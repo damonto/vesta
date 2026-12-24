@@ -1,6 +1,9 @@
 //! Laboratory RSP identity. Server certificates are provisioned per role and address.
+mod bdn;
 mod card_chain;
 mod card_signers;
+mod eap;
+mod isim_digest;
 mod roles;
 mod server_chain;
 mod servers;
@@ -29,6 +32,9 @@ use vesta_card::Sw;
 pub struct Identity {
     pub signers: CardSigners,
     pub servers: Servers,
+    pub(crate) bdn: bdn::Rules,
+    pub(crate) eap: eap::Credentials,
+    pub(crate) isim_digest: isim_digest::Credentials,
 }
 
 fn credential_directories(path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -150,7 +156,13 @@ impl Identity {
     ) -> std::result::Result<Self, Box<dyn std::error::Error>> {
         let signers = CardSigners::load(dir, eid, token)?;
         let servers = Servers::load(dir, address, &signers.primary().root)?;
-        Ok(Self { signers, servers })
+        Ok(Self {
+            signers,
+            servers,
+            bdn: bdn::Rules::load(dir)?,
+            eap: eap::Credentials::load(dir)?,
+            isim_digest: isim_digest::Credentials::load(dir)?,
+        })
     }
     fn verify_chain(leaf: &X509, root: &X509, issuers: &[&X509]) -> Result<()> {
         let curve = rsp_curve(root)?;

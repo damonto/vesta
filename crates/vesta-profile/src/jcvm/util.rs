@@ -98,7 +98,7 @@ pub(super) fn write<'a>(
     }
 }
 
-pub(super) fn store_gp_result(
+pub(super) fn store_bytes(
     cx: &mut super::Execution<'_>,
     dest: Value,
     offset: i16,
@@ -244,13 +244,13 @@ pub(super) fn invoke(
     }
 }
 
-/// Access a permanent runtime-owned AID. A successful copy is an atomic
+/// Access an applet-owned or runtime-owned AID. A successful copy is an atomic
 /// array write, including when the destination belongs to an open transaction.
 pub(super) fn aid_method(
     token: u8,
     args: &[Value],
     cx: &mut super::Execution<'_>,
-) -> Result<(i16, Option<Mutation>), UtilError> {
+) -> Result<Option<i16>, UtilError> {
     use Value::{Null, Short};
     let Some((&reference, args)) = args.split_first() else {
         return Err(UtilError::InvalidArguments);
@@ -258,22 +258,19 @@ pub(super) fn aid_method(
     let name = super::aid::Name::resolve(cx, reference)?;
     let aid = name.as_slice();
     match (token, args) {
-        (1, [Null]) | (2 | 4, [Null, Short(_), Short(_)]) => Ok((0, None)),
+        (1, [Null]) | (2 | 4, [Null, Short(_), Short(_)]) => Ok(Some(0)),
         (1, [other]) => {
             let other = super::aid::Name::resolve(cx, *other)?;
-            Ok((i16::from(aid[..5] == other.as_slice()[..5]), None))
+            Ok(Some(i16::from(aid[..5] == other.as_slice()[..5])))
         }
         (2 | 4, [source, Short(off), Short(len)]) => {
             let bytes = read(*source, cx.buffer, cx.arrays)?;
             let part = &bytes[range(*off, *len, bytes.len())?];
-            Ok((
-                i16::from(if token == 2 {
-                    aid == part
-                } else {
-                    aid.starts_with(part)
-                }),
-                None,
-            ))
+            Ok(Some(i16::from(if token == 2 {
+                aid == part
+            } else {
+                aid.starts_with(part)
+            })))
         }
         _ => {
             let (src, dest, off, len) = match (token, args) {
@@ -281,15 +278,12 @@ pub(super) fn aid_method(
                 (5, [Short(src), dest, Short(off), Short(len)]) => (*src, *dest, *off, *len),
                 _ => return Err(UtilError::InvalidArguments),
             };
-            let output = write(dest, cx.buffer, cx.arrays)?;
             let source = if len == 0 {
                 &aid[range(src, 0, aid.len())?.start..]
             } else {
                 &aid[range(src, len, aid.len())?]
             };
-            let target = range(off, source.len() as i16, output.len())?;
-            output[target.clone()].copy_from_slice(source);
-            Ok((source.len() as i16, mutation(dest, target, false)))
+            store_bytes(cx, dest, off, source)
         }
     }
 }

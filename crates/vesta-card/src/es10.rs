@@ -145,7 +145,7 @@ impl Card {
         self.require_lpa(tag)?;
         let data = match tag {
             0xbf3e if value == [0x5c, 1, 0x5a] => tlv(0x5a, &self.eid),
-            0xbf20 | 0xbf22 if value.is_empty() => self.info(tag == 0xbf22),
+            0xbf20 | 0xbf22 if value.is_empty() => self.info(tag == 0xbf22)?,
             0xbf3c if value.is_empty() => self.addresses.encode(&self.verification_ids),
             0xbf3f => self.addresses.set_default(value, &self.verification_ids)?,
             // SGP.22 §5.7.1 requires one set bit. X.680 §22.6 permits unnamed
@@ -178,14 +178,14 @@ impl Card {
         };
         Ok(tlv(tag, &data))
     }
-    /// TCA 3.2 UICCCapability in ASN.1 bit order, without DER padding metadata.
+    /// TCA 3.3.1 UICCCapability in ASN.1 bit order, without DER padding metadata.
     pub fn uicc_capabilities(&self) -> [u8; 4] {
         self.uicc_capabilities
     }
 
     pub fn set_uicc_capabilities(&mut self, bits: [u8; 4]) -> Result<()> {
-        // Bit 9 is RFU. The last named bit in this version is s16mode(29).
-        if bits[1] & 0x40 != 0 || bits[3] & 0x03 != 0 {
+        // Bit 9 is RFU. Bits 30 and 31 are eaka and iotminimal in TCA 3.3.1.
+        if bits[1] & 0x40 != 0 {
             return Err(Sw::DATA);
         }
         self.uicc_capabilities = bits;
@@ -202,10 +202,15 @@ impl Card {
     }
 
     /// Complete EUICCInfo2 object used in the signed AuthenticateServer response.
-    pub fn info2(&self) -> Vec<u8> {
-        tlv(0xbf22, &self.info(true))
+    pub fn info2(&self) -> Result<Vec<u8>> {
+        Ok(tlv(0xbf22, &self.info(true)?))
     }
-    fn info(&self, full: bool) -> Vec<u8> {
+
+    fn info(&self, full: bool) -> Result<Vec<u8>> {
+        // SGP.22 §4.3 requires a signing CI in at least one list on a v3 card.
+        if self.signing_ids.is_empty() && self.signing_ids_v3.is_empty() {
+            return Err(Sw::CONDITIONS);
+        }
         // Bits 18 and 20–23 cover Info1, cancellation, metadata updates and v3 contexts.
         let device_change = if self.encrypted_device_change {
             0x18
@@ -221,22 +226,22 @@ impl Card {
             && self.free_nvm_bytes >= MIN_INSTALLABLE_UPP
             && self.profiles.len() < usize::from(ISDP_SLOT_COUNT);
         let capabilities = [
-            if self.signed_smds { 7 } else { 0 },
+            if self.push_registration { 7 } else { 0 },
             0x1f | (u8::from(self.remote_profile_management) << 5)
                 | (u8::from(has_profile_capacity) << 7),
             // Bits 11 and 12 advertise Device Change and its encrypted response.
-            0xe6 | device_change | u8::from(self.crl_stapling),
-            0x2f | (u8::from(self.signed_smds) << 6) | (u8::from(self.v3_server_chain) << 7),
+            0xe7 | device_change,
+            0xef | (u8::from(self.managed_firmware.is_some()) << 4), // osUpdateSupport(19)
             0x80, // Bit 24: push service registration.
         ];
-        let capabilities = &capabilities[..4 + usize::from(self.signed_smds)];
+        let capabilities = &capabilities[..4 + usize::from(self.push_registration)];
         let mut data = vec![];
         if full {
             write_tlv(&mut data, 0x81, &[2, 3, 1]);
         }
         write_tlv(&mut data, 0x82, &[2, 1, 0]);
         if full {
-            write_tlv(&mut data, 0x83, &[0, 1, 0]);
+            write_tlv(&mut data, 0x83, &self.managed_firmware.unwrap_or([0, 1, 0]));
             // SGP.22 requires zero installed applications in EUICCInfo2.
             let res = extended_resources(&[0], self.free_nvm_bytes, self.free_ram_bytes);
             write_tlv(&mut data, 0x84, &res);
@@ -280,6 +285,8 @@ impl Card {
             if let Some(tre) = &self.tre {
                 tre.encode(&mut data);
             }
+            // §4.3: one highest minor/revision per additional major version.
+            write_tlv(&mut data, 0xaf, &tlv(0x04, &[3, 3, 1]));
             write_tlv(&mut data, 0x90, &[0]);
         }
         if !self.signing_ids_v3.is_empty() {
@@ -297,7 +304,7 @@ impl Card {
             write_tlv(&mut data, 0x88, capabilities);
         }
         write_tlv(&mut data, 0x93, &[3, 1, 0]);
-        data
+        Ok(data)
     }
     /// Maximum cumulative DER size of RPM command results for one package.
     pub const MAX_RPM_RESULTS: usize = 2048;
@@ -534,6 +541,7 @@ impl Card {
     }
     pub(super) fn remove_profile(&mut self, index: usize) {
         let iccid = self.profiles.remove(index).wire_iccid();
+        self.reconcile_ecat_endpoint();
         self.pin_sets.remove(index);
         self.barred_csim.retain(|(owner, _)| *owner != iccid);
         for port in core::iter::once(&mut self.port).chain(&mut self.other_ports) {
@@ -597,9 +605,7 @@ impl Card {
     /// Finish an accepted ES10c reset, including one restored after power loss.
     /// The caller restores the command port and the validated reset-options mask.
     pub fn apply_memory_reset(&mut self, mask: u8) -> u8 {
-        if mask & 0x20 != 0 {
-            self.addresses.reset_default_dp();
-        }
+        let restored_dp = mask & 0x20 != 0 && self.addresses.reset_default_dp();
         let before = self.profiles.len();
         let mut affected = 0u32;
         self.profiles.retain(|p| {
@@ -612,8 +618,11 @@ impl Card {
             !selected
         });
         if self.profiles.len() == before {
-            return 1; // nothingToDelete, including a successful address-only reset
+            // SGP.22 §5.7.19 permits both codes for an address reset.
+            // SGP.23-1 §§4.2.24.2.3/05 and 4.2.24.2.5/05 expect ok on change.
+            return u8::from(!restored_dp);
         }
+        self.reconcile_ecat_endpoint();
         let remaining: alloc::collections::BTreeSet<_> =
             self.profiles.iter().map(CardProfile::wire_iccid).collect();
         self.pin_sets.retain(|set| remaining.contains(&set.iccid));

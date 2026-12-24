@@ -104,7 +104,10 @@ def download(args, address, matching_id):
 
 
 def initialize_card(open_card):
-    store = open_card(initialize=initialize)
+    check_empty_card(open_card(initialize=initialize))
+
+
+def check_empty_card(store):
     assert exchange(store, 'ProfileInfoListRequest', {}, 'ProfileInfoListResponse') == ('profileInfoListOk', [])
     assert exchange(store, 'ListNotificationRequest', {}, 'ListNotificationResponse') == ('notificationMetadataList', [])
 
@@ -159,20 +162,34 @@ def remote_enable(open_card, args, address):
 
 
 def setup_card(open_card, args, steps):
+    def install(step, address):
+        return download(args, address, 'VESTA-NOTIF-' + step.upper())
+
+    def remove(number):
+        lpac(args, 'notification', 'remove', str(number))
+
+    def change(step):
+        lpac(args, 'profile', step, ICCIDS[0], *([] if step == 'delete' else ['0']))
+
+    initialize_card(open_card)
+    return prepare_notifications(open_card, steps, install, remove, change,
+                                 lambda: remote_enable(open_card, args, ADDRESSES[0]))
+
+
+def prepare_notifications(open_card, steps, install, remove, change, remote=None):
     installs = {}
     expected = []
-    initialize_card(open_card)
     for step in steps:
         if step in ('clear', 'remove-pir', 'remove-rpr'):
             metadata = signed_metadata(open_card, expected)
             for item, meta in zip(expected[:], metadata, strict=True):
                 if step == 'clear' or step == 'remove-' + item[0]:
-                    lpac(args, 'notification', 'remove', str(meta['seqNumber']))
+                    remove(meta['seqNumber'])
                     expected.remove(item)
         elif step in ('all', 'no-install', 'other', 'second', 'rpm', 'rpm-other'):
             index = int(step == 'second')
             address, iccid = ADDRESSES[index], WIRE_IDS[index]
-            number, transaction = download(args, address, 'VESTA-NOTIF-' + step.upper())
+            number, transaction = install(step, address)
             installs[number] = transaction
             expected.append(('pir', INSTALL, address, iccid))
             if step in ('all', 'other'):
@@ -181,13 +198,13 @@ def setup_card(open_card, args, steps):
             assert any(m['seqNumber'] == number and m['iccid'] == iccid
                        and e[0] == 'pir' for e, m in zip(expected, stored, strict=True))
         elif step == 'remote-enable':
-            receipt = remote_enable(open_card, args, ADDRESSES[0])
+            receipt = remote()
             expected.extend([('rpr', 1, ADDRESSES[0], None),
                              ('osn', 8, ADDRESSES[int('rpm-other' in steps)], WIRE_IDS[0])])
             assert signed_metadata(open_card, expected)[0] == receipt
         else:
             event = {'enable': ENABLE, 'disable': DISABLE, 'delete': DELETE}[step]
-            lpac(args, 'profile', step, ICCIDS[0], *([] if step == 'delete' else ['0']))
+            change(step)
             expected.append(('osn', event, ADDRESSES[0], WIRE_IDS[0]))
     return expected, signed_metadata(open_card, expected), installs
 
@@ -264,27 +281,30 @@ def retrieve_notifications(open_card, args, sequence, expected, metadata, instal
     # Compare every complete signed envelope on the wire to its validated lpac
     # dump. This also catches a list that returns the correct metadata but an
     # incorrect signature, certificate, transaction, or installation outcome.
-    verify = runpy.run_path(str(TOOLS / 'check-controlled.py'))['verify_signed_notification']
     output = subprocess.check_output([args.lpac, 'notification', 'dump', '-a'], text=True,
                                      env=dict(os.environ, LPAC_APDU='pcsc'))
     dumps = [obj for line in output.splitlines() if (obj := json.loads(line))['type'] == 'notification']
     dumps.sort(key=itemgetter('seqNumber'))
-    store = open_card()
     envelopes = []
-    for spec, meta, dump in zip(expected, metadata, dumps, strict=True):
+    for meta, dump in zip(metadata, dumps, strict=True):
         number = meta['seqNumber']
         assert dump['eid'] == '89049032123451234512345678901235'
         assert dump['seqNumber'] == number and dump['notificationAddress'] == meta['notificationAddress']
-        raw = b64decode(dump['pendingNotification'], validate=True)
+        envelopes.append(b64decode(dump['pendingNotification'], validate=True))
+    verify_retrieval(open_card(), args.lab / 'identity', sequence, expected, metadata, installs, envelopes)
+
+
+def verify_retrieval(store, identity, sequence, expected, metadata, installs, envelopes):
+    verify = runpy.run_path(str(TOOLS / 'check-controlled.py'))['verify_signed_notification']
+    for spec, meta, raw in zip(expected, metadata, envelopes, strict=True):
         pir = spec[0] == 'pir'
-        verify(raw, args.lab / 'identity', pir)
+        verify(raw, identity, pir)
         choice, entry = asn1_v3.decode('PendingNotification', raw)
         if pir:
             assert choice == 'profileInstallationResult'
-            check_installation_result(store, raw, entry['profileInstallationResultData'], meta, installs[number])
+            check_installation_result(store, raw, entry['profileInstallationResultData'], meta, installs[meta['seqNumber']])
         else:
             assert choice == 'otherSignedNotification' and entry['tbsOtherNotification'] == meta
-        envelopes.append(raw)
 
     def retrieve(criteria, selected):
         assert sorted(retrieve_envelopes(store, criteria)) == sorted(selected), (sequence, criteria)
@@ -349,32 +369,37 @@ def lifecycle_notifications(open_card, args):
         list_local(open_card(), [])
         lpac(args, 'profile', operation, ICCIDS[0], *([] if operation == 'delete' else ['0']))
         store = open_card(initialize=initialize)
-        entries = retrieve_envelopes(store)
-        metadata = []
-        pending_addresses = set(ADDRESSES)
-        numbers = set()
-        for raw in entries:
-            kind, entry = asn1_v3.decode('PendingNotification', raw)
-            assert kind == 'otherSignedNotification'
-            meta = entry['tbsOtherNotification']
-            number, address = meta['seqNumber'], meta['notificationAddress']
-            assert number > seq and number not in numbers and address in pending_addresses
-            numbers.add(number)
-            pending_addresses.remove(address)
-            assert meta == {'seqNumber': number, 'profileManagementOperation': bit_string(event),
-                            'notificationAddress': address, 'iccid': WIRE_IDS[0]}
-            verify(raw, args.lab / 'identity', False)
-            metadata.append(meta)
-        assert not pending_addresses, pending_addresses
-        seq = max(numbers)
-        list_local(store, metadata)
-        for item in metadata:
-            result = exchange(store, 'NotificationSentRequest', {'seqNumber': item['seqNumber']},
-                              'NotificationSentResponse')
-            assert result == {'deleteNotificationStatus': 0}
-        list_local(store, [])
+        seq = check_recipients(store, args.lab / 'identity', verify, event, seq)
         del store
         print(f'5.2.8.2.1/01 {operation}: both recipients and signatures verified', flush=True)
+
+
+def check_recipients(store, identity, verify, event, seq):
+    entries = retrieve_envelopes(store)
+    metadata = []
+    pending_addresses = set(ADDRESSES)
+    numbers = set()
+    for raw in entries:
+        kind, entry = asn1_v3.decode('PendingNotification', raw)
+        assert kind == 'otherSignedNotification'
+        meta = entry['tbsOtherNotification']
+        number, address = meta['seqNumber'], meta['notificationAddress']
+        assert number > seq and number not in numbers and address in pending_addresses
+        numbers.add(number)
+        pending_addresses.remove(address)
+        assert meta == {'seqNumber': number, 'profileManagementOperation': bit_string(event),
+                        'notificationAddress': address, 'iccid': WIRE_IDS[0]}
+        verify(raw, identity, False)
+        metadata.append(meta)
+    assert not pending_addresses, pending_addresses
+    seq = max(numbers)
+    list_local(store, metadata)
+    for item in metadata:
+        result = exchange(store, 'NotificationSentRequest', {'seqNumber': item['seqNumber']},
+                          'NotificationSentResponse')
+        assert result == {'deleteNotificationStatus': 0}
+    list_local(store, [])
+    return seq
 
 
 def client(args):

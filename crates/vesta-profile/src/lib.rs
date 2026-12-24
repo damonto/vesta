@@ -16,6 +16,8 @@ pub mod ara;
 pub mod ber_file;
 mod cap;
 pub mod domain_memory;
+mod eap;
+pub use eap::{split_eap_type, EapClient};
 pub mod geolocation;
 pub mod gsm_files;
 mod jcvm;
@@ -50,6 +52,9 @@ pub enum GpChannelOperation {
 
 /// Channel-specific adapter for an installed applet's associated Security Domain.
 pub trait GpChannelService {
+    /// Number of GET DATA response bytes available through further GET RESPONSE calls.
+    fn remaining_response(&self, applet: &[u8]) -> usize;
+
     fn exchange(
         &self,
         domain: Option<&[u8]>,
@@ -63,9 +68,10 @@ pub use application::{
     ApduTransport, Applet, AppletResponse, AppletSession, CardClock, FileControl,
     GeographicalLocationListener, PersonalizationTarget, PostedEnvelope, T0ContinuationEvent,
 };
-pub use cap::load_file_module_aids;
+pub use cap::{check_import_access, load_file_module_aids};
 pub use jcvm::registry::ToolkitEvent;
 pub use jcvm::signature::retail_mac_method_1;
+pub use jcvm::string::gsm_septets;
 pub use recovery::{relink_profile, restore_with_entropy, restore_with_gp_records};
 pub use toolkit_bip::{BipChannels, BipMode};
 pub use toolkit_menu::{MenuEntry, MenuTitle, DEFAULT_MENU_TEXT_ATTRIBUTE};
@@ -253,12 +259,13 @@ pub struct InstalledProfile {
     additional_open_restrictions: u8,
     domain_restrictions: alloc::collections::BTreeMap<Vec<u8>, u8>,
     implicit_apps: security_domain::ImplicitApplications,
-    // Internal registry identifiers allocated by GP INSTALL for native SSDs.
-    dynamic_domains: alloc::collections::BTreeSet<u16>,
+    // Native GP-installed SSDs keyed by PE identifier. The value records SCP11c creation.
+    dynamic_domains: alloc::collections::BTreeMap<u16, bool>,
     dynamic_loads: alloc::collections::BTreeMap<Vec<u8>, DynamicLoad>,
     removed_applet_fields: Vec<Vec<u8>>,
     removed_package_fields: Vec<Vec<u8>>,
     removed_gp: Vec<Vec<u8>>,
+    reclaimed_load_bytes: u32,
     pending_gp: Vec<Vec<u8>>,
     entropy: Option<EntropySource>,
     packages: Vec<application::LoadPackage>,
@@ -337,17 +344,29 @@ impl InstalledProfile {
     }
 
     pub fn load_files(&self) -> impl Iterator<Item = LoadFile<'_>> {
-        self.packages.iter().map(|package| LoadFile {
-            provider: self
-                .dynamic_loads
-                .get(&package.aid)
-                .and_then(|load| load.provider.as_deref()),
-            aid: &package.aid,
-            module: package.module_aids.first().map_or(&[], Vec::as_slice),
-            modules: &package.module_aids,
-            version: &package.version,
-            security_domain: package.security_domain.as_deref(),
-        })
+        self.registry_load_files(false)
+    }
+
+    /// Executable Load Files retained until their last static reference is removed.
+    pub fn logically_deleted_load_files(&self) -> impl Iterator<Item = LoadFile<'_>> {
+        self.registry_load_files(true)
+    }
+
+    fn registry_load_files(&self, deleted: bool) -> impl Iterator<Item = LoadFile<'_>> {
+        self.packages
+            .iter()
+            .filter(move |p| p.logically_deleted == deleted)
+            .map(|package| LoadFile {
+                provider: self
+                    .dynamic_loads
+                    .get(&package.aid)
+                    .and_then(|load| load.provider.as_deref()),
+                aid: &package.aid,
+                module: package.module_aids.first().map_or(&[], Vec::as_slice),
+                modules: &package.module_aids,
+                version: &package.version,
+                security_domain: package.security_domain.as_deref(),
+            })
     }
     pub fn application_aids(&self) -> impl Iterator<Item = &[u8]> {
         self.directories()
@@ -1216,18 +1235,22 @@ pub fn interpret_with_session(
     entropy: EntropySource,
     report: impl FnMut(PeStatus),
 ) -> Result<InstalledProfile> {
-    interpret_with_load_memory(der, session, entropy, None, report)
+    interpret_with_eap(der, session, entropy, None, None, report)
 }
 
 /// Check load-file minima against the platform resources available at installation.
-pub fn interpret_with_load_memory(
+/// Admit mandatory EAP only when the platform can serve all personalized clients.
+/// Without a provider, reject the service at the Profile Header.
+pub fn interpret_with_eap(
     der: &[u8],
     session: AppletSession<'_>,
     entropy: EntropySource,
     memory: Option<security_domain::LoadMemory>,
+    provider: Option<&dyn Fn(EapClient<'_>) -> bool>,
     mut report: impl FnMut(PeStatus),
 ) -> Result<InstalledProfile> {
     let mut interpreter = Interpreter::new(&mut report);
+    interpreter.eap = provider;
     let result = interpret_profile(
         der,
         Installation {
@@ -1283,6 +1306,7 @@ impl PePosition {
 }
 
 struct Interpreter<'a> {
+    eap: Option<&'a dyn Fn(EapClient<'_>) -> bool>,
     identification: Option<u16>,
     position: PePosition,
     report: &'a mut dyn FnMut(PeStatus),
@@ -1293,6 +1317,7 @@ impl<'a> Interpreter<'a> {
         Self {
             identification: None,
             position: PePosition::default(),
+            eap: None,
             report,
         }
     }
@@ -1352,6 +1377,7 @@ fn interpret_profile(
         interpreter.position.required(&mut header, 0x84)?;
     }
     let mut services = interpreter.position.required(&mut header, 0xa5)?;
+    let mut required_eap = None;
     let mut previous_service = 0;
     let mut base_naa = 0u8;
     while !services.is_empty() {
@@ -1380,8 +1406,13 @@ fn interpret_profile(
                     return Err(Error::Encoding);
                 }
             }
+            0x8a if interpreter.eap.is_some()
+                || matches!(installation.mode, InstallMode::RelinkProfile) =>
+            {
+                required_eap = Some(interpreter.position.offset);
+            }
             0x8c => return Err(Error::RequiredRuntime), // MULTOS
-            0x84..=0x89 | 0x8b | 0x90..=0x99 => (),
+            0x84..=0x89 | 0x8b | 0x90..=0x9d => (),
             _ => return Err(Error::RequiredService),
         }
     }
@@ -1438,6 +1469,7 @@ fn interpret_profile(
         removed_applet_fields: Vec::new(),
         removed_package_fields: Vec::new(),
         removed_gp: Vec::new(),
+        reclaimed_load_bytes: 0,
         pending_gp: Vec::new(),
         entropy: installation.entropy,
         packages: Vec::new(),
@@ -1583,6 +1615,15 @@ fn interpret_profile(
                         volatile: 0,
                     },
                 )?;
+            }
+            // Relink the committed UPP without requiring external credentials.
+            // The live backend still checks those on every AUTHENTICATE.
+            if let Some(offset) = required_eap {
+                if !img.supports_eap(interpreter.eap.unwrap_or(&|_| true)) {
+                    interpreter.identification = None;
+                    interpreter.position.offset = offset;
+                    return Err(Error::RequiredService);
+                }
             }
             img.packages = packages;
             Applet::finish_registry(&mut img.applets);

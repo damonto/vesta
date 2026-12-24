@@ -271,12 +271,17 @@ impl Script<'_> {
             if cmd.ins == 0xe2 {
                 let aid = domain.aid.to_vec();
                 let target = crate::ara::StoreTarget::Remote(&mut self.state);
+                let authenticated = self.origin.protection != super::Protection::None;
                 return self.card.domain_store(
                     self.index,
                     target,
                     &aid,
                     cmd,
-                    self.origin.protection != super::Protection::None,
+                    crate::security_domain::StoreAuthority {
+                        authenticated,
+                        owner: authenticated,
+                        scp11c: false,
+                    },
                     self.backend,
                 );
             }

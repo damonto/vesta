@@ -157,7 +157,7 @@ def client(args):
     verify_queries(listing, aids, args.icons)
 
 
-def verify_queries(listing, aids, icons):
+def verify_queries(listing, aids, icons, *, only=None):
     profiles = []
     for i, (iccid, aid) in enumerate(zip(ICCIDS, aids, strict=True), start=1):
         profile = dict(iccid=iccid, isdpAid=aid, profileState=int(i == 1), iconType=1,
@@ -171,6 +171,8 @@ def verify_queries(listing, aids, icons):
             profile.update(profileNickname='Nickname 3', profilePolicyRules=(b'\x20', 3))
         profiles.append(profile)
     for sequence, tags in enumerate(FILTERS, start=1):
+        if only is not None and sequence != only:
+            continue
         request = {}
         selected = profiles
         if sequence == 2 or sequence >= 21:

@@ -97,6 +97,7 @@ impl Proactive {
         let mut devices: Option<&[u8]> = None;
         let mut duplicate_devices = false;
         while pos < self.list.len() {
+            let first = pos == 0;
             let item = element(&self.list, pos).ok_or_else(denied)?;
             pos = item.value.end;
             let data = &self.list[item.value];
@@ -105,21 +106,15 @@ impl Proactive {
                     let [_, kind, qualifier] = data else {
                         return Err(denied());
                     };
-                    if matches!(command, Some((0x72, _)))
-                        && !duplicate_devices
-                        && matches!(devices, Some([0x81, 0x31..=0x3f]))
-                        && !matches!(kind, 0x72 | 0x73)
-                        && encapsulated_fields(
-                            &self.list[pos..],
-                            (*kind == 0x27).then_some(timer_mask),
-                        )
-                    {
-                        // §6.6.42 routes the second command to the eCAT client.
-                        // Its device and resource identifiers belong to that client.
-                        break;
-                    }
                     if command.replace((*kind, *qualifier)).is_some() {
                         return Err(denied());
+                    }
+                    if matches!(kind, 0x72 | 0x73) {
+                        if !first || !plain_ecat(*kind, *qualifier, &self.list[pos..], timer_mask) {
+                            return Err(denied());
+                        }
+                        // Inner resource identifiers belong to the addressed client.
+                        break;
                     }
                 }
                 Some(2) => duplicate_devices |= devices.replace(data).is_some(),
@@ -169,20 +164,39 @@ impl Proactive {
     }
 }
 
-fn encapsulated_fields(fields: &[u8], timer_mask: Option<u8>) -> bool {
-    let Some(devices) = element(fields, 0) else {
-        return false;
-    };
-    if devices.tag.map(|tag| tag & 0x7f) != Some(2) || devices.value.len() != 2 {
+// TS 102 223 §§6.6.42–43. Class u permits only a plain command or a session
+// end. Security association setup and protected containers require class x.
+fn plain_ecat(kind: u8, qualifier: u8, mut fields: &[u8], timer_mask: u8) -> bool {
+    fn take<'a>(fields: &mut &'a [u8], tag: u8) -> Option<&'a [u8]> {
+        let item = element(fields, 0)?;
+        if item.tag.map(|t| t & 0x7f) != Some(tag) {
+            return None;
+        }
+        let value = &fields[item.value.clone()];
+        *fields = &fields[item.value.end..];
+        Some(value)
+    }
+
+    if qualifier != 0 || !matches!(take(&mut fields, 2), Some([0x81, 0x31..=0x3f])) {
         return false;
     }
-    let mut pos = devices.value.end;
+    if kind == 0x73 {
+        return fields.is_empty();
+    }
+    let Some([_, inner, _]) = take(&mut fields, 1) else {
+        return false;
+    };
+    if matches!(inner, 0x72 | 0x73) || !matches!(take(&mut fields, 2), Some([0x81, _])) {
+        return false;
+    }
+    let timer_mask = (*inner == 0x27).then_some(timer_mask);
+    let mut pos = 0;
     let mut timer = None;
     while pos < fields.len() {
         let Some(item) = element(fields, pos) else {
             return false;
         };
-        if matches!(item.tag.map(|tag| tag & 0x7f), Some(1 | 2)) {
+        if matches!(item.tag.map(|tag| tag & 0x7f), Some(1 | 2 | 0x60)) {
             return false;
         }
         if timer_mask.is_some() && item.tag.map(|tag| tag & 0x7f) == Some(0x24) {
@@ -356,6 +370,42 @@ mod tests {
                 Err(Failure::Toolkit(COMMAND_NOT_ALLOWED))
             ));
         }
+    }
+
+    #[test]
+    fn ecat_security_objects_require_a_negotiated_channel() {
+        let mut handler = Proactive::default();
+        let display = [0x81, 3, 7, 0x21, 0, 0x82, 2, 0x81, 2, 0x8d, 2, 4, b'X'];
+        let sequence = [0x21, 3, 0, 0, 1];
+        let mac = [0x60, 8, 1, 2, 3, 4, 5, 6, 7, 8];
+        let template = [0xa3, 3, 0x86, 1, 0x80];
+        let protected = [sequence.as_slice(), &display, &mac].concat();
+        let encrypted = [&[0xa2, 16][..], &[0; 16], &mac].concat();
+        for (kind, qualifier, destination, data) in [
+            (0x72, 0, 0x31, &[][..]),
+            (0x72, 0, 0x31, protected.as_slice()),
+            (0x72, 0, 0x31, &protected[sequence.len()..]),
+            (0x72, 0, 0x31, encrypted.as_slice()),
+            (0x73, 0, 0x82, &[]),
+            (0x73, 0, 0x31, &template),
+            (0x73, 1, 0x31, &template),
+            (0x73, 2, 0x31, &template),
+            (0x73, 3, 0x31, &template),
+            (0x73, 4, 0x31, &[]),
+        ] {
+            assert!(handler.init(kind, qualifier, destination, data).is_ok());
+            assert!(matches!(
+                handler.send(0, None, None),
+                Err(Failure::Toolkit(COMMAND_NOT_ALLOWED))
+            ));
+            assert!(handler.command.is_none());
+        }
+        assert!(handler.init(0x73, 0, 0x31, &[]).is_ok());
+        assert!(handler.send(0, None, None).is_ok());
+        assert_eq!(
+            &handler.command.unwrap()[5..],
+            &[0x73, 0, 0x82, 2, 0x81, 0x31]
+        );
     }
 
     #[test]

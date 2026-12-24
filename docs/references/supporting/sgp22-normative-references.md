@@ -16,7 +16,7 @@ This inventory follows the 97 numbered references in SGP.22 v3.1 §1.7.1. The so
 | 10 | GP Amendment C v1.2 | Reviewed | `GPC-SPE-025-v1.2.pdf` |
 | 11 | GP Amendment D v1.1.1 | Reviewed | `GPC-SPE-014-v1.1.1.pdf` |
 | 12 | GP Amendment E v1.0 | Reviewed | `GPC-SPE-042-v1.0.pdf` |
-| 13 | GP Amendment F v1.3 | Historical edition, registration or purchase required | [Publisher source](https://globalplatform.org/specs-library/secure-channel-protocol-11-amendment-f/) |
+| 13 | GP Amendment F v1.3 | November 2021 final edition requires the publisher’s download form. The SCP11c authorization and deletion checks follow the [June 2021 second public review, Annex B](https://globalplatform.org/wp-content/uploads/2021/06/GPC_2.3_F_SCP11_v1.2.1.5_Public_Review_2.pdf#page=59). The CA-KLOC identifier commands were checked against the [v1.2 release](https://globalplatform.org/wp-content/uploads/2017/09/GPC_2_3_F_SCP11_v1.2_PublicRelease.pdf#page=35) and the [February 2021 public review](https://globalplatform.org/wp-content/uploads/2021/02/GPC_2.3_F_SCP11_v1.2.1.3_Public_Review.pdf#page=36). | [Publisher source](https://globalplatform.org/specs-library/secure-channel-protocol-11-amendment-f/) |
 | 14 | ISO/IEC 7816-4:2013 | Withdrawn edition, successor published in 2020 | [Publisher source](https://www.iso.org/standard/54550.html) |
 | 15 | ISO/IEC 18004:2015 | Withdrawn edition, successor published in 2024 | [Publisher source](https://www.iso.org/standard/62021.html) |
 | 16 | RFC 5246 | Reviewed | `rfc5246.txt` · [Publisher source](https://www.rfc-editor.org/rfc/rfc5246.txt) |

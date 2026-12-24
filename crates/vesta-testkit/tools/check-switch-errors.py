@@ -39,14 +39,17 @@ def expected(args, number, enabled):
 
 
 def switch_nominal(args, case, sequence, enable):
+    verify_switch(case, sequence, enable, expected(args, 1, enable), RPM['connect_card'])
+
+
+def verify_switch(case, sequence, enable, target, connect_card):
     operation = 'Enable' if enable else 'Disable'
-    target = expected(args, 1, enable)
     kind = 'isdpAid' if sequence % 2 else 'iccid'
     selector = kind, target[kind]
     refresh = sequence <= 4
     changed = sequence in (3, 4)
     terminal = PROFILE_STATE_CHANGE if changed else TERMINAL_PROFILE
-    connection, send = RPM['connect_card']()
+    connection, send = connect_card()
     try:
         initialize(connection, send, terminal)
         store = RPM['select_isdr'](send)
@@ -81,28 +84,32 @@ def reject(operation, error, profiles, target):
     section = 21 if operation == 'Enable' else 22
     for case in (3, 4):
         for i, kind in enumerate(('isdpAid', 'iccid')):
-            connection, send = RPM['connect_card']()
-            try:
-                initialize(connection, send)
-                store = RPM['select_isdr'](send)
-                request = asn1_v3.encode(operation + 'ProfileRequest', {
-                    'profileIdentifier': (kind, (UNKNOWN if error == 1 else target)[kind]), 'refreshFlag': True})
-                if case == 3:
-                    assert store(request, 0x6a82 if error == 1 else 0x6985, case3=True) == b''
-                else:
-                    result = asn1_v3.decode(operation + 'ProfileResponse', store(request))
-                    assert result == {operation.lower() + 'Result': error}, result
-                read_all = error == 3 and operation == 'Enable'
-                criteria = {} if read_all else {'searchCriteria': (kind, target[kind])}
-                observed = PEER['exchange'](store, 'ProfileInfoListRequest', criteria, 'ProfileInfoListResponse')
-                choice, entries = observed
-                assert choice == 'profileInfoListOk'
-                assert sorted(entries, key=lambda p: p['iccid']) == sorted(
-                    profiles if read_all else [target], key=lambda p: p['iccid']), observed
-            finally:
-                connection.disconnect()
+            verify_rejection(operation, error, profiles, target, case, kind, RPM['connect_card'])
             sequence = (error - 1) * 2 + i + 1
             print(f'4.2.{section}.2.{2 if case == 3 else 4}/{sequence:02} passed', flush=True)
+
+
+def verify_rejection(operation, error, profiles, target, case, kind, connect_card):
+    connection, send = connect_card()
+    try:
+        initialize(connection, send)
+        store = RPM['select_isdr'](send)
+        request = asn1_v3.encode(operation + 'ProfileRequest', {
+            'profileIdentifier': (kind, (UNKNOWN if error == 1 else target)[kind]), 'refreshFlag': True})
+        if case == 3:
+            assert store(request, 0x6a82 if error == 1 else 0x6985, case3=True) == b''
+        else:
+            result = asn1_v3.decode(operation + 'ProfileResponse', store(request))
+            assert result == {operation.lower() + 'Result': error}, result
+        read_all = error == 3 and operation == 'Enable'
+        criteria = {} if read_all else {'searchCriteria': (kind, target[kind])}
+        observed = PEER['exchange'](store, 'ProfileInfoListRequest', criteria, 'ProfileInfoListResponse')
+        choice, entries = observed
+        assert choice == 'profileInfoListOk'
+        assert sorted(entries, key=lambda p: p['iccid']) == sorted(
+            profiles if read_all else [target], key=lambda p: p['iccid']), observed
+    finally:
+        connection.disconnect()
 
 
 def queue_mno_status(connection, counter):
@@ -149,30 +156,35 @@ def confirm_sms_receipt(send, length, keys, spi):
     send(fetch_sms_receipt(send, length, keys, spi))
 
 
+def verify_busy(operation, profiles, target, case, kind, counter, connect_card):
+    connection, send = connect_card()
+    try:
+        initialize(connection, send)
+        store = RPM['select_isdr'](send)
+        length, keys, spi = queue_mno_status(connection, counter)
+        request = asn1_v3.encode(operation + 'ProfileRequest', {
+            'profileIdentifier': (kind, target[kind]), 'refreshFlag': kind == 'iccid'})
+        if case == 3:
+            assert store(request, 0x9300, case3=True) == b''
+        else:
+            # §4.2.21.2.5 requires the FETCH indication for an enabled catBusy capability.
+            pending = 0x9100 | length
+            status = pending if operation == 'Enable' else (0x9000, pending)
+            reply = asn1_v3.decode(operation + 'ProfileResponse', store(request, status))
+            assert reply == {operation.lower() + 'Result': 5}, reply
+        confirm_sms_receipt(send, length, keys, spi)
+        criteria = {} if operation == 'Enable' else {'searchCriteria': (kind, target[kind])}
+        observed = PEER['exchange'](store, 'ProfileInfoListRequest', criteria, 'ProfileInfoListResponse')
+        assert observed == ('profileInfoListOk', profiles), observed
+    finally:
+        connection.disconnect()
+
+
 def cat_busy(operation, profiles, target, first_counter):
     for case in (3, 4):
         for index, kind in enumerate(('isdpAid', 'iccid')):
-            connection, send = RPM['connect_card']()
-            try:
-                initialize(connection, send)
-                store = RPM['select_isdr'](send)
-                length, keys, spi = queue_mno_status(connection, first_counter + 2 * (case - 3) + index)
-                request = asn1_v3.encode(operation + 'ProfileRequest', {
-                    'profileIdentifier': (kind, target[kind]), 'refreshFlag': kind == 'iccid'})
-                if case == 3:
-                    assert store(request, 0x9300, case3=True) == b''
-                else:
-                    # §4.2.21.2.5 requires the FETCH indication for an enabled catBusy capability.
-                    pending = 0x9100 | length
-                    status = pending if operation == 'Enable' else (0x9000, pending)
-                    reply = asn1_v3.decode(operation + 'ProfileResponse', store(request, status))
-                    assert reply == {operation.lower() + 'Result': 5}, reply
-                confirm_sms_receipt(send, length, keys, spi)
-                criteria = {} if operation == 'Enable' else {'searchCriteria': (kind, target[kind])}
-                observed = PEER['exchange'](store, 'ProfileInfoListRequest', criteria, 'ProfileInfoListResponse')
-                assert observed == ('profileInfoListOk', profiles), observed
-            finally:
-                connection.disconnect()
+            counter = first_counter + 2 * (case - 3) + index
+            verify_busy(operation, profiles, target, case, kind, counter, RPM['connect_card'])
             section = 21 if operation == 'Enable' else 22
             print(f'4.2.{section}.2.{2 if case == 3 else 4}/{index + 7:02} passed', flush=True)
             if operation == 'Enable':

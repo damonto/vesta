@@ -57,7 +57,9 @@ fn block_remainder(mut block: &[u8], mut remaining: usize, dgi: bool) -> Result<
 fn collect_public_objects(
     mut fields: &[u8],
     issuer: bool,
-    objects: &mut BTreeMap<u16, Vec<u8>>,
+    domain: &SecurityDomain<'_>,
+    dgi: bool,
+    objects: &mut BTreeMap<(u16, Vec<u8>), Vec<u8>>,
 ) -> Result<()> {
     if fields.is_empty() {
         return Err(Error::Encoding);
@@ -65,17 +67,37 @@ fn collect_public_objects(
     while !fields.is_empty() {
         let original = fields;
         let (tag, value) = take(&mut fields)?;
-        if !matches!(tag, 0x42 | 0x45 | 0x66 | 0x67 | 0x5f50) {
-            return Err(Error::Unsupported);
-        }
-        check_object(tag, value, issuer)?;
-        objects.insert(tag, original[..original.len() - fields.len()].to_vec());
+        let mut kind = tag;
+        let key = match tag {
+            0x42 | 0x45 | 0x66 | 0x67 | 0x5f50 => {
+                check_object(tag, value, issuer)?;
+                Vec::new()
+            }
+            0xa6 if !dgi => {
+                let payload = fields;
+                let (object, reference) = domain.scp11_object(value, &mut fields)?;
+                if object == 0x70 && payload.first() == Some(&0x92) {
+                    return Err(Error::Encoding);
+                }
+                kind = object;
+                reference.to_vec()
+            }
+            _ => return Err(Error::Unsupported),
+        };
+        objects.insert(
+            (kind, key),
+            original[..original.len() - fields.len()].to_vec(),
+        );
     }
     Ok(())
 }
 
 /// SAIP §8.7.3 passes each octet string intact to the installed domain.
-pub(super) fn process_data_objects(mut commands: &[u8], issuer: bool) -> Result<Vec<u8>> {
+pub(super) fn process_data_objects(
+    mut commands: &[u8],
+    issuer: bool,
+    domain: &SecurityDomain<'_>,
+) -> Result<Vec<u8>> {
     let mut objects = BTreeMap::new();
     let mut assembled = Vec::new();
     let mut remaining = 0;
@@ -115,10 +137,16 @@ pub(super) fn process_data_objects(mut commands: &[u8], issuer: bool) -> Result<
         if dgi {
             let mut input = assembled.as_slice();
             while !input.is_empty() {
-                collect_public_objects(take_dgi(&mut input)?.1, issuer, &mut objects)?;
+                collect_public_objects(
+                    take_dgi(&mut input)?.1,
+                    issuer,
+                    domain,
+                    true,
+                    &mut objects,
+                )?;
             }
         } else {
-            collect_public_objects(&assembled, issuer, &mut objects)?;
+            collect_public_objects(&assembled, issuer, domain, false, &mut objects)?;
         }
         next = 0;
         assembled.clear();
@@ -132,7 +160,14 @@ pub(super) fn process_data_objects(mut commands: &[u8], issuer: bool) -> Result<
 impl InstalledProfile {
     /// Make one atomic replacement for this SD's overrides. The journal prefix is
     /// independent of value lengths so a later update replaces the same record.
-    pub fn management_record(&self, aid: &[u8], input: &[u8], dgi: bool) -> Result<Vec<u8>> {
+    /// Apply SCP11c counter rules to authenticated allowlist updates.
+    pub fn management_record(
+        &self,
+        aid: &[u8],
+        input: &[u8],
+        dgi: bool,
+        scp11c: bool,
+    ) -> Result<Vec<u8>> {
         let issuer = self.is_issuer_domain(aid)?;
         let domain = self
             .security_domains()
@@ -181,6 +216,39 @@ impl InstalledProfile {
                     if files.is_empty() {
                         objects.remove(&key);
                         continue;
+                    }
+                    key
+                } else if tag == 0xa6 {
+                    if !stored && dgi {
+                        return Err(Error::Encoding);
+                    }
+                    let mut payload = values;
+                    let (kind, reference) = domain.scp11_object(value, &mut values)?;
+                    let key = (kind, reference.to_vec());
+                    if !stored && kind == 0x70 {
+                        // §7.9 defines one allowlist for one CA per command.
+                        if original.len() != input.len() || !values.is_empty() {
+                            return Err(Error::Encoding);
+                        }
+                        let header = &original[..original.len() - payload.len()];
+                        let (counter, _) = super::ca_kloc::allowlist(&mut payload)?;
+                        if scp11c != counter.is_some() {
+                            return Err(Error::Encoding);
+                        }
+                        let view = self.scp11_domain(aid).ok_or(Error::Conflict)?;
+                        if let Some(old) = view.allowlist_counter(reference)? {
+                            if counter.is_some_and(|new| new <= old) {
+                                return Err(Error::Encoding);
+                            }
+                            if counter.is_none() {
+                                let mut encoded = header.to_vec();
+                                encoded.extend_from_slice(&[0x92, 2]);
+                                encoded.extend_from_slice(&old.to_be_bytes());
+                                encoded.extend_from_slice(&original[header.len()..]);
+                                objects.insert(key, encoded);
+                                continue;
+                            }
+                        }
                     }
                     key
                 } else {
@@ -259,6 +327,15 @@ impl InstalledProfile {
                     super::aid(&mut files)?;
                 }
                 (tag, target)
+            } else if tag == 0xa6 {
+                let domain = self
+                    .security_domains()
+                    .find(|sd| sd.aid == aid)
+                    .ok_or(Error::Conflict)?;
+                {
+                    let (kind, reference) = domain.scp11_object(value, &mut body)?;
+                    (kind, &reference[..])
+                }
             } else {
                 check_object(tag, value, issuer)?;
                 (tag, &[][..])

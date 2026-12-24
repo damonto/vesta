@@ -5,11 +5,12 @@ pub(crate) use deletion::DELETE_ARA_MASTER;
 mod heap;
 mod snapshot;
 use super::jcvm::{
+    effective_field,
     file_view::{PeerViewUndo, Selection, ViewUpdate},
     pack_object,
     pin::OwnerPin,
     security::Engine,
-    unpack_object, ArrayKind, HeapArray, HeapObject, InstanceFields, Lifetime,
+    ArrayKind, HeapArray, HeapObject, InstanceFields, Lifetime,
 };
 use super::{
     cap::{FieldType, Package, PackageCode},
@@ -405,6 +406,7 @@ pub(super) struct LoadPackage {
     pub version: [u8; 2],
     pub security_domain: Option<Vec<u8>>,
     pub module_aids: Vec<Vec<u8>>,
+    pub(super) logically_deleted: bool,
     extraditions: Vec<Vec<u8>>,
     code: PackageCode,
     statics: core::cell::OnceCell<SharedStatics>,
@@ -457,6 +459,7 @@ impl Package {
             cold_atr_history: session.cold_atr_history,
             uicc_command_array: session.uicc_command_array,
             card_reset_privilege: false,
+            service_directory: &[],
             toolkit_has_tar: false,
             suci_owner: None,
             gp_domain: None,
@@ -564,17 +567,6 @@ impl ContentState {
     }
 }
 
-// Object and interface fields carry a tag distinguishing their possible runtime referents.
-fn effective_field(declared: FieldType, word: i16) -> Option<(FieldType, i16)> {
-    if matches!(declared, FieldType::Object | FieldType::Interface(_)) {
-        unpack_object(word)
-    } else if declared.allows_object_index() && word < 0 {
-        Some((FieldType::Object, word.checked_neg()?))
-    } else {
-        Some((declared, word))
-    }
-}
-
 // Immutable receiver metadata for checking the types of stored inter-instance references.
 struct ShareableAppletClass {
     package: Vec<u8>,
@@ -644,7 +636,71 @@ impl Drop for AppletGrant {
     }
 }
 
+/// One slot per applet AID in the Profile. Only Global Service providers own an entry.
+pub(crate) type ServiceDirectory = [Option<Shared<GlobalServices>>];
+
+#[derive(Default)]
+pub(crate) struct GlobalServices {
+    pub(crate) declared: Vec<u16>,
+    #[cfg(feature = "std")]
+    unique: std::sync::Mutex<Vec<u16>>,
+    #[cfg(not(feature = "std"))]
+    unique: RefCell<Vec<u16>>,
+}
+
+impl GlobalServices {
+    pub(crate) fn registered(&self) -> impl core::ops::DerefMut<Target = Vec<u16>> + '_ {
+        #[cfg(feature = "std")]
+        {
+            self.unique
+                .lock()
+                .expect("interrupted Global Service registration")
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            self.unique.borrow_mut()
+        }
+    }
+
+    pub(crate) fn matches(left: u16, right: u16) -> bool {
+        left == right || (left >> 8 == right >> 8 && (left as u8 == 0 || right as u8 == 0))
+    }
+
+    // Registered names are sorted. A family wildcard can only occur as
+    // its first entry; other exact names in that family are mutually exclusive with it.
+    pub(crate) fn provides(&self, name: u16) -> bool {
+        let registered = self.registered();
+        let family = name & 0xff00;
+        let first = registered.partition_point(|&n| n < family);
+        registered
+            .get(first)
+            .is_some_and(|&n| Self::matches(n, name))
+            || registered[first..].binary_search(&name).is_ok()
+    }
+
+    pub(crate) fn restore_name(&self, name: u16, present: bool) {
+        let mut names = self.registered();
+        match (names.binary_search(&name), present) {
+            (Ok(i), false) => {
+                names.remove(i);
+            }
+            (Err(i), true) => names.insert(i, name),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn permits(&self, name: u16) -> bool {
+        !matches!(name >> 8, 0x80 | 0xff)
+            && (self.declared.is_empty()
+                || self
+                    .declared
+                    .iter()
+                    .any(|&d| d == name || (d as u8 == 0 && d >> 8 == name >> 8)))
+    }
+}
+
 pub struct Applet {
+    pub(crate) service_directory: Shared<ServiceDirectory>,
     pub(super) grant: AppletGrant,
     pub(crate) quota: crate::security_domain::MemoryQuota,
     gp_records: InstanceRecords,
@@ -1015,6 +1071,7 @@ impl Applet {
     pub(super) fn finish_registry(applets: &mut [Self]) {
         if let Some(last) = applets.last() {
             let complete = Shared::clone(&last.aids);
+            let services = last.service_directory.clone();
             let classes = last.peer_classes.clone();
             let servers = last.shareable_servers;
             for i in 0..applets.len() {
@@ -1025,6 +1082,7 @@ impl Applet {
                 applets[i].peer_classes = classes.clone();
                 applets[i].context_members = members;
                 applets[i].shareable_servers = servers;
+                applets[i].service_directory = services.clone();
                 applets[i].aids = Shared::clone(&complete);
             }
         }
@@ -1232,6 +1290,20 @@ impl Applet {
             .or(self.default_security_domain.as_deref())
     }
 
+    pub(crate) fn global_services(&self) -> Option<&GlobalServices> {
+        self.service_directory[self.current].as_deref()
+    }
+
+    /// Effective GlobalPlatform registry privileges in their wire encoding.
+    pub fn privileges(&self) -> &'static [u8] {
+        match (self.card_reset, self.global_services().is_some()) {
+            (false, false) => &[0],
+            (true, false) => &[4],
+            (false, true) => &[0, 1, 0],
+            (true, true) => &[4, 1, 0],
+        }
+    }
+
     /// Whether this instance currently holds the GP Card Reset privilege.
     pub fn has_card_reset(&self) -> bool {
         self.card_reset
@@ -1363,6 +1435,7 @@ impl Applet {
         environment.suci_owner = self.security_domain();
         environment.gp_domain = self.associated_security_domain();
         environment.card_reset_privilege = self.has_card_reset();
+        environment.service_directory = &self.service_directory;
         environment.grant = Some(&self.grant);
         environment.set_instance_memory(self.quota, session.instance_memory);
         environment.shareable_servers = self.shareable_servers;
@@ -2116,7 +2189,7 @@ impl InstalledProfile {
     }
 
     pub(super) fn remove_gp_record(&mut self, prefix: Vec<u8>) {
-        if let Some(index) = self.pending_gp.iter().position(|r| r.starts_with(&prefix)) {
+        if let Some(index) = self.pending_gp.iter().rposition(|r| r.starts_with(&prefix)) {
             self.pending_gp.remove(index);
         } else {
             self.removed_gp.push(prefix);
@@ -2348,6 +2421,7 @@ impl InstalledProfile {
         fields: &[u8],
         provider: Option<&[u8]>,
         pool: Option<crate::security_domain::LoadMemory>,
+        created_in_scp11c: bool,
     ) -> Result<()> {
         let domain = crate::security_domain::SecurityDomain::parse(fields)?;
         let issuer = self.security_domains().next().ok_or(Error::Conflict)?;
@@ -2428,7 +2502,8 @@ impl InstalledProfile {
             crate::domain_memory::DomainParameterMode::Install,
             pool,
         )?;
-        self.dynamic_domains.insert(identification);
+        self.dynamic_domains
+            .insert(identification, created_in_scp11c);
         self.provisioning.push(crate::ProvisioningRecord {
             scope: Vec::new(),
             tag: 0xa6,
@@ -2462,16 +2537,18 @@ impl InstalledProfile {
             return Err(Error::Conflict);
         }
         let (provider, channel) = self.install_registry_metadata(tail)?;
-        let sd_with_provider = kind == u16::from(crate::security_domain::INSTALL_DOMAIN_RECORD)
-            || kind == u16::from(crate::security_domain::SELECT_DOMAIN_RECORD);
+        let created_in_scp11c =
+            kind == u16::from(crate::security_domain::SCP11C_INSTALL_DOMAIN_RECORD);
+        let install_domain =
+            created_in_scp11c || kind == u16::from(crate::security_domain::INSTALL_DOMAIN_RECORD);
+        let sd_with_provider =
+            install_domain || kind == u16::from(crate::security_domain::SELECT_DOMAIN_RECORD);
         if provider.is_some() && !matches!(kind, 0xa1 | 0xa2) && !sd_with_provider
             || channel.is_some() && kind != 0xa2
         {
             return Err(Error::Encoding);
         }
-        if kind == u16::from(crate::security_domain::INSTALL_DOMAIN_RECORD)
-            || kind == u16::from(crate::security_domain::RESIZE_DOMAIN_GRANT_RECORD)
-        {
+        if install_domain || kind == u16::from(crate::security_domain::RESIZE_DOMAIN_GRANT_RECORD) {
             let available = installation
                 .session
                 .instance_memory
@@ -2484,11 +2561,20 @@ impl InstalledProfile {
                         })
                 })
                 .transpose()?;
-            return if kind == u16::from(crate::security_domain::INSTALL_DOMAIN_RECORD) {
-                self.install_native_domain(body, provider, available)
+            return if install_domain {
+                self.install_native_domain(body, provider, available, created_in_scp11c)
             } else {
                 self.resize_domain_grant(body, available)
             };
+        }
+        if kind == u16::from(crate::security_domain::CUMULATIVE_DOMAIN_RECORD) {
+            return self.remove_hierarchy_domain(body);
+        }
+        if kind == u16::from(crate::security_domain::CUMULATIVE_LOAD_RECORD) {
+            return self.retire_hierarchy_load(body, false);
+        }
+        if kind == u16::from(crate::security_domain::ROLLBACK_DOMAIN_RECORD) {
+            return self.remove_pending_domain(body);
         }
         if kind == u16::from(crate::security_domain::DELETE_DOMAIN_RECORD) {
             return self.remove_native_domain(body);
@@ -3295,6 +3381,14 @@ pub(super) fn install<'sd>(
         {
             return Err(Error::Conflict);
         }
+        let retired = packages
+            .iter()
+            .filter(|p| p.logically_deleted)
+            .map(|p| p.aid.as_slice())
+            .collect::<alloc::collections::BTreeSet<_>>();
+        if !retired.is_empty() {
+            crate::cap::check_import_access(raw, &retired)?;
+        }
         match PackageCode::link(raw, packages) {
             Ok((aid, version, code)) => {
                 if aid != expected || packages.iter().any(|p| p.aid == expected) {
@@ -3334,6 +3428,7 @@ pub(super) fn install<'sd>(
                     aid,
                     version,
                     security_domain: owner.map(Vec::from),
+                    logically_deleted: false,
                     extraditions: Vec::new(),
                     module_aids: code.modules().iter().map(|m| m.class.clone()).collect(),
                     code,
@@ -3381,8 +3476,10 @@ pub(super) fn install<'sd>(
             (instance, None)
         };
         if package != &ARA_M_AID[..8] || class != ARA_M_AID || aid != ARA_M_AID {
-            if let Some((linked, statics)) =
-                packages.iter().find(|p| p.aid == package).and_then(|p| {
+            if let Some((linked, statics)) = packages
+                .iter()
+                .find(|p| !p.logically_deleted && p.aid == package)
+                .and_then(|p| {
                     Some((
                         p.code.modules().iter().find(|m| m.class == class)?,
                         &p.statics,
@@ -3401,8 +3498,9 @@ pub(super) fn install<'sd>(
                 } else {
                     &[]
                 };
-                let reset = implicit_apps.is_none() && matches!(privileges, [4] | [4, 0, 0]);
-                let plain_instance = matches!(privileges, [0] | [0, 0, 0]) || reset;
+                let reset = implicit_apps.is_none() && matches!(privileges, [4] | [4, 0 | 1, 0]);
+                let global = matches!(privileges, [0 | 4, 1, 0]);
+                let plain_instance = matches!(privileges, [0] | [0, 0 | 1, 0]) || reset;
                 let state = if instance.first() == Some(&0x83) {
                     let [state] = required(&mut instance, 0x83)? else {
                         return Err(Error::Encoding);
@@ -3443,6 +3541,25 @@ pub(super) fn install<'sd>(
                     } else {
                         None
                     };
+                    let declared = system.as_ref().and_then(|s| s.global_services);
+                    if declared.is_some() && !global {
+                        return Err(Error::Conflict);
+                    }
+                    let service_directory: Shared<ServiceDirectory> = applets
+                        .iter()
+                        .map(|app| app.service_directory[app.current].clone())
+                        .chain(core::iter::once(global.then(|| {
+                            Shared::new(GlobalServices {
+                                declared: declared
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .copied()
+                                    .map(u16::from_be_bytes)
+                                    .collect(),
+                                unique: Default::default(),
+                            })
+                        })))
+                        .collect();
                     let quota = system.as_ref().map(|s| s.quota).unwrap_or_default();
                     let channel = system
                         .as_ref()
@@ -3584,6 +3701,7 @@ pub(super) fn install<'sd>(
                         .get()
                         .cloned()
                         .unwrap_or_else(|| SharedStatics::new(&linked.initial_statics));
+                    let life_cycle = Cell::new(content_state);
                     if installation.mode.is_live() {
                         if linked.multi_callbacks.is_none()
                             && installation
@@ -3607,6 +3725,9 @@ pub(super) fn install<'sd>(
                         let dirty = statics.dirty.get();
                         let saved_arrays = statics.arrays.borrow().clone();
                         let mut environment = AppletEnvironment {
+                            service_directory: &service_directory,
+                            card_reset_privilege: reset,
+                            content_state: global.then_some(&life_cycle),
                             toolkit_priority: toolkit.as_ref().map_or(u8::MAX, |p| p.priority),
                             grant: Some(&grant),
                             toolkit_has_tar: toolkit
@@ -3704,6 +3825,7 @@ pub(super) fn install<'sd>(
                         .collect();
                     let applet = Applet {
                         card_reset: reset,
+                        service_directory,
                         grant,
                         quota,
                         gp_records: InstanceRecords::default(),
@@ -3736,7 +3858,7 @@ pub(super) fn install<'sd>(
                         context_members: 0,
                         shareable_servers,
                         initial_state: content_state,
-                        content_state: Cell::new(content_state),
+                        content_state: life_cycle,
                         package: linked.clone(),
                         fields,
                         arrays,
@@ -3828,7 +3950,10 @@ pub(super) fn install<'sd>(
             None
         };
         let quota = system.as_ref().map(|s| s.quota).unwrap_or_default();
-        if system.as_ref().is_some_and(|s| s.sim.is_some()) {
+        if system
+            .as_ref()
+            .is_some_and(|s| s.sim.is_some() || s.global_services.is_some())
+        {
             return Err(Error::Unsupported);
         }
         let rules = if instance.is_empty() {

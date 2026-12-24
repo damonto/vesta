@@ -3,6 +3,29 @@ use crate::{
 };
 use alloc::vec::Vec;
 
+/// Identities retained from an authenticated RFC 4186 exchange.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct EapSimState {
+    pub pseudonym: Option<Vec<u8>>,
+    pub reauth: Option<EapSimReauth>,
+}
+
+/// The master key and last accepted counter for a fast re-authentication identity.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct EapSimReauth {
+    pub identity: Vec<u8>,
+    pub mk: [u8; 20],
+    pub counter: u16,
+}
+
+impl Drop for EapSimReauth {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.mk.zeroize();
+        self.identity.zeroize();
+    }
+}
+
 /// Network application authentication, identity and issuer dialling policy.
 pub trait NetworkBackend {
     /// Compare a destination using the Profile issuer's explicit EF.CMI method.
@@ -56,6 +79,60 @@ pub trait NetworkBackend {
     /// Same-Profile USIM explicitly provisioned for the native DF.GSM.
     fn classic_sim_aka_aid(&mut self, _iccid: &[u8; 10]) -> Result<Option<Vec<u8>>> {
         Ok(None)
+    }
+
+    /// Return the RFC 4186 permanent identity for a provisioned EAP-SIM
+    /// client. Unconfigured clients must return 6A81. This binding authorizes
+    /// use of the selected USIM's GSM authentication for this DF and key.
+    fn eap_sim_identity(
+        &mut self,
+        _profile: &CardProfile,
+        _aid: &[u8],
+        _df: u16,
+        _key_reference: u8,
+    ) -> Result<Vec<u8>> {
+        Err(Sw(0x6a81))
+    }
+
+    /// Return the saved identities for the currently provisioned permanent identity.
+    fn eap_sim_state(
+        &mut self,
+        _profile: &CardProfile,
+        _aid: &[u8],
+        _df: u16,
+        _key_reference: u8,
+    ) -> Result<EapSimState> {
+        Ok(EapSimState::default())
+    }
+
+    /// Replace both identities within the current APDU transaction.
+    fn save_eap_sim_state(
+        &mut self,
+        _profile: &CardProfile,
+        _aid: &[u8],
+        _df: u16,
+        _key_reference: u8,
+        _state: &EapSimState,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Process an ETSI TS 102 310 reassembled packet using the issuer's EAP client.
+    /// EF.DIR binds the current DF to the selected AID and canonical method
+    /// (see [vesta_profile::split_eap_type]). Data retains the original wire
+    /// encoding. The packet length separates optional method parameters.
+    /// The client checks method state and identifiers, returning 6200 for an
+    /// ignored packet. The default backend has no EAP methods.
+    fn authenticate_eap(
+        &mut self,
+        _profile: &CardProfile,
+        _aid: &[u8],
+        _df: u16,
+        _method: &[u8],
+        _key_reference: u8,
+        _data: &[u8],
+    ) -> Result<Vec<u8>> {
+        Err(Sw(0x6a81))
     }
 
     /// Use the key and replay state belonging to the selected application.

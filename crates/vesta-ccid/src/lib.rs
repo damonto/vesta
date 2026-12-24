@@ -1,9 +1,12 @@
 //! Single-slot USB CCID reader and a localhost USB/IP export.
 mod atr;
 mod descriptors;
+mod pin;
 mod t0;
 mod usbip;
 
+pub use pin::ReaderPin;
+use std::sync::Arc;
 pub use usbip::serve;
 
 /// Active contact protocol. T=1 sizes count information bytes in one block.
@@ -53,7 +56,8 @@ pub struct Reader<C> {
     abort: Option<u8>,
     // Bulk-OUT and control requests can reach the reader in either order.
     deferred_abort: Option<[u8; 10]>,
-    command_chain: Option<Vec<u8>>,
+    command_chain: Option<(u8, Vec<u8>)>,
+    pin: Option<Arc<ReaderPin>>,
     t0_classes: t0::Classes,
     clock_status: u8,
     protocol: u8,
@@ -68,6 +72,7 @@ impl<C: ReaderCard> Reader<C> {
             abort: None,
             deferred_abort: None,
             command_chain: None,
+            pin: None,
             t0_classes: Default::default(),
             clock_status: 1,
             protocol: 0,
@@ -141,6 +146,7 @@ impl<C: ReaderCard> Reader<C> {
     // one of this device's advertised messages.
     fn transfer(
         &mut self,
+        operation: u8,
         level: u16,
         data: &[u8],
         transmit: impl FnOnce(&mut Self, &[u8]) -> Result<Vec<u8>, u8>,
@@ -149,16 +155,16 @@ impl<C: ReaderCard> Reader<C> {
         let result = match (level, chain) {
             (0, None) => transmit(self, data),
             (1, None) => {
-                self.command_chain = Some(data.to_vec());
+                self.command_chain = Some((operation, data.to_vec()));
                 return Ok((Vec::new(), 0x10));
             }
-            (2 | 3, Some(mut partial)) => {
+            (2 | 3, Some((previous, mut partial))) if previous == operation => {
                 if partial.len() + data.len() > MAX_DATA {
                     return Err(1); // dwLength
                 }
                 partial.extend_from_slice(data);
                 if level == 3 {
-                    self.command_chain = Some(partial);
+                    self.command_chain = Some((operation, partial));
                     return Ok((Vec::new(), 0x10));
                 }
                 transmit(self, &partial)
@@ -300,8 +306,25 @@ impl<C: ReaderCard> Reader<C> {
                     1 => Some(0), // ICC does not permit clock stop
                     _ => Some(7),
                 },
-                0x6f if self.activation.is_none() => Some(0xfe),
-                0x6f => match self.transfer(u16::from_le_bytes([h[8], h[9]]), data, transmit) {
+                0x6b if h[7..10] == [0; 3] && data == [0] => {
+                    response.extend_from_slice(env!("CARGO_PKG_VERSION").as_bytes());
+                    None
+                }
+                0x69 if self.pin.is_none() => Some(0),
+                0x69 | 0x6f if self.activation.is_none() => Some(0xfe),
+                0x69 | 0x6f => match self.transfer(
+                    h[0],
+                    u16::from_le_bytes([h[8], h[9]]),
+                    data,
+                    |reader, bytes| {
+                        if h[0] == 0x69 {
+                            let command = reader.pin.as_ref().ok_or(0u8)?.verify(bytes)?;
+                            transmit(reader, &command)
+                        } else {
+                            transmit(reader, bytes)
+                        }
+                    },
+                ) {
                     Ok((bytes, chain_parameter)) => {
                         response = bytes;
                         param = chain_parameter;

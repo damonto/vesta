@@ -22,7 +22,8 @@ first = bytes.fromhex('98001032547698103214')
 second = bytes.fromhex('98001032547698103224')
 
 
-def signed_switch(store, lab, address, operations, target_port=None):
+def signed_package(store, lab, address, commands, expected, *, target_port=None, proactive=False,
+                   context_iccid=None, fault=None, enterprise=False):
     auth = runpy.run_path(str(tools / 'check-authenticated-info.py'))
     identity = lab / 'identity'
     chain = CertificateSet(rpm['certificate'](identity, 'ci.der'))
@@ -32,31 +33,61 @@ def signed_switch(store, lab, address, operations, target_port=None):
     assert info['euiccCiPKIdListForSigning'][0] == chain.root_cert_id
     assert chain.root_cert_id in info['euiccCiPKIdListForVerification']
     credentials = auth['server_credentials'](lab, 'O', False)
-    context = auth['device_context'](rpm=True)
+    context = auth['device_context'](rpm=True, iccid=context_iccid)
+    if enterprise:
+        # Annex G, CTX_PARAMS1_RPM_ENTERPRISE omits ICCID.
+        kind, params = asn1_v3.decode('CtxParams1', context)
+        params.pop('iccid', None)
+        params['deviceInfo']['lpaRspCapability'] = (b'\x10', 4)
+        context = asn1_v3.encode('CtxParams1', (kind, params))
     fields, request = auth['server_request'](info['highestSvn'], chain.root_cert_id, auth['get_challenge'](store),
                                             context, credentials, legacy=True, address=address)
     reply = auth['verify_authentication'](store(request), fields, context, chain, identity)
     tx, card_sig = fields['transactionId'], reply['euiccSignature1']
-    commands = [{'rpmCommandDetails': (name, {'iccid': iccid})} for name, iccid in operations]
     content = {'transactionId': tx, 'rpmPackage': commands}
-    proof = credentials[0].ecdsa_sign(bytes(asn1_v3.encode('SmdpSigned3', content)) + tlv(0x5f37, card_sig))
+    if fault == 'transaction':
+        content['transactionId'] = bytes([tx[0] ^ 1]) + tx[1:]
+    signed = bytes(asn1_v3.encode('SmdpSigned3', content))
+    if fault == 'empty_config':
+        assert signed.endswith(bytes.fromhex('bf2a029b00'))
+        signed = signed[:-2] + bytes.fromhex('ba00')
+    proof = credentials[0].ecdsa_sign(signed + tlv(0x5f37, card_sig))
+    if fault == 'signature':
+        proof = bytes([proof[0] ^ 1]) + proof[1:]
     args = {'smdpSigned3': content, 'smdpSignature3': proof}
     if target_port is not None:
         args['targetEsimPort'] = target_port
-    raw, le = proactive_response(store(asn1_v3.encode('LoadRpmPackageRequest', args), None))
+    request = asn1_v3.encode('LoadRpmPackageRequest', args)
+    if fault == 'empty_config':
+        request = tlv(0xbf44, signed + tlv(0x5f37, proof))
+    raw, le = proactive_response(store(request, None)) if proactive else (store(request), None)
     name, result = asn1_v3.decode('LoadRpmPackageResult', raw)
     assert name == 'loadRpmPackageResultSigned'
-    expected = [{'iccid': id_, 'rpmCommandResultData': (op+'Result', {op+'Result': 0})}
-                for op, id_ in operations]
     data = result['loadRpmPackageResultDataSigned']
-    assert data['finalResult'] == ('rpmPackageExecutionResult', expected), data['finalResult']
-    assert data['transactionId'] == tx
     value = field(field(field(raw, 0xbf44)[0], 0xa0)[0], 0xa0)[0]
     sig = result['euiccSignRPR']
+    assert len(sig) == 64
     der = utils.encode_dss_signature(int.from_bytes(sig[:32], 'big'), int.from_bytes(sig[32:], 'big'))
     rpm['certificate'](lab / 'identity', 'euicc.der').public_key().verify(
         der, tlv(0xa0, value) + tlv(0x5f37, proof), ec.ECDSA(hashes.SHA256()))
+    if fault in ('transaction', 'signature'):
+        wanted = ('loadRpmPackageErrorCodeSigned', {'transaction': 5, 'signature': 2}[fault])
+    else:
+        wanted = ('rpmPackageExecutionResult', expected)
+    # Encode the complete expected signed data. Decoding and comparing
+    # dotted OIDs loses the first two arcs for identifiers such as 2.999.10.
+    wanted_data = dict(transactionId=tx, notificationMetadata=data['notificationMetadata'],
+                       smdpOid=rpm['manager_oid'](lab), finalResult=wanted)
+    assert tlv(0xa0, value) == tlv(0xa0, field(asn1_v3.encode(
+        'LoadRpmPackageResultDataSigned', wanted_data), 0x30)[0]), (data, wanted_data)
     return data['notificationMetadata'], le
+
+
+def signed_switch(store, lab, address, operations, target_port=None):
+    commands = [{'rpmCommandDetails': (name, {'iccid': iccid})} for name, iccid in operations]
+    expected = [{'iccid': id_, 'rpmCommandResultData': (op+'Result', {op+'Result': 0})}
+                for op, id_ in operations]
+    return signed_package(store, lab, address, commands, expected, target_port=target_port, proactive=True)
 
 
 def client(lab, phase):

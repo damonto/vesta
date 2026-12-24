@@ -1022,79 +1022,11 @@ pub(super) fn check_descriptors(
                 }
             }
         }
-        if let [kind, package, 10, token] = *entry {
-            if package == imports.framework {
-                use DescriptorType::Primitive as P;
-                let expected: &[DescriptorType] = match (kind, token) {
-                    (6, 0 | 1) | (3, 6 | 7 | 10 | 15 | 16) => &[P(4)],
-                    (6, 2 | 6) | (3, 2 | 11) => &[P(3)],
-                    (6, 3) => &[P(1)],
-                    (6, 4) => &[DescriptorType::Reference {
-                        array: false,
-                        class: u16::from_be_bytes([package, 10]),
-                    }],
-                    (6, 5) | (3, 1) => &[P(0xb)],
-                    (3, 3) => &[P(4), P(4)],
-                    (3, 4 | 8) => &[P(4), P(4), P(1)],
-                    (3, 5) => &[P(0xb), P(4), P(4), P(1)],
-                    (3, 9) => &[P(4), P(1)],
-                    (3, 12..=14 | 17) => &[P(2)],
-                    _ => &[], // Object.equals is checked below.
-                };
-                if !expected.is_empty() && types[index].1 != expected {
-                    return Err(Error::Encoding);
-                }
-            }
-        }
-        if *entry == [6, imports.framework, 8, 4] {
-            let reference = |token| DescriptorType::Reference {
-                array: false,
-                class: u16::from_be_bytes([imports.framework, token]),
-            };
-            if types[index].1 != [reference(6), DescriptorType::Primitive(3), reference(2)] {
-                return Err(Error::Encoding);
-            }
-        }
-        if *entry == [6, imports.framework, 8, 21] {
-            use DescriptorType::Primitive as P;
-            if types[index].1
-                != [
-                    P(3),
-                    P(4),
-                    FieldType::Object.descriptor(imports, class_offset)?,
-                ]
-            {
-                return Err(Error::Encoding);
-            }
-        }
-        if let [6, pkg, 8, token @ 12..=15] = *entry {
-            if pkg == imports.framework {
-                use DescriptorType::Primitive as P;
-                let array = match token {
-                    12 => FieldType::BooleanArray,
-                    13 => FieldType::ByteArray,
-                    14 => FieldType::ObjectArray,
-                    _ => FieldType::ShortArray,
-                };
-                if types[index].1 != [P(4), P(3), array.descriptor(imports, class_offset)?] {
-                    return Err(Error::Encoding);
-                }
-            }
-        }
-        if let [kind, pkg, 23, token] = *entry {
-            if pkg == imports.framework {
-                use DescriptorType::Primitive as P;
-                let expected: &[DescriptorType] = match (kind, token) {
-                    (6, 0) => &[FieldType::Resources.descriptor(imports, class_offset)?],
-                    (3, 1) => &[P(4), P(4)],
-                    (3, 2) => &[P(4), P(0xb)],
-                    (3, 3) => &[P(4), P(4), P(4), P(0xb)],
-                    (3, 0) => &[], // Object.equals is checked below.
-                    _ => return Err(Error::Unsupported),
-                };
-                if !expected.is_empty() && types[index].1 != expected {
-                    return Err(Error::Encoding);
-                }
+        if pkg == imports.framework {
+            match framework_api::matches_method(*entry, imports.java_lang, &types[index].1) {
+                Some(false) => return Err(Error::Encoding),
+                None if class == 23 && (kind, token) != (3, 0) => return Err(Error::Unsupported),
+                _ => (),
             }
         }
         if *entry == [6, imports.framework, 6, 0] {
@@ -1232,10 +1164,9 @@ pub(super) fn check_descriptors(
             if pkg == imports.framework {
                 let expected = match (kind, class, token) {
                     (6, 15, 0) => Some(&[DescriptorType::Primitive(1)][..]),
-                    (6, 15, 1 | 2) | (6, 4 | 5 | 7 | 11..=14, 0 | 1) => {
+                    (6, 15, 1) | (6, 4 | 5 | 7 | 11..=14, 0) => {
                         Some(&[DescriptorType::Primitive(4), DescriptorType::Primitive(1)][..])
                     }
-                    (3, _, 1 | 2) => Some(reason_accessor_signature(token)?),
                     _ => None,
                 };
                 if expected.is_some_and(|ty| types[index].1 != ty) {
@@ -1605,13 +1536,27 @@ pub(super) fn check_descriptors(
                     let native = scope.map_or(Some(token), |info| info.applet_callback(token));
                     match native {
                         Some(0) => (), // equals signature checked above.
-                        Some(t @ (4 | 6))
-                            if lookup(ty)?
-                                == [DescriptorType::Primitive(if t == 4 { 1 } else { 2 })] => {}
+                        Some(t @ 4..=6)
+                            if framework_api::matches_method(
+                                [3, imports.framework, 3, t],
+                                imports.java_lang,
+                                lookup(ty)?,
+                            ) == Some(true) => {}
                         _ => return Err(Error::Encoding),
                     }
                 }
                 target
+            }
+            [4, hi, lo, token @ 4..=6] if u16::from_be_bytes([hi, lo]) == class_offset => {
+                if framework_api::matches_method(
+                    [3, imports.framework, 3, token],
+                    imports.java_lang,
+                    lookup(ty)?,
+                ) != Some(true)
+                {
+                    return Err(Error::Encoding);
+                }
+                None
             }
             [6, 0, hi, lo] => Some(usize::from(u16::from_be_bytes([hi, lo]))),
             // An inherited Object.equals already had its signature checked above.
@@ -1624,18 +1569,20 @@ pub(super) fn check_descriptors(
             }
             [3, hi, lo, t]
                 if u16::from_be_bytes([hi, lo]) == class_offset
-                    && matches!(applet_callback(t), Some(4 | 6))
+                    && matches!(applet_callback(t), Some(4..=6))
                     && !virtuals.iter().any(|v| v.0 == t) =>
             {
                 // The compact class table can omit inherited lifecycle methods.
-                let actual = usize::from(u16::from_be_bytes(*ty));
-                let i = types
-                    .binary_search_by_key(&actual, |t| t.0)
-                    .map_err(|_| Error::Encoding)?;
-                if types[i].1
-                    != [DescriptorType::Primitive(
-                        if applet_callback(t) == Some(4) { 1 } else { 2 },
-                    )]
+                if framework_api::matches_method(
+                    [
+                        3,
+                        imports.framework,
+                        3,
+                        applet_callback(t).ok_or(Error::Encoding)?,
+                    ],
+                    imports.java_lang,
+                    lookup(ty)?,
+                ) != Some(true)
                 {
                     return Err(Error::Encoding);
                 }

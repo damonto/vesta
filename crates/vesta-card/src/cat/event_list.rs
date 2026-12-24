@@ -70,6 +70,10 @@ impl Events {
         self
     }
 
+    pub(super) fn has_secured_profile(self) -> bool {
+        self.0 & (1 << super::ecat::secure::SECURED_PROFILE) != 0
+    }
+
     pub(super) fn has_profile_container(self) -> bool {
         self.0 & (1 << super::ecat::PROFILE_CONTAINER) != 0
     }
@@ -112,6 +116,10 @@ pub(crate) struct EventList {
 }
 
 impl EventList {
+    pub(crate) fn secure_event_pending(&self) -> bool {
+        self.active.has_secured_profile() || self.requested.has_secured_profile()
+    }
+
     pub(crate) fn checkpoint(&self) -> Vec<u8> {
         let mut bytes = self.requested.0.to_be_bytes().to_vec();
         bytes.extend(self.active.0.to_be_bytes());
@@ -214,7 +222,18 @@ impl Card {
         let capabilities = self.port.terminal_profile.get(4).copied().unwrap_or(0);
         let mut desired = Events::default();
         // §7.5.20: all sessions must end before removal of the event.
-        if !self.port.ecat_clients.is_empty()
+        if self.secured_ecat_configured() {
+            if !self.port.ecat_clients.is_empty()
+                || capabilities & 1 != 0
+                    && self
+                        .port
+                        .terminal_profile
+                        .get(31)
+                        .is_some_and(|b| b & 0x20 != 0)
+            {
+                desired.0 |= 1 << super::ecat::secure::SECURED_PROFILE;
+            }
+        } else if !self.port.ecat_clients.is_empty()
             || (super::ecat::supports_profile_container(&self.port.terminal_profile)
                 && self.active_profile().is_some())
         {
@@ -270,7 +289,17 @@ impl Card {
         let profile = self.active_profile()?;
         // These events use the client's terminal profile and event data.
         // Physical-channel ownership and NAA services do not apply (§7.9.1).
-        let requested = Events::subscriptions(&profile.image.applets, client_event);
+        let apps = match self.ecat_endpoint.as_ref().and_then(|e| e.owner(profile)) {
+            Some(owner) => profile
+                .image
+                .applets
+                .iter()
+                .find(|app| app.aid() == owner)
+                .map(core::slice::from_ref)
+                .unwrap_or_default(),
+            None => &profile.image.applets,
+        };
+        let requested = Events::subscriptions(apps, client_event);
         self.port.ecat_clients.iter_mut().find_map(|client| {
             let desired = requested.supported_by(&client.profile);
             (core::mem::replace(&mut client.events.requested, desired) != desired)
@@ -287,7 +316,7 @@ impl Card {
         }
         validate_download(event, payload, None, &source.profile)?;
         let updating = matches!(&self.port.system_command, Some(super::SystemCommand::EcatEvents(identity, _)) if *identity == source.identity);
-        self.dispatch_toolkit_event(event, Some((0xd6, payload)))?;
+        self.dispatch_ecat_event(event, (0xd6, payload))?;
         if matches!(event, UserActivity | IdleScreenAvailable) {
             self.port.ecat_clients[client].events.disarm(id, updating);
         }
@@ -296,8 +325,11 @@ impl Card {
 
     pub(super) fn download_event(&mut self, original: &[u8]) -> Result<Vec<u8>> {
         let id = event_id(original)?;
-        if id == super::ecat::PROFILE_CONTAINER {
-            return self.register_ecat_client(original);
+        if matches!(
+            id,
+            super::ecat::secure::SECURED_PROFILE | super::ecat::PROFILE_CONTAINER
+        ) {
+            return self.ecat_profile(id, original);
         }
         if id == POLL_NEGOTIATION {
             if self.port.event_list.active.0 & (1 << id) == 0 {

@@ -39,6 +39,7 @@ struct DecodedFields<'a> {
     watches: Vec<crate::toolkit_files::Watch>,
     poll_request: i16,
     state: ContentState,
+    global_services: Vec<u16>,
     timers: u8,
     services: u8,
     exclusive_events: u8,
@@ -325,6 +326,16 @@ impl Applet {
         if self.poll_request.get() != 0 {
             record.extend(b"PI");
             record.extend(self.poll_request.get().to_be_bytes());
+        }
+        if let Some(services) = self.global_services() {
+            let names = services.registered();
+            if !names.is_empty() {
+                record.extend(b"GS");
+                record.extend((names.len() as u16).to_be_bytes());
+                for &name in names.iter() {
+                    record.extend(name.to_be_bytes());
+                }
+            }
         }
         if self.content_state.get() != self.initial_state {
             record.extend([b'G', b'P', self.content_state.get().0]);
@@ -673,6 +684,31 @@ impl Applet {
         {
             return Err(Error::Encoding);
         }
+        let mut global_services = Vec::new();
+        if let [b'G', b'S', hi, lo, rest @ ..] = tail {
+            let entry = self.global_services().ok_or(Error::Encoding)?;
+            let len = usize::from(u16::from_be_bytes([*hi, *lo]));
+            let (names, remainder) = rest
+                .split_at_checked(2 * len)
+                .filter(|_| len != 0)
+                .ok_or(Error::Encoding)?;
+            for pair in names.as_chunks::<2>().0 {
+                let name = u16::from_be_bytes(*pair);
+                if !entry.permits(name)
+                    || global_services.last().is_some_and(|&previous| {
+                        previous >= name
+                            || crate::application::GlobalServices::matches(previous, name)
+                    })
+                    || self.service_directory.iter().enumerate().any(|(i, other)| {
+                        i != self.current && other.as_ref().is_some_and(|peer| peer.provides(name))
+                    })
+                {
+                    return Err(Error::Conflict);
+                }
+                global_services.push(name);
+            }
+            tail = remainder;
+        }
         let state = match tail {
             [] => self.initial_state,
             [b'G', b'P', state]
@@ -755,6 +791,7 @@ impl Applet {
             watches,
             poll_request,
             state,
+            global_services,
             timers: timer_mask,
             services: service_mask,
             exclusive_events: slots,
@@ -782,6 +819,9 @@ impl Applet {
         self.menu.entries.replace(decoded.menu);
         self.watches.replace(decoded.watches);
         self.poll_request.set(decoded.poll_request);
+        if let Some(entry) = self.global_services() {
+            *entry.registered() = decoded.global_services;
+        }
         self.content_state.set(decoded.state);
         self.clear_modified();
     }
@@ -832,6 +872,9 @@ impl Applet {
             || decoded.timers != self.timers.mask()
             || decoded.services != self.services.ids.mask()
             || decoded.exclusive_events != self.exclusive_events.mask()
+            || self
+                .global_services()
+                .is_some_and(|entry| *entry.registered() != decoded.global_services)
             || decoded.state != self.content_state.get()
             || decoded.menu != *self.menu.entries.borrow()
             || decoded.watches != *self.watches.borrow()

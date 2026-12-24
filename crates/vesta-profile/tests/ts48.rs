@@ -309,7 +309,7 @@ fn published_csim_elements_resolve_links_and_versioned_access_rules() {
 
 #[test]
 fn load_file_volatile_minimum_is_inclusive_for_mandatory_and_optional_applications() {
-    use vesta_profile::{interpret_with_load_memory, security_domain::LoadMemory, ApduTransport};
+    use vesta_profile::{interpret_with_eap, security_domain::LoadMemory, ApduTransport};
 
     for (package, pe_id) in [
         (
@@ -331,7 +331,7 @@ fn load_file_volatile_minimum_is_inclusive_for_mandatory_and_optional_applicatio
     ] {
         for volatile in [0x000f_fffe, 0x000f_ffff] {
             let mut statuses = Vec::new();
-            let result = interpret_with_load_memory(
+            let result = interpret_with_eap(
                 package,
                 ApduTransport::T0.into(),
                 |_| panic!("no entropy needed"),
@@ -339,6 +339,7 @@ fn load_file_volatile_minimum_is_inclusive_for_mandatory_and_optional_applicatio
                     nonvolatile: u32::MAX,
                     volatile,
                 }),
+                None,
                 |status| statuses.push(status),
             );
             if volatile == 0x000f_ffff {
@@ -927,14 +928,14 @@ fn header_iccid_is_ignored_and_native_ara_is_instantiated() {
 #[ignore = "requires controlled ARA-M quota profile from prepare-lab.py"]
 fn ara_master_reservation_checks_both_pools_at_install_and_returns_them_on_delete() {
     use vesta_profile::{
-        interpret_with_load_memory, security_domain::LoadMemory, ApduTransport, AppletSession,
+        interpret_with_session, security_domain::LoadMemory, ApduTransport, AppletSession,
     };
 
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let package =
         std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-ARA-QUOTA.der")).unwrap();
     let install_with = |extra_nvm, volatile| {
-        interpret_with_load_memory(
+        interpret_with_session(
             &package,
             AppletSession {
                 instance_memory: Some(LoadMemory {
@@ -944,7 +945,6 @@ fn ara_master_reservation_checks_both_pools_at_install_and_returns_them_on_delet
                 ..ApduTransport::T0.into()
             },
             |_| unreachable!(),
-            None,
             |_| {},
         )
     };
@@ -2595,6 +2595,57 @@ fn interface_only_load_file_has_no_instances_and_retains_import_dependencies() {
     image.delete_gp_load_with_instances(&consumer).unwrap();
     image.delete_gp_load(&library).unwrap();
     assert_eq!(image.load_files().count(), 0);
+}
+
+#[test]
+fn cumulative_delete_retains_library_until_the_last_importer_is_removed() {
+    let mut upp = fixture("2.1_NoBERTLV");
+    let end = upp.split_off(upp.len() - 9);
+    upp.extend(include_bytes!(
+        "../../vesta-testkit/fixtures/javacard/rmi-library.der"
+    ));
+    upp.extend(end);
+    let mut image = install(&upp).unwrap();
+    let files: Vec<_> = image.load_files().map(|f| f.aid.to_vec()).collect();
+    let [library, consumer] = files.as_slice() else {
+        panic!("fixture has two packages")
+    };
+    image.delete_hierarchy_load(library).unwrap();
+    assert!(image.load_files().all(|f| f.aid != library));
+    assert!(image
+        .logically_deleted_load_files()
+        .any(|f| f.aid == library && f.security_domain.is_none()));
+    assert!(image.applets[0].set_locked(true));
+    let fields = image
+        .applets
+        .iter()
+        .map(|a| (a.aid().to_vec(), a.modified_fields().unwrap()))
+        .collect();
+    let reopened = vesta_profile::restore_with_gp_records(
+        &upp,
+        Default::default(),
+        |_| panic!("unused entropy"),
+        &fields,
+        &Default::default(),
+        image.pending_gp_records(),
+    )
+    .unwrap();
+    assert!(reopened
+        .logically_deleted_load_files()
+        .any(|f| f.aid == library));
+    image.delete_gp_load_with_instances(consumer).unwrap();
+    assert_eq!(image.logically_deleted_load_files().count(), 0);
+    let reopened = vesta_profile::restore_with_gp_records(
+        &upp,
+        Default::default(),
+        |_| panic!("unused entropy"),
+        &Default::default(),
+        &Default::default(),
+        image.pending_gp_records(),
+    )
+    .unwrap();
+    assert_eq!(reopened.load_files().count(), 0);
+    assert_eq!(reopened.logically_deleted_load_files().count(), 0);
 }
 
 #[test]
@@ -5097,7 +5148,7 @@ fn sim_registry_initializes_tca_menu_from_the_install_method() {
 #[test]
 fn instance_reservations_use_the_card_pool_only_until_deletion() {
     use vesta_profile::{
-        interpret_with_load_memory, security_domain::LoadMemory, ApduTransport, AppletSession,
+        interpret_with_session, security_domain::LoadMemory, ApduTransport, AppletSession,
     };
 
     for fixture in [
@@ -5120,14 +5171,13 @@ fn instance_reservations_use_the_card_pool_only_until_deletion() {
                 volatile: remaining,
                 nonvolatile: 512,
             };
-            let installed = interpret_with_load_memory(
+            let installed = interpret_with_session(
                 &reserved,
                 AppletSession {
                     instance_memory: Some(pool),
                     ..ApduTransport::T0.into()
                 },
                 |_| unreachable!(),
-                None,
                 |_| {},
             );
             if remaining < 512 {
@@ -5707,4 +5757,156 @@ fn extension_exceptions_retain_class_identity_and_reason() {
             Err(0x6300 + u16::from(ins))
         );
     }
+}
+
+#[test]
+fn initialized_sha256_fields_stream_and_restore_the_factory_type() {
+    use sha2::{Digest, Sha256};
+    let mut base = fixture("2.1_NoBERTLV");
+    let end = base.split_off(base.len() - 9);
+    base.extend(include_bytes!("fixtures/initialized-digest.der"));
+    base.extend(end);
+    let image = install(&base).unwrap();
+    let app = &image.applets[0];
+    let send = |cmd: &[u8]| app.process(cmd, false);
+    for unsupported in [[0x80, 1, 4, 1], [0x80, 1, 127, 0]] {
+        assert_eq!(send(&unsupported), Err(0x6a03));
+    }
+    // Leave an unreachable object before the live engine to exercise compaction.
+    for _ in 0..2 {
+        assert_eq!(send(&[0x80, 1, 4, 0]), Ok(vec![]));
+    }
+    let saved = app.modified_fields().unwrap();
+    // Replacing the concrete engine by a plain MessageDigest would invalidate
+    // both the InitializedMessageDigest field and the typed array.
+    let mut wrong_factory = saved.clone();
+    let tag = wrong_factory.iter_mut().find(|b| **b == 0xc4).unwrap();
+    *tag = 4;
+    assert_eq!(app.restore_fields(&wrong_factory), Err(Error::Encoding));
+    let mut initial = vec![0x80, 2, 32, 1, 33];
+    for word in [
+        0xda5698be_u32,
+        0x17b9b469,
+        0x62335799,
+        0x779fbeca,
+        0x8ce5d491,
+        0xc0d26243,
+        0xbafef9ea,
+        0x1837a9d8,
+    ] {
+        initial.extend(word.to_be_bytes());
+    }
+    initial.push(64);
+    let finish = [0x80, 4, 0, 0, 1, 42, 32];
+    for (size, count) in [(31, 64), (32, 0), (32, 63)] {
+        let mut invalid = initial.clone();
+        invalid[2] = size;
+        invalid[37] = count;
+        assert_eq!(send(&invalid), Err(0x6a01));
+    }
+    let mut limit = initial[..37].to_vec();
+    limit[3..5].copy_from_slice(&[8, 40]);
+    limit.extend((1u64 << 61).to_be_bytes());
+    assert_eq!(send(&limit), Err(0x6a01));
+    limit[37..].copy_from_slice(&((1u64 << 61) - 64).to_be_bytes());
+    assert_eq!(send(&limit), Ok(vec![]));
+    let mut update = vec![0x80, 3, 0, 0, 64];
+    update.extend([0; 64]);
+    assert_eq!(send(&update), Err(0x6a05));
+    update[4] = 63;
+    update.pop();
+    assert_eq!(send(&update), Ok(vec![]));
+    assert_eq!(send(&finish), Err(0x6a05));
+    for restore in [false, true] {
+        if restore {
+            app.restore_fields(&saved).unwrap();
+        }
+        assert_eq!(send(&[0x80, 6, 0, 0]), Ok(vec![]));
+        assert_eq!(send(&initial), Ok(vec![]));
+        assert!(matches!(app.suspension_checkpoint(), Err(Error::Conflict)));
+        let mut data = vec![0; 64];
+        for size in [3, 61, 65] {
+            let mut update = vec![0x80, 3, 0, 0, size];
+            update.extend(0..size);
+            assert_eq!(send(&update), Ok(vec![]));
+            data.extend(0..size);
+        }
+        data.push(42);
+        assert_eq!(send(&finish).unwrap()[..], Sha256::digest(data)[..]);
+        assert_eq!(send(&finish).unwrap()[..], Sha256::digest([42])[..]);
+        assert_eq!(send(&initial), Ok(vec![]));
+        assert_eq!(send(&[0x80, 5, 0, 0]), Ok(vec![]));
+        assert_eq!(send(&finish).unwrap()[..], Sha256::digest([42])[..]);
+    }
+}
+
+#[test]
+fn initialized_sha2_uses_full_intermediate_words_even_for_truncated_output() {
+    use sha2::{Digest, Sha224, Sha384, Sha512};
+    let mut base = fixture("2.1_NoBERTLV");
+    let end = base.split_off(base.len() - 9);
+    base.extend(include_bytes!("fixtures/initialized-digest.der"));
+    base.extend(end);
+    let image = install(&base).unwrap();
+    let app = &image.applets[0];
+    // OpenSSL SHA{224,384,512}_Update over one all-zero block, before padding.
+    let check = |algorithm: u8, block: u8, words: Vec<u8>, expected: &[u8]| {
+        assert_eq!(app.process(&[0x80, 1, algorithm, 0], false), Ok(vec![]));
+        let n = words.len() as u8;
+        let mut initial = vec![0x80, 2, n, 1, n + 1];
+        initial.extend(words);
+        initial.push(block);
+        assert_eq!(app.process(&initial, false), Ok(vec![]));
+        assert_eq!(app.process(&[0x80, 3, 0, 0, 1, 0], false), Ok(vec![]));
+        let finish = [0x80, 4, 0, 0, 1, 0, expected.len() as u8];
+        assert_eq!(app.process(&finish, false).unwrap(), expected);
+    };
+    let sha224 = [
+        0xdb04d220_u32,
+        0xf639ab8e,
+        0x8e6b506d,
+        0xc54481da,
+        0x63a5820f,
+        0x1294a139,
+        0x8edcef0e,
+        0x17a572bc,
+    ];
+    let sha384 = [
+        0x443d3f698fb0cf23_u64,
+        0x80a591795cd757ae,
+        0x4a9600972c395335,
+        0x98e763d795c489f7,
+        0xf765ea4b8193f748,
+        0x450e49ec00bc838c,
+        0x871cc1d60f1e68c5,
+        0x943bbf4c8ea94259,
+    ];
+    let sha512 = [
+        0xcf7881d5774acbe8_u64,
+        0x533362e0fbc78070,
+        0x0267639d87460eda,
+        0x3086cb40e85931b0,
+        0x717dc95288a023a3,
+        0x96bab2c14ce0b5e0,
+        0x6fc4fe04eae33e0b,
+        0x91f4d80cbd668bee,
+    ];
+    check(
+        7,
+        64,
+        sha224.map(u32::to_be_bytes).concat(),
+        &Sha224::digest([0; 66]),
+    );
+    check(
+        5,
+        128,
+        sha384.map(u64::to_be_bytes).concat(),
+        &Sha384::digest([0; 130]),
+    );
+    check(
+        6,
+        128,
+        sha512.map(u64::to_be_bytes).concat(),
+        &Sha512::digest([0; 130]),
+    );
 }

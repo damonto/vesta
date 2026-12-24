@@ -637,3 +637,368 @@ fn csim_pin2_can_be_disabled_and_enabled_after_reopen() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+pub(crate) fn issuer_directory() -> std::path::PathBuf {
+    let lab = std::path::PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
+    let mut random = [0; 8];
+    platform_entropy(&mut random).unwrap();
+    let dir =
+        std::env::temp_dir().join(format!("vesta-issuer-{:016x}", u64::from_ne_bytes(random)));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).unwrap();
+    for file in [
+        "ci.der",
+        "eum.der",
+        "euicc.der",
+        "euicc-key.pem",
+        "dpauth.der",
+        "dppb.der",
+    ] {
+        std::fs::copy(lab.join("identity").join(file), dir.join(file)).unwrap();
+    }
+    let path = dir.join("card.db");
+    init(
+        &path,
+        parse_eid("89049032123451234512345678901235").unwrap(),
+    )
+    .unwrap();
+    dir
+}
+
+fn issuer_card(package: &[u8]) -> std::path::PathBuf {
+    let dir = issuer_directory();
+    let db = Connection::open(dir.join("card.db")).unwrap();
+    insert_profile(&db, package, 2, true, &vesta_card::FIRST_ISDP_AID);
+    bind_download_signers(&db, (&dir, "localhost"));
+    drop(db);
+
+    dir
+}
+
+#[test]
+#[ignore = "requires the SGP.26 identity and VESTA-ISIM-DIGEST order from prepare-lab.py"]
+fn isim_digest_uses_issuer_credentials_on_each_open() {
+    let dir = issuer_card(&lab_package("VESTA-ISIM-DIGEST.der"));
+    let identity = (dir.as_path(), "localhost");
+    let path = dir.join("card.db");
+    let file = dir.join("isim-digest.tsv");
+    let mut request = hex("008800823f");
+    request.extend(b"\x12testrealm@host.com\x22dcd98b7102dd2f0e8b11d0f600bfb0c093\x080a4f113b\x00");
+    let mut wrong_realm = request.clone();
+    wrong_realm[6] = b'X';
+    let mut expected = vec![0xdb, 32];
+    expected.extend(b"8e3825c57e897f5a0dec6c2d4e5059d0");
+    expected.extend(hex("105edb191b66dce1584c16cb7e7346fcee9000"));
+    let check = |result: &[u8]| {
+        let mut host = Host::open(&path, Some(identity)).unwrap();
+        host.power_on();
+        assert_eq!(
+            host.transmit(&hex("00a4040c0ca0000000871004ff49ff0589")),
+            [0x90, 0]
+        );
+        assert_eq!(host.transmit(&wrong_realm), [0x98, 0x64]);
+        assert_eq!(host.transmit(&request), result);
+    };
+    check(&[0x98, 0x64]);
+    std::fs::write(&file, "89000123456789012341\ta0000000871004ff49ff0589\ttestrealm@host.com\tGET\t/dir/index.html\t939e7578ed9e3c518a452acee763bce9\n").unwrap();
+    check(&expected);
+    check(&expected);
+    std::fs::write(&file, "invalid").unwrap();
+    assert!(Host::open(&path, Some(identity)).is_err());
+    std::fs::remove_file(file).unwrap();
+    check(&[0x98, 0x64]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires the SGP.26 identity and VESTA-NATIVE-BDN order from prepare-lab.py"]
+fn bdn_uses_issuer_comparison_on_each_open() {
+    // Set TEL/EF.CMI record 1 to issuer method 42 for the +12 BDN record.
+    let mut package = lab_package("VESTA-NATIVE-BDN.der");
+    let cmi = hex("83026f588b032f750580010188008101ff");
+    let pos = package.windows(cmi.len()).position(|w| w == cmi).unwrap();
+    package[pos + cmi.len() - 1] = 0x42;
+    let dir = issuer_card(&package);
+    let identity = (dir.as_path(), "localhost");
+    let path = dir.join("card.db");
+    let file = dir.join("bdn.tsv");
+    let check = |call_reply, ss_reply| {
+        let mut host = Host::open(&path, Some(identity)).unwrap();
+        host.power_on();
+        let mut call = hex("a0c2000014d4128202828186039121f3130700f11000010002");
+        for (item, reply) in [(0x86, call_reply), (0x89, ss_reply)] {
+            call[11] = item;
+            assert_eq!(host.transmit(&call), reply);
+            if reply == [0x9f, 2] {
+                assert_eq!(host.transmit(&hex("a0c0000002")), [1, 0, 0x90, 0]);
+            }
+        }
+    };
+    let allowed = [0x90, 0];
+    let barred = [0x9f, 2];
+    check([0x6f, 0], [0x6f, 0]);
+    std::fs::write(&file, "89000123456789012341\tgsm\t42\tprefix\texact\n").unwrap();
+    check(barred, allowed);
+    check(barred, allowed);
+    std::fs::write(&file, "89000123456789012341\tgsm\t42\texact\tprefix\n").unwrap();
+    check(allowed, barred);
+    std::fs::write(&file, "invalid").unwrap();
+    assert!(Host::open(&path, Some(identity)).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+pub(crate) fn eap_package(method: u8) -> Vec<u8> {
+    // Extend the public TS.48 USIM's EF.DIR record and add a DF.EAP template.
+    let upp = lab_package("VESTA.der");
+    let mut elements = upp.as_slice();
+    let mut package = Vec::new();
+    while !elements.is_empty() {
+        let pe = der::take(&mut elements).unwrap();
+        match pe.tag {
+            0xb0 => {
+                let mut fields = pe.value;
+                while fields.first() != Some(&0xa5) {
+                    der::take(&mut fields).unwrap();
+                }
+                let mut mf = pe.value[..pe.value.len() - fields.len()].to_vec();
+                let mut dir = der::next(&mut fields, 0xa5).unwrap().value;
+                let mut file = der::next(&mut dir, 0xa1).unwrap().raw.to_vec();
+                let record = der::next(&mut dir, 0x83).unwrap().value;
+                assert_eq!(record, hex("61144f0ca0000000871002ff49ff058950045553494d"));
+                assert_eq!(der::next(&mut dir, 0x82).unwrap().value, [11]);
+                file.extend(hex("831e611c4f0ca0000000871002ff49ff0589730ca00a8001"));
+                file.push(method);
+                file.extend(hex("81026d34820145820103"));
+                file.extend(dir);
+                mf.extend(der::wrap(0xa5, &file));
+                mf.extend(fields);
+                package.extend(der::wrap(0xb0, &mf));
+            }
+            0xb8 => {
+                let mut eap = hex("a005800081011e810667810f01020ca209a10783026d34c60101a400");
+                eap.extend(hex("a705a103800114"));
+                package.extend(der::wrap(0xbb, &eap));
+                package.extend(pe.raw);
+            }
+            _ => package.extend(pe.raw),
+        }
+    }
+    package
+}
+
+#[test]
+#[ignore = "requires the SGP.26 identity and VESTA.der from prepare-lab.py"]
+fn eap_md5_status_follows_issuer_session_and_resets_on_application_selection() {
+    let package = eap_package(4);
+    let dir = issuer_card(&package);
+    let path = dir.join("card.db");
+    let file = dir.join("eap-md5.tsv");
+    let open = || {
+        let mut host = Host::open(&path, Some((&dir, "localhost"))).unwrap();
+        host.power_on();
+        host
+    };
+    let select = |host: &mut Host| {
+        for cmd in [
+            "00a4040c0ca0000000871002ff49ff0589",
+            "00a4000c026d34",
+            "00a4000c024f02",
+        ] {
+            assert_eq!(host.transmit(&hex(cmd)), [0x90, 0], "{cmd}");
+        }
+        assert_eq!(host.transmit(&hex("00b0000001")), [0, 0x90, 0]);
+    };
+    let identify = hex("0088000005012a00050100");
+    let challenge = hex("0088000016012b00160410000102030405060708090a0b0c0d0e0f00");
+    let success = hex("0088000004032b000400");
+    let mut host = open();
+    select(&mut host);
+    assert_eq!(host.transmit(&identify), [0x6a, 0x81]);
+    drop(host);
+    std::fs::write(
+        &file,
+        "89000123456789012341\ta0000000871002ff49ff0589\t6d34\t00\tlab@example.org\t736563726574\n",
+    )
+    .unwrap();
+    let mut host = open();
+    select(&mut host);
+    assert_eq!(
+        host.transmit(&identify),
+        b"\x02\x2a\x00\x14\x01lab@example.org\x90\x00"
+    );
+    assert_eq!(host.transmit(&hex("00b0000001")), [1, 0x90, 0]);
+    assert_eq!(host.transmit(&hex("0088000004032a000400")), [0x62, 0]);
+    let mut response = hex("022b002504108da5f75b07cc04d8d31ef325d97bfc71");
+    response.extend(b"lab@example.org\x90\x00");
+    assert_eq!(host.transmit(&challenge), response);
+    assert_eq!(host.transmit(&challenge), response);
+    let mut conflicting = challenge.clone();
+    conflicting[11] ^= 1;
+    assert_eq!(host.transmit(&conflicting), [0x62, 0]);
+    assert_eq!(host.transmit(&hex("0088000004032a000400")), [0x62, 0]);
+    assert_eq!(host.transmit(&success), [0x90, 0]);
+    assert_eq!(host.transmit(&hex("00b0000001")), [2, 0x90, 0]);
+    assert_eq!(host.transmit(&hex("00a4000c024f20")), [0x90, 0]);
+    assert_eq!(
+        host.transmit(&hex("00b0000011")),
+        b"\x00\x0flab@example.org\x90\x00"
+    );
+    select(&mut host);
+    assert_eq!(host.transmit(&success), [0x62, 0]);
+    assert_eq!(host.transmit(&challenge), response);
+    assert_eq!(host.transmit(&hex("0088000004042b000400")), [0x98, 0x62]);
+    assert_eq!(host.transmit(&hex("00b0000001")), [3, 0x90, 0]);
+    drop(host);
+    let mut host = open();
+    select(&mut host);
+    assert_eq!(host.transmit(&success), [0x62, 0]);
+    // TS 102 310 §6.1.1. Reuse the same method through the odd INS.
+    let mut framed = hex("00898000185316");
+    framed.extend(&challenge[5..27]);
+    assert_eq!(host.transmit(&framed), [0x62, 0xf3]);
+    let mut wrapped = hex("5325");
+    wrapped.extend(response);
+    assert_eq!(host.transmit(&hex("0089a00027")), wrapped);
+    assert_eq!(host.transmit(&hex("0089600027")), wrapped);
+    assert_eq!(host.transmit(&hex("00898000065304032b0004")), [0x62, 0xf3]);
+    assert_eq!(host.transmit(&hex("0089a00000")), [0x90, 0]);
+    assert_eq!(host.transmit(&hex("00b0000001")), [2, 0x90, 0]);
+
+    // RFC 3748 §5.7. IETF expanded types select the same client and
+    // carry the same MD5 value. The vendor namespace remains separate.
+    select(&mut host);
+    for ignored in [
+        "008800000b012a000bfe00000000000000",
+        "008800000c012a000cfe0000010000000100",
+        "008800000c012a000cfe0000000000010100",
+    ] {
+        assert_eq!(host.transmit(&hex(ignored)), [0x62, 0]);
+    }
+    assert_eq!(host.transmit(&hex("00b0000001")), [0, 0x90, 0]);
+    let mut expanded_identity = hex("022a001bfe00000000000001");
+    expanded_identity.extend(b"lab@example.org");
+    let identity_request = hex("008800000c012a000cfe0000000000000100");
+    assert_eq!(
+        host.transmit(&identity_request),
+        [expanded_identity.as_slice(), &[0x90, 0]].concat()
+    );
+    select(&mut host);
+    let mut external = hex("008800001b");
+    external.extend(expanded_identity);
+    external.push(0);
+    assert_eq!(host.transmit(&external), [0x90, 0]);
+    let expanded = hex("008800001d012b001dfe0000000000000410000102030405060708090a0b0c0d0e0f00");
+    let mut reply = hex("022b002cfe00000000000004108da5f75b07cc04d8d31ef325d97bfc71");
+    reply.extend(b"lab@example.org\x90\x00");
+    assert_eq!(host.transmit(&expanded), reply);
+    assert_eq!(host.transmit(&expanded), reply);
+    assert_eq!(
+        host.transmit(&hex("008800000c012c000cfe0000000000000200")),
+        hex("022c000cfe000000000000029000")
+    );
+    assert_eq!(host.transmit(&hex("0088000004032c000400")), [0x90, 0]);
+    assert_eq!(host.transmit(&hex("00b0000001")), [2, 0x90, 0]);
+    assert_eq!(host.transmit(&hex("00a4000c024f20")), [0x90, 0]);
+    assert_eq!(
+        host.transmit(&hex("00b0000011")),
+        b"\x00\x0flab@example.org\x90\x00"
+    );
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires the SGP.26 identity and VESTA.der from prepare-lab.py"]
+fn eap_sim_linux_uses_profile_triplets_and_discards_failed_sessions_on_reopen() {
+    let dir = issuer_card(&eap_package(18));
+    std::fs::write(
+        dir.join("eap-sim.tsv"),
+        "89000123456789012341\ta0000000871002ff49ff0589\t6d34\t81\t1244070100000001@example.org\n",
+    )
+    .unwrap();
+    let start = hex("008800811001010010120a00000f0200020001000000");
+    let mut previous = Vec::new();
+    for _ in 0..2 {
+        let mut host = Host::open(&dir.join("card.db"), Some((&dir, "localhost"))).unwrap();
+        host.power_on();
+        for cmd in [
+            "00a4040c0ca0000000871002ff49ff0589",
+            "00a4000c026d34",
+            "00a4000c024f02",
+        ] {
+            assert_eq!(host.transmit(&hex(cmd)), [0x90, 0]);
+        }
+        assert_eq!(host.transmit(&hex("00b0000001")), [0, 0x90, 0]);
+        assert_eq!(host.transmit(&hex("0088008205010000050100")), [0x6a, 0x81]);
+        assert_eq!(
+            host.transmit(&hex("0088008105010000050100")),
+            b"\x02\x00\x00\x21\x011244070100000001@example.org\x90\x00"
+        );
+        let reply = host.transmit(&start);
+        assert_eq!(&reply[..12], hex("02010020120a000007050000"));
+        assert_eq!(&reply[28..], hex("100100019000"));
+        assert_ne!(reply, previous);
+        assert_eq!(host.transmit(&start), reply);
+        previous = reply;
+        // Real GSM authentication must complete for both RANDs before AT_MAC verification.
+        let mut challenge = hex("008800814001020040120b000001090000");
+        challenge.extend(0u8..32);
+        challenge.extend(hex("0b050000"));
+        challenge.extend([0; 17]);
+        assert_eq!(
+            host.transmit(&challenge),
+            hex("0202000c120e0000160100009000")
+        );
+        assert_eq!(host.transmit(&hex("00880081040302000400")), [0x62, 0]);
+        assert_eq!(host.transmit(&hex("00880081040402000400")), [0x98, 0x62]);
+        assert_eq!(host.transmit(&hex("00b0000001")), [3, 0x90, 0]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires the SGP.26 identity and TS.48 USIM from prepare-lab.py"]
+fn eap_sim_reauth_state_is_bound_to_the_subscription_and_transaction() {
+    use vesta_card::{EapSimReauth, EapSimState, NetworkBackend};
+
+    let dir = issuer_card(&eap_package(18));
+    let db = dir.join("card.db");
+    let identity = dir.join("eap-sim.tsv");
+    let binding = "89000123456789012341\ta0000000871002ff49ff0589\t6d34\t81\t";
+    let bind = |name| std::fs::write(&identity, format!("{binding}{name}\n")).unwrap();
+    bind("1244070100000001@example.org");
+    let aid = hex("a0000000871002ff49ff0589");
+    let expected = EapSimState {
+        pseudonym: Some(b"alias".to_vec()),
+        reauth: Some(EapSimReauth {
+            identity: b"next@example.org".to_vec(),
+            mk: [0x45; 20],
+            counter: 7,
+        }),
+    };
+    let open = || Host::open(&db, Some((&dir, "localhost"))).unwrap();
+    let read = |host: &mut Host| {
+        host.card_transaction(|card, h| h.eap_sim_state(&card.profiles()[0], &aid, 0x6d34, 0x81))
+            .unwrap()
+            .unwrap()
+    };
+    let write = |host: &mut Host, state: &EapSimState| {
+        host.card_transaction(|card, h| {
+            h.save_eap_sim_state(&card.profiles()[0], &aid, 0x6d34, 0x81, state)
+        })
+    };
+    write(&mut open(), &expected).unwrap().unwrap();
+    let mut host = open();
+    assert!(read(&mut host) == expected);
+    host.db.execute_batch(
+        "CREATE TEMP TRIGGER skip_identity BEFORE UPDATE ON eap_sim_state BEGIN SELECT RAISE(IGNORE); END;"
+    ).unwrap();
+    assert!(write(&mut host, &EapSimState::default()).is_err());
+    drop(host);
+    assert!(read(&mut open()) == expected);
+    bind("1244070100000002@example.org");
+    assert!(read(&mut open()) == EapSimState::default());
+    std::fs::remove_dir_all(dir).unwrap();
+}

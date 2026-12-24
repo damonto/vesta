@@ -125,6 +125,7 @@ pub(super) struct Parked {
     files: Option<FileCheckpoint>,
     history: Option<Vec<u8>>,
     state: Option<ContentState>,
+    global_services: Vec<(usize, u16, bool, bool)>,
     watches: Option<Vec<crate::toolkit_files::Watch>>,
     menu: Option<Vec<crate::MenuEntry>>,
     poll: Option<i16>,
@@ -260,6 +261,29 @@ impl Parked {
             let current = h.borrow();
             (Some(&*current) != tx.cold_atr_history.as_ref()).then(|| current.clone())
         });
+        let mut global_services = Vec::new();
+        for (owner, name, before) in tx
+            .service_names
+            .iter()
+            .map(|(&name, &prior)| (env.current, name, prior))
+            .chain(tx.peer_changes.iter().filter_map(|change| match change {
+                shareable::PeerUndo::ServiceName {
+                    owner,
+                    name,
+                    present,
+                    ..
+                } => Some((*owner, *name, *present)),
+                _ => None,
+            }))
+        {
+            let entry = env
+                .service_directory
+                .get(owner)
+                .and_then(Option::as_ref)
+                .ok_or(FAULT)?;
+            let present = entry.registered().binary_search(&name).is_ok();
+            global_services.push((owner, name, before, present));
+        }
         let parked = Box::new(Self {
             _reservation: reservation,
             tx,
@@ -273,6 +297,7 @@ impl Parked {
             history,
             poll: env.poll_request.map(Cell::get),
             state: env.content_state.map(Cell::get),
+            global_services,
             events: env.exclusive_events.map_or(0, |e| e.mask()),
             timers: env.timers.map_or(0, |e| e.mask()),
             services: env.services.map_or(0, |s| s.ids.mask()),
@@ -286,6 +311,38 @@ impl Parked {
 
     pub(super) fn resume(mut self, cx: &mut Execution<'_>) -> Exec<()> {
         let env = &cx.environment;
+        // A different package may have registered a conflicting name while this
+        // transaction was parked. Validate the complete set before restoring it.
+        for &(owner, name, before, present) in &self.global_services {
+            let entry = env
+                .service_directory
+                .get(owner)
+                .and_then(Option::as_ref)
+                .ok_or(FAULT)?;
+            if entry.registered().binary_search(&name).is_ok() != before {
+                return Err(FAULT);
+            }
+            if present {
+                let conflict = env
+                    .service_directory
+                    .iter()
+                    .enumerate()
+                    .any(|(other, entry)| {
+                        entry.as_ref().is_some_and(|e| {
+                            e.registered().iter().any(|&other_name| {
+                                (other, other_name) != (owner, name)
+                                    && crate::application::GlobalServices::matches(other_name, name)
+                                    && !self.global_services.iter().any(|&(i, n, _, keep)| {
+                                        i == other && n == other_name && !keep
+                                    })
+                            })
+                        })
+                    });
+                if conflict {
+                    return Err(FAULT);
+                }
+            }
+        }
         // Acquire every foreign package before publishing any speculative value.
         for (&owner, f) in &self.foreign {
             let image = env
@@ -330,6 +387,10 @@ impl Parked {
                 Some(pending) => history.replace(pending),
                 None => history.borrow().clone(),
             });
+        }
+        for (owner, name, _, present) in self.global_services {
+            let entry = env.service_directory[owner].as_ref().ok_or(FAULT)?;
+            entry.restore_name(name, present);
         }
         if let (Some(c), Some(v)) = (env.content_state, self.state) {
             c.set(v);

@@ -217,7 +217,7 @@ fn select_domain_returns_only_recognition_template_from_personalized_card_data()
     let object = tlv(0x66, &card_data);
     let record = profile
         .image
-        .management_record(aid, &object, false)
+        .management_record(aid, &object, false, false)
         .unwrap();
     profile
         .image
@@ -259,6 +259,134 @@ fn select_domain_returns_only_recognition_template_from_personalized_card_data()
         card.select_domain(0, &Command { p2: 0x0c, ..select }),
         Ok(Vec::new())
     );
+}
+
+#[test]
+fn ca_kloc_lookup_tracks_personalization_and_replayed_updates() {
+    let aid = [0xf0, 1, 2, 3, 4, 104];
+    let reference = [0x20, 2];
+    let crt = |name: &[u8], key: &[u8]| tlv(0xa6, &[tlv(0x42, name), tlv(0x83, key)].concat());
+    let command = |name: &[u8]| {
+        let body = tlv(0xa6, &tlv(0x42, name));
+        [&[0x80, 0xca, 0, 0x83, body.len() as u8], &body[..], &[0]].concat()
+    };
+    // Uncompressed generator of secp256r1, GP parameter reference 00.
+    let point = [
+        4, 0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4,
+        0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8,
+        0x98, 0xc2, 0x96, 0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a,
+        0x7c, 0x0f, 0x9e, 0x16, 0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40,
+        0x68, 0x37, 0xbf, 0x51, 0xf5,
+    ];
+    let component =
+        |kind: u8, value: &[u8]| tlv(0x30, &[tlv(0x80, &[kind]), tlv(0x86, value)].concat());
+    let public = tlv(
+        0x30,
+        &[component(0xb0, &point), component(0xf0, &[0])].concat(),
+    );
+    let mut key = vec![0x95, 1, 0x82, 0x82, 1, reference[0], 0x83, 1, reference[1]];
+    key.extend(public);
+    let pe = domain_pe(104, Some(100), 15);
+    let (_, mut body) = wire::single(&pe).unwrap();
+    let (_, header) = wire::take(&mut body).unwrap();
+    let (_, instance) = wire::single(body).unwrap();
+    let initial = crt(b"test issuer", &reference);
+    let store = [&[0x80, 0xe2, 0x90, 0, initial.len() as u8][..], &initial].concat();
+    let instance = [instance, &tlv(0x30, &tlv(4, &store))].concat();
+    let fields = [
+        tlv(0xa0, header),
+        tlv(0xa1, &instance),
+        tlv(0xa2, &tlv(0x30, &key)),
+    ]
+    .concat();
+    let package = domain_package(&tlv(0xa6, &fields));
+    let fresh = || vesta_profile::install(&package).unwrap();
+    let image = fresh();
+    assert_eq!(
+        image.management_record(&aid, &crt(b"absent", &[0x21, 2]), false, false),
+        Err(vesta_profile::Error::Unsupported)
+    );
+    // Retain the per-CA counter across removal and replay of a journal.
+    let list = |counter: Option<u16>, serials: &[u8]| {
+        let mut fields = tlv(0xa6, &tlv(0x83, &reference));
+        if let Some(counter) = counter {
+            fields.extend(tlv(0x92, &counter.to_be_bytes()));
+        }
+        fields.extend(tlv(0x70, serials));
+        fields
+    };
+    let entries = tlv(0x93, b"allowed");
+    let mut updated = fresh();
+    let record = updated
+        .management_record(&aid, &list(Some(7), &entries), false, true)
+        .unwrap();
+    updated
+        .apply_gp_record(&record, Default::default())
+        .unwrap();
+    let domain = updated.scp11_domain(&aid).unwrap();
+    assert!(domain.allows_scp11_serial(reference, b"allowed").unwrap());
+    assert!(!domain.allows_scp11_serial(reference, b"other").unwrap());
+    let removed = updated
+        .management_record(&aid, &list(None, &[]), false, false)
+        .unwrap();
+    let mut recovered = fresh();
+    recovered
+        .apply_gp_record(&removed, Default::default())
+        .unwrap();
+    assert!(recovered
+        .scp11_domain(&aid)
+        .unwrap()
+        .allows_scp11_serial(reference, b"other")
+        .unwrap());
+    for (counter, scp11c) in [(Some(7), true), (None, true), (Some(8), false)] {
+        assert!(recovered
+            .management_record(&aid, &list(counter, &entries), false, scp11c)
+            .is_err());
+    }
+    assert!(recovered
+        .management_record(&aid, &list(Some(8), &entries), false, true)
+        .is_ok());
+    let replacement = image
+        .management_record(&aid, &crt(b"renewed issuer", &reference), false, false)
+        .unwrap();
+    for update in [false, true] {
+        let mut image = fresh();
+        if update {
+            image
+                .apply_gp_record(&replacement, Default::default())
+                .unwrap();
+        }
+        let mut card = Card::new(crate::Eid::EXAMPLE);
+        card.add_profile(card_profile(image)).unwrap();
+        card.power_on();
+        let select = [&[0, 0xa4, 4, 12, 6][..], &aid].concat();
+        assert_eq!(card.transmit(&select), [0x90, 0]);
+        let ca = if update {
+            b"renewed issuer".as_slice()
+        } else {
+            b"test issuer".as_slice()
+        };
+        let expected = tlv(0xff33, &[tlv(0x42, ca), tlv(0x83, &reference)].concat());
+        assert_eq!(
+            card.transmit(&[0x80, 0xca, 0xff, 0x33, 0]),
+            [expected, vec![0x90, 0]].concat()
+        );
+        assert_eq!(
+            card.transmit(&[0x80, 0xca, 0xff, 0x34, 0]),
+            [0xff, 0x34, 0, 0x90, 0]
+        );
+        let found = [0x83, 2, reference[0], reference[1], 0x90, 0];
+        for (name, known) in [
+            (b"test issuer".as_slice(), !update),
+            (b"renewed issuer".as_slice(), update),
+        ] {
+            assert_eq!(
+                card.transmit(&command(name)),
+                if known { &found[..] } else { &[0x6a, 0x88] }
+            );
+        }
+        assert_eq!(card.transmit(&command(&[])), [0x6a, 0x80]);
+    }
 }
 
 #[test]
@@ -2339,6 +2467,7 @@ fn online_ssd_install_defaults_only_omitted_privilege_bytes() {
                 .unwrap(),
         );
         for card in [&profile, &reopened] {
+            assert!(!card.image.domain_created_in_scp11c(&aid));
             let issuer = card.image.security_domains().next().unwrap();
             assert_eq!(
                 get_status(
@@ -3181,8 +3310,11 @@ fn ram_ara_read_blocks_survive_device_queries_and_end_on_direct_management() {
 
 #[test]
 fn protected_load_sequence_and_install_publish_only_complete_entries() {
-    struct Authenticated;
+    struct Authenticated(bool);
     impl crate::AraManagement for Authenticated {
+        fn is_scp11c(&self) -> bool {
+            self.0
+        }
         fn current_security_level(&self) -> u8 {
             0x81
         }
@@ -3222,7 +3354,7 @@ fn protected_load_sequence_and_install_publish_only_complete_entries() {
             .domain
             .as_mut()
             .unwrap()
-            .secure = Some(alloc::boxed::Box::new(Authenticated));
+            .secure = Some(alloc::boxed::Box::new(Authenticated(ch == 0)));
     }
     let pkg = [0xf0, 0x56, 0x45, 0x53, 0x54];
     let load_request = [pkg.len() as u8]
@@ -3296,6 +3428,7 @@ fn protected_load_sequence_and_install_publish_only_complete_entries() {
         assert_eq!(send(&mut card, 0x84, 0xe6, 2, 0, &request), [0x6a, 0x84]);
         assert_eq!(send(&mut card, 0x84, 0xe8, 0, 0, &load[..10]), [0x69, 0x85]);
     }
+    assert_eq!(card.transmit(&[0x84, 0x12, 0, 0x80]), [0x90, 0]);
     assert_eq!(
         send(
             &mut card,
@@ -3340,6 +3473,9 @@ fn protected_load_sequence_and_install_publish_only_complete_entries() {
     install.extend([
         1, 0, 14, 0xc9, 0, 0xea, 10, 0x80, 8, 0x20, 0, 0, 0, 0, 0, 0, 0, 0,
     ]);
+    // The other channel may use the ELF only once the producer commits it.
+    assert_eq!(send(&mut card, 0x85, 0xe6, 12, 0, &install), [0x69, 0x85]);
+    assert_eq!(card.transmit(&[0x84, 0x12, 0, 0x81]), [0x90, 0]);
     let mut invalid_priority = install.clone();
     let priority_index = invalid_priority.len() - 9;
     invalid_priority[priority_index] = 0;
@@ -3356,7 +3492,7 @@ fn protected_load_sequence_and_install_publish_only_complete_entries() {
     assert_eq!(card.profiles()[0].details.size, initial_free - after_load);
     card.free_nvm_bytes = after_load;
     assert_eq!(card.transmit(&[0x80, 0x10, 0, 0, 2, 0x23, 0xa7]), [0x90, 0]);
-    assert_eq!(send(&mut card, 0x84, 0xe6, 12, 0, &install), success);
+    assert_eq!(send(&mut card, 0x85, 0xe6, 12, 0, &install), success);
     assert_eq!(send(&mut card, 0x84, 0xe6, 12, 0, &install), [0x69, 0x85]);
     assert_eq!(card.profiles()[0].image.pending_gp_records().len(), 2);
     assert_eq!(card.profiles()[0].image.applets[0].toolkit_priority(), 0x20);
@@ -3484,6 +3620,123 @@ fn protected_load_sequence_and_install_publish_only_complete_entries() {
     assert_eq!(card.free_nvm_bytes, initial_free);
 }
 
+fn gp_applet_with_pending_ecat_setup() -> (Card, Vec<u8>) {
+    let mut profile = profile_with_domains(&[]);
+    let (_, mut records) = wire::single(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/echo.der"
+    ))
+    .unwrap();
+    wire::take(&mut records).unwrap(); // PE header
+    profile.details.size = records.len() as u32;
+    while !records.is_empty() {
+        let (tag, value) = wire::take(&mut records).unwrap();
+        profile
+            .image
+            .apply_gp_record(&tlv(tag, value), Default::default())
+            .unwrap();
+    }
+    let app = profile.image.applets[0].aid().to_vec();
+    let iccid = profile.wire_iccid();
+    let mut card = Card::new(crate::Eid::EXAMPLE);
+    card.free_nvm_bytes = 4096;
+    card.add_profile(profile).unwrap();
+    card.configure_ecat_integrity(iccid, &app, b"T", "A", [3; 32])
+        .unwrap();
+    card.power_on();
+    let mut caps = [0; 37];
+    caps[..5].copy_from_slice(&[0x80, 0x10, 0, 0, 32]);
+    caps[9] = 1;
+    caps[36] = 0x20;
+    assert_eq!(card.transmit(&caps), [0x91, 14]);
+    assert_eq!(
+        &card.transmit(&[0x80, 0x12, 0, 0, 14])[11..],
+        &[0x99, 1, 0x1b, 0x90, 0]
+    );
+    assert_eq!(
+        card.transmit(&[0x80, 0x14, 0, 0, 12, 0x81, 3, 1, 5, 0, 0x82, 2, 0x82, 0x81, 0x83, 1, 0]),
+        [0x90, 0]
+    );
+    assert_eq!(
+        card.transmit(&[
+            0x80, 0xc2, 0, 0, 13, 0xd6, 11, 0x99, 1, 0x1b, 0x82, 2, 0x82, 0x81, 0x8d, 2, 4, b'A', 0
+        ])[..3],
+        [0x8f, 1, 0x31]
+    );
+    (card, app)
+}
+
+#[test]
+fn gp_lock_cancels_ecat_setup_and_unlock_requires_a_new_handshake() {
+    let (mut card, app) = gp_applet_with_pending_ecat_setup();
+    let issuer = card.profiles()[0]
+        .image
+        .security_domains()
+        .next()
+        .unwrap()
+        .aid
+        .to_vec();
+    let set_lock = |card: &mut Card, p2| {
+        let command = Command {
+            cla: 0x84,
+            ins: 0xf0,
+            p1: 0x40,
+            p2,
+            data: &app,
+            le: None,
+            extended: false,
+        };
+        card.set_registry_status(0, &issuer, &command, &mut crate::Unsupported)
+            .unwrap();
+    };
+    let request = [
+        0x80, 0xc2, 0, 0, 13, 0xd6, 11, 0x99, 1, 0x1b, 0x82, 2, 0x31, 0x81, 0x8d, 2, 4, b'A', 0,
+    ];
+    assert_eq!(&card.transmit(&[0x80, 0x12, 0, 0, 0])[5..7], &[0x73, 1]);
+    set_lock(&mut card, 0x80);
+    assert_eq!(card.transmit(&request), [0x8f, 0, 0x90, 0]);
+    set_lock(&mut card, 0);
+    assert_eq!(
+        card.transmit(&[
+            0x80, 0x14, 0, 0, 12, 0x81, 3, 1, 0x73, 1, 0x82, 2, 0x82, 0x81, 0x83, 1, 0x30
+        ]),
+        [0x69, 0x85]
+    );
+    assert_eq!(
+        card.transmit(&request),
+        [0x8f, 1, 0x31, 0x91, 15 + app.len() as u8]
+    );
+}
+
+#[test]
+fn gp_delete_preserves_an_active_ecat_endpoint_and_drops_its_key_on_removal() {
+    let (mut card, app) = gp_applet_with_pending_ecat_setup();
+    let package = card.profiles()[0].image.applets[0].package_aid().to_vec();
+    let delete = |card: &mut Card, aid: &[u8], p2| {
+        let profile = &card.profiles()[0];
+        let mut owner = profile.image.security_domains().next().unwrap();
+        owner.privileges = &[0x80, 0x50, 0];
+        let data = tlv(0x4f, aid);
+        let c = Command {
+            cla: 0x84,
+            ins: 0xe4,
+            p1: 0,
+            p2,
+            data: &data,
+            le: Some(256),
+            extended: false,
+        };
+        let plan = content::deletion(&owner, profile, &c, &data).unwrap();
+        card.delete_registry_entry(0, plan, 0, &mut crate::Unsupported)
+    };
+    assert_eq!(delete(&mut card, &app, 0), Err(Sw::CONDITIONS));
+    assert_eq!(delete(&mut card, &package, 0x80), Err(Sw::CONDITIONS));
+    assert!(card.ecat_endpoint.is_some());
+    card.reset_port();
+    assert_eq!(delete(&mut card, &package, 0x80), Ok(()));
+    assert!(card.ecat_endpoint.is_none());
+    assert!(card.profiles()[0].image.applets.is_empty());
+}
+
 #[test]
 fn delete_load_requires_authorized_owner_or_global_delete_and_open_permission() {
     let mut profile =
@@ -3545,7 +3798,7 @@ fn delete_load_requires_authorized_owner_or_global_delete_and_open_permission() 
     );
     let mut owner = profile.image.security_domains().next().unwrap();
     owner.privileges = &[0x80, 0x40, 0];
-    for (p1, p2) in [(0, 0), (0x7f, 0x3f)] {
+    for (p1, p2) in [(0, 0), (0x7f, 0x1f)] {
         let command = Command { p1, p2, ..c };
         assert_eq!(
             content::deletion(&owner, &profile, &command, &data),
@@ -3846,4 +4099,517 @@ fn online_reset_grant_at_selection_and_combined_install() {
         online_reset_command(&profile, &aid, 12, 0x84),
         Err(Sw::CONDITIONS)
     );
+}
+
+#[test]
+fn scp11_certificates_and_sessions_follow_the_selected_channel() {
+    const AID: &[u8] = &[0xf0, 0x56, 0x45, 0x53, 0x54, 0xd0];
+    const APP: &[u8] = &[0xf0, 0x22, 0x12, 0x22, 8, 1, 1];
+    struct Backend;
+    impl crate::RspBackend for Backend {
+        fn exchange(&mut self, _: &[u8]) -> Result<Vec<u8>> {
+            Err(Sw::UNKNOWN)
+        }
+    }
+    impl crate::MessagingBackend for Backend {}
+    impl crate::CsimBackend for Backend {}
+    impl crate::NetworkBackend for Backend {}
+    impl crate::CardBackend for Backend {}
+    impl crate::SecurityDomainBackend for Backend {
+        fn get_scp11_data(
+            &mut self,
+            domain: &vesta_profile::security_domain::Scp11Domain<'_>,
+            tag: u16,
+            _: &[u8],
+        ) -> Result<Vec<u8>> {
+            assert_eq!(domain.application.unwrap().aid(), APP);
+            match tag {
+                0xbf21 => Ok(vec![0x55; 513]),
+                0xff33 => Ok(vec![0xff, 0x33, 0]),
+                _ => Err(Sw::UNKNOWN),
+            }
+        }
+        fn verify_scp11_certificate(
+            &mut self,
+            domain: &vesta_profile::security_domain::Scp11Domain<'_>,
+            reference: [u8; 2],
+            prior: Option<&[u8]>,
+            data: &[u8],
+            last: bool,
+        ) -> Result<Vec<u8>> {
+            assert_eq!(domain.sd.aid, AID);
+            match (reference, prior, data, last) {
+                ([1, 0x20], None, b"issuer", false) => Ok(vec![1]),
+                ([1, 0x20], Some([1]), b"leaf", true) => Ok(vec![2]),
+                _ => Err(Sw(0x6600)),
+            }
+        }
+        fn start_domain_scp11(
+            &mut self,
+            domain: &vesta_profile::security_domain::Scp11Domain<'_>,
+            reference: [u8; 2],
+            prior: Option<&[u8]>,
+            data: &[u8],
+        ) -> Result<(AraSession, Vec<u8>)> {
+            assert_eq!(domain.sd.aid, AID);
+            assert!(matches!(
+                (reference, data),
+                ([2, 0x15], b"x") | ([0, 0], [0xa6, 0])
+            ));
+            if prior != Some(&[2][..]) {
+                return Err(Sw::CONDITIONS);
+            }
+            Ok((alloc::boxed::Box::new(Session), vec![0xab]))
+        }
+    }
+    struct Session;
+    impl crate::AraManagement for Session {
+        fn is_scp11c(&self) -> bool {
+            true
+        }
+        fn current_security_level(&self) -> u8 {
+            0x43
+        }
+        fn authorize_domain_command(
+            &self,
+            _: &crate::CardProfile,
+            aid: &[u8],
+            header: [u8; 4],
+            clear: &[u8],
+            _: Option<&[u8]>,
+        ) -> Result<()> {
+            assert_eq!(aid, AID);
+            if header[1] == 0xe2 && header[2] & 0x80 != 0 {
+                assert_eq!(clear, [0x42, 3, 0xaa, 0xbb, 0xcc]);
+                return Err(Sw::CONDITIONS);
+            }
+            Ok(())
+        }
+        fn open(&mut self, _: [u8; 4], data: &[u8]) -> Result<Vec<u8>> {
+            Ok(data.to_vec())
+        }
+    }
+    let mut card = Card::new(crate::Eid::EXAMPLE);
+    let extra = [
+        include_bytes!("../../../vesta-testkit/fixtures/security-domain.der").as_slice(),
+        include_bytes!("../../../vesta-testkit/fixtures/javacard/gp-applet-channel.der").as_slice(),
+    ]
+    .concat();
+    card.add_profile(card_profile(
+        vesta_profile::install(&upp_with(&extra)).unwrap(),
+    ))
+    .unwrap();
+    card.power_on();
+    let mut backend = Backend;
+    let mut send = |apdu: &[u8]| card.transmit_with(apdu, &mut backend);
+    let select = |channel| [&[channel, 0xa4, 4, 0x0c, 6][..], AID].concat();
+    let cert = |channel: u8, version, kid, body: &[u8]| {
+        [
+            &[0x80 | channel, 0x2a, version, kid, body.len() as u8][..],
+            body,
+            &[0],
+        ]
+        .concat()
+    };
+    let mutual = |channel: u8| [0x80 | channel, 0x82, 2, 0x15, 1, b'x', 0];
+    assert_eq!(send(&select(0)), [0x90, 0]);
+    assert_eq!(send(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+    assert_eq!(send(&select(1)), [0x90, 0]);
+    assert_eq!(send(&cert(0, 0x81, 0xa0, b"iss")), [0x90, 0]);
+    assert_eq!(send(&mutual(1)), [0x69, 0x85]);
+    assert_eq!(send(&cert(0, 1, 0xa0, b"uer")), [0x90, 0]);
+    assert_eq!(send(&cert(0, 1, 0x20, b"leaf")), [0x90, 0]);
+    // Only persistent peers survive an intervening APDU (Amendment F §4.1).
+    assert!(send(&[0x80, 0xca, 0, 0x66, 0]).ends_with(&[0x90, 0]));
+    assert_eq!(send(&mutual(0)), [0x69, 0x85]);
+    assert_eq!(send(&cert(0, 1, 0xa0, b"issuer")), [0x90, 0]);
+    assert_eq!(send(&cert(0, 1, 0x20, b"leaf")), [0x90, 0]);
+    assert_eq!(send(&[0x80, 0x82, 0, 0, 2, 0xa6, 0, 0]), [0xab, 0x90, 0]);
+    assert_eq!(send(&cert(1, 1, 0xa0, b"issuer")), [0x90, 0]);
+    assert_eq!(send(&cert(1, 1, 0x20, b"leaf")), [0x90, 0]);
+    assert_eq!(send(&mutual(1)), [0x69, 0x85]);
+    assert_eq!(send(&select(0)), [0x90, 0]);
+    assert_eq!(send(&cert(1, 1, 0xa0, b"issuer")), [0x90, 0]);
+    assert_eq!(send(&cert(1, 1, 0x20, b"leaf")), [0x90, 0]);
+    assert_eq!(send(&mutual(1)), [0xab, 0x90, 0]);
+    assert_eq!(send(&cert(0, 0x81, 0xa0, b"iss")), [0x90, 0]);
+    assert_eq!(send(&cert(0, 2, 0xa0, b"uer")), [0x69, 0x85]);
+    assert_eq!(send(&cert(0, 1, 0x20, b"leaf")), [0x66, 0]);
+    assert_eq!(send(&[0x85, 0xe2, 0x10, 0, 3, 0x42, 3, 0xaa]), [0x90, 0]);
+    assert_eq!(send(&[0x85, 0xe2, 0x90, 1, 2, 0xbb, 0xcc]), [0x69, 0x85]);
+    assert_eq!(send(&[0x85, 0xca, 0, 0x66, 0]), [0x69, 0x82]);
+    // Installed Java Card applet calls processSecurity on its associated domain.
+    let select_app = [&[0, 0xa4, 4, 12, APP.len() as u8][..], APP].concat();
+    assert_eq!(send(&select_app), [0x90, 0]);
+    assert_eq!(
+        send(&[0x80, 0xca, 0xbf, 0x21, 0]),
+        [&[0x55; 256][..], &[0x61, 0]].concat()
+    );
+    assert_eq!(send(&[0x80, 0xca, 0x12, 0x34, 0]), [0x6a, 0x88]);
+    assert_eq!(
+        send(&[0, 0xc0, 0, 0, 0]),
+        [&[0x55; 256][..], &[0x61, 1]].concat()
+    );
+    assert_eq!(send(&[0, 0xc0, 0, 0, 1]), [0x55, 0x90, 0]);
+    assert_eq!(
+        send(&[0x80, 0xca, 0xbf, 0x21, 0]),
+        [&[0x55; 256][..], &[0x61, 0]].concat()
+    );
+    assert_eq!(send(&[0x80, 0xca, 0xff, 0x33, 0]), [0xff, 0x33, 0, 0x90, 0]);
+    assert_eq!(send(&[0, 0xc0, 0, 0, 1]), [0x69, 0x85]);
+    assert_eq!(send(&cert(0, 1, 0xa0, b"issuer")), [0x90, 0]);
+    assert_eq!(send(&cert(0, 1, 0x20, b"leaf")), [0x90, 0]);
+    assert_eq!(send(&mutual(0)), [0xab, 0x90, 0]);
+    assert_eq!(send(&[0x80, 0x40, 0, 0, 1]), [0x43, 0x90, 0]);
+    assert_eq!(send(&select(1)), [0x90, 0]);
+    assert_eq!(send(&cert(1, 1, 0xa0, b"issuer")), [0x90, 0]);
+    assert_eq!(send(&cert(1, 1, 0x20, b"leaf")), [0x90, 0]);
+    assert_eq!(send(&mutual(1)), [0x69, 0x85]);
+    assert_eq!(
+        send(&[0x84, 0x4a, 0, 0, 1, 0x77, 6]),
+        [0x80, 0x4a, 0, 0, 1, 0x77, 0x90, 0]
+    );
+    assert_eq!(send(&[0x80, 0x4a, 0, 0, 1, 0x77, 6]), [0x69, 0x82]);
+}
+
+#[test]
+fn scp11c_content_transaction_rolls_back_only_its_pending_installations() {
+    struct Session;
+    impl crate::AraManagement for Session {
+        fn is_scp11c(&self) -> bool {
+            true
+        }
+        fn current_security_level(&self) -> u8 {
+            0x83
+        }
+        fn open(&mut self, _: [u8; 4], protected: &[u8]) -> Result<Vec<u8>> {
+            Ok(protected.into())
+        }
+    }
+    let fixture = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.15-v2.der");
+    let profile = card_profile(vesta_profile::install(fixture).unwrap());
+    let issuer = profile.image.security_domains().next().unwrap();
+    let issuer_aid = issuer.aid.to_vec();
+    let make_install = |suffix| {
+        let aid = [0xf0, 1, 2, 3, 4, suffix];
+        let mut cmd = vec![0x84, 0xe6, 0x0c, 0, 0];
+        for field in [
+            issuer.package,
+            issuer.module,
+            &aid,
+            &[0x80],
+            &[0xc9, 0],
+            &[],
+        ] {
+            cmd.push(field.len() as u8);
+            cmd.extend_from_slice(field);
+        }
+        cmd[4] = (cmd.len() - 5) as u8;
+        cmd.push(0);
+        cmd
+    };
+    let keep = make_install(1);
+    let abort = make_install(2);
+    let mut card = Card::new(crate::Eid::EXAMPLE);
+    card.free_nvm_bytes = 65536;
+    card.free_ram_bytes = 8192;
+    card.add_profile(profile).unwrap();
+    card.power_on();
+    let select = [&[0, 0xa4, 4, 0x0c, issuer_aid.len() as u8][..], &issuer_aid].concat();
+    let establish = |card: &mut Card, channel: u8| {
+        let mut select = select.clone();
+        select[0] = channel;
+        assert_eq!(card.transmit(&select), [0x90, 0]);
+        card.port.channels[usize::from(channel)]
+            .as_mut()
+            .unwrap()
+            .domain
+            .as_mut()
+            .unwrap()
+            .secure = Some(alloc::boxed::Box::new(Session));
+    };
+    establish(&mut card, 0);
+    let begin = [0x84, 0x12, 0, 0x80];
+    let commit = [0x84, 0x12, 0, 0x81];
+    assert_eq!(card.transmit(&commit), [0x69, 0x85]);
+    assert_eq!(card.transmit(&begin), [0x90, 0]);
+    assert_eq!(card.transmit(&keep), [0, 0x90, 0]);
+    assert_eq!(card.pending_content().count(), 1);
+    assert_eq!(card.transmit(&commit), [0x90, 0]);
+    assert_eq!(card.pending_content().count(), 0);
+    assert_eq!(card.transmit(&begin), [0x90, 0]);
+    assert_eq!(card.transmit(&abort), [0, 0x90, 0]);
+    assert_eq!(card.pending_content().count(), 1);
+    assert_eq!(card.pending_content_reservation(), 8);
+    // Other applications can consume all unreserved memory before the session ends.
+    let allocated_elsewhere = core::mem::take(&mut card.free_nvm_bytes);
+    assert_eq!(card.transmit(&begin), [0x69, 0x85]);
+    assert_eq!(card.pending_content_reservation(), 0);
+    assert_eq!(card.free_nvm_bytes, 0);
+    card.free_nvm_bytes += allocated_elsewhere;
+    assert_eq!(card.pending_content().count(), 0);
+    assert_eq!(card.transmit(&commit), [0x69, 0x82]);
+
+    assert_eq!(card.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+    establish(&mut card, 1);
+    let mut install_on_one = abort.clone();
+    install_on_one[0] = 0x85;
+    assert_eq!(card.transmit(&[0x85, 0x12, 0, 0x80]), [0x90, 0]);
+    assert_eq!(card.transmit(&install_on_one), [0, 0x90, 0]);
+    assert_eq!(card.transmit(&[0, 0x70, 0x80, 1]), [0x90, 0]);
+    assert_eq!(card.pending_content().count(), 0);
+
+    establish(&mut card, 0);
+    assert_eq!(card.transmit(&begin), [0x90, 0]);
+    assert_eq!(card.transmit(&abort), [0, 0x90, 0]);
+    card.power_off();
+    card.power_on();
+    assert_eq!(card.transmit(&select), [0x90, 0]);
+    assert_eq!(card.pending_content().count(), 0);
+    let has = |suffix| {
+        card.profiles()[0]
+            .image
+            .security_domains()
+            .any(|d| d.aid == [0xf0, 1, 2, 3, 4, suffix])
+    };
+    assert!(has(1));
+    assert!(!has(2));
+    let image = &card.profiles()[0].image;
+    let reopened = vesta_profile::restore_with_gp_records(
+        fixture,
+        Default::default(),
+        |_| Ok(()),
+        &Default::default(),
+        &Default::default(),
+        image.pending_gp_records(),
+    )
+    .unwrap();
+    let installed_aid = [0xf0, 1, 2, 3, 4, 1];
+    assert!(reopened.domain_created_in_scp11c(&installed_aid));
+    assert!(!reopened.domain_created_in_scp11c(&issuer_aid));
+
+    // Reusing an AID after deletion must not inherit the previous SD's rights.
+    let mut replaced = reopened;
+    replaced.delete_gp_domain(&installed_aid).unwrap();
+    let mut ordinary = image.pending_gp_records()[0].clone();
+    assert_eq!(
+        ordinary[0],
+        vesta_profile::security_domain::SCP11C_INSTALL_DOMAIN_RECORD
+    );
+    ordinary[0] = vesta_profile::security_domain::INSTALL_DOMAIN_RECORD;
+    replaced
+        .apply_gp_record(&ordinary, Default::default())
+        .unwrap();
+    assert!(!replaced.domain_created_in_scp11c(&installed_aid));
+    let records = [image.pending_gp_records(), replaced.pending_gp_records()].concat();
+    let reopened = vesta_profile::restore_with_gp_records(
+        fixture,
+        Default::default(),
+        |_| Ok(()),
+        &Default::default(),
+        &Default::default(),
+        &records,
+    )
+    .unwrap();
+    assert!(!reopened.domain_created_in_scp11c(&installed_aid));
+}
+
+#[test]
+fn scp11c_self_deletion_closes_session_and_removes_extradited_instance() {
+    struct Session(u8);
+    impl crate::AraManagement for Session {
+        fn current_security_level(&self) -> u8 {
+            self.0
+        }
+        fn is_scp11c(&self) -> bool {
+            true
+        }
+        fn authorize_domain_command(
+            &self,
+            _: &CardProfile,
+            _: &[u8],
+            _: [u8; 4],
+            _: &[u8],
+            _: Option<&[u8]>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn open(&mut self, _: [u8; 4], data: &[u8]) -> Result<Vec<u8>> {
+            Ok(data.into())
+        }
+        fn protect_response(&self, _: Vec<u8>, _: u16) -> Result<Vec<u8>> {
+            panic!("self-deletion closes the channel before responding")
+        }
+    }
+    let aid = |last| [0xf0, 1, 2, 3, 4, last];
+    let upp = domain_package(&associated_echo(&aid(101), &aid(103)));
+    let mut profile = card_profile(vesta_profile::install(&upp).unwrap());
+    profile.details.size = upp.len() as u32 + profile.image.profile_memory_charge().nonvolatile;
+    let app = profile.image.applets[0].aid().to_vec();
+    let file = profile.image.applets[0].package_aid().to_vec();
+    // A GP installation journal entry records the authenticated creation source.
+    let issuer = profile.image.security_domains().next().unwrap();
+    let mut instance = Vec::new();
+    for value in [issuer.package, issuer.module, &aid(104), issuer.aid] {
+        wire::put(&mut instance, 0x4f, value);
+    }
+    wire::put(&mut instance, 0x82, &[0x80, 0x80, 0]);
+    wire::put(&mut instance, 0x83, &[7]);
+    wire::put(&mut instance, 0xc9, &[]);
+    use vesta_profile::security_domain::{
+        EXTRADITE_FROM_RECORD, EXTRADITE_LOAD_RECORD, SCP11C_INSTALL_DOMAIN_RECORD,
+    };
+    let install = tlv(SCP11C_INSTALL_DOMAIN_RECORD.into(), &tlv(0xa1, &instance));
+    profile
+        .image
+        .apply_gp_record(&install, Default::default())
+        .unwrap();
+    let mut transfer = tlv(0x4f, &file);
+    wire::put(&mut transfer, 0x4f, &aid(104));
+    let mut from = tlv(0x4f, &aid(101));
+    wire::put(&mut from, EXTRADITE_LOAD_RECORD.into(), &transfer);
+    profile
+        .image
+        .apply_gp_record(
+            &tlv(EXTRADITE_FROM_RECORD.into(), &from),
+            Default::default(),
+        )
+        .unwrap();
+    let mut card = Card::new(crate::Eid::EXAMPLE);
+    card.free_nvm_bytes = 65536;
+    card.add_profile(profile).unwrap();
+    card.power_on();
+    let select = |ch, aid: &[u8]| [&[ch, 0xa4, 4, 12, aid.len() as u8][..], aid].concat();
+    let delete = |aid: &[u8]| {
+        [
+            &[
+                0x84,
+                0xe4,
+                0,
+                0x20,
+                (aid.len() + 2) as u8,
+                0x4f,
+                aid.len() as u8,
+            ][..],
+            aid,
+        ]
+        .concat()
+    };
+    let bind = |card: &mut Card, level| {
+        card.port.channels[0]
+            .as_mut()
+            .unwrap()
+            .domain
+            .as_mut()
+            .unwrap()
+            .secure = Some(alloc::boxed::Box::new(Session(level)))
+    };
+    assert_eq!(card.transmit(&select(0, &aid(101))), [0x90, 0]);
+    bind(&mut card, 0x43);
+    assert_eq!(card.transmit(&delete(&aid(101))), [0x69, 0x82]);
+    bind(&mut card, 0x93);
+    assert_eq!(card.transmit(&delete(&aid(102))), [0x6a, 0x80]);
+    assert_eq!(card.transmit(&delete(&aid(101))), [0x69, 0x85]);
+    assert_eq!(card.transmit(&select(0, &aid(104))), [0x90, 0]);
+    bind(&mut card, 0x93);
+    assert_eq!(card.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+    for target in [&aid(104)[..], &app] {
+        assert_eq!(card.transmit(&select(1, target)), [0x90, 0]);
+        assert_eq!(card.transmit(&delete(&aid(104))), [0x69, 0x85]);
+    }
+    assert_eq!(card.transmit(&select(1, &aid(103))), [0x90, 0]);
+    assert_eq!(card.transmit(&delete(&aid(104))), [0x90, 0]);
+    assert!(card.port.channels[0].as_ref().unwrap().aid.is_empty());
+    for target in [&aid(104)[..], &app] {
+        assert_eq!(card.transmit(&select(0, target)), [0x6a, 0x82]);
+    }
+    assert_eq!(card.transmit(&select(0, &aid(103))), [0x90, 0]);
+    let image = &card.profiles[0].image;
+    assert!(!image.load_files().any(|p| p.aid == file));
+    let restored = vesta_profile::restore_with_gp_records(
+        &upp,
+        vesta_profile::ApduTransport::T0,
+        |_| Ok(()),
+        &Default::default(),
+        &Default::default(),
+        image.pending_gp_records(),
+    )
+    .unwrap();
+    assert!(restored.applets.is_empty());
+    assert!(!restored.load_files().any(|p| p.aid == file));
+    assert!(!restored.security_domains().any(|d| d.aid == aid(104)));
+}
+
+#[test]
+fn logically_deleted_load_requires_global_registry_or_delete_privilege() {
+    let mut profile = profile_with_domains(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/rmi-library.der"
+    ));
+    let library = profile.image.load_files().next().unwrap().aid.to_vec();
+    profile.image.delete_hierarchy_load(&library).unwrap();
+    assert!(!profile.gp_aid_available(&library));
+    let mut domain = profile.image.security_domains().last().unwrap();
+    let mut query = tlv(0x4f, &library);
+    wire::put(&mut query, 0x5c, &[0x4f, 0x9f, 0x70, 0xcc]);
+    let read = Command::parse(&[0x84, 0xf2, 8, 2, 0]).unwrap();
+    let mut channel = DomainChannel::default();
+    assert_eq!(
+        get_status(&mut channel, &domain, &profile, &read, &query),
+        Err(Sw(0x6982))
+    );
+    let mut expected = tlv(0x4f, &library);
+    wire::put(&mut expected, 0x9f70, &[0]);
+    wire::put(&mut expected, 0xcc, &[]);
+    for privilege in [&[0x80, 0x04, 0][..], &[0x80, 0x10, 0]] {
+        domain.privileges = privilege;
+        assert_eq!(
+            get_status(&mut channel, &domain, &profile, &read, &query),
+            Ok((tlv(0xe3, &expected), 0x9000))
+        );
+    }
+    for subset in [0x20, 0x10] {
+        assert!(!visible_entries(&profile, None, subset)
+            .iter()
+            .any(|entry| entry.aid == library));
+    }
+}
+
+#[test]
+fn cumulative_delete_requires_global_delete_and_an_unselected_root() {
+    let aid = |last| [0xf0, 1, 2, 3, 4, last];
+    let root = aid(105);
+    let child = aid(106);
+    let upp =
+        domain_package(&[domain_pe(105, Some(105), 15), domain_pe(106, Some(105), 15)].concat());
+    let mut profile = card_profile(vesta_profile::install(&upp).unwrap());
+    profile.details.size = upp.len() as u32 + profile.image.profile_memory_charge().nonvolatile;
+    let mut card = Card::new(crate::Eid::EXAMPLE);
+    card.free_nvm_bytes = 65536;
+    card.add_profile(profile).unwrap();
+    card.power_on();
+    let command = Command::parse(&[0x84, 0xe4, 0, 0x40]).unwrap();
+    let plan = |card: &Card, target: &[u8], privs: &[u8]| {
+        let profile = &card.profiles[0];
+        let mut actor = profile.image.security_domains().next().unwrap();
+        actor.privileges = privs;
+        content::deletion(&actor, profile, &command, &tlv(0x4f, target))
+    };
+    let global = [0x80, 0x10, 0];
+    assert_eq!(plan(&card, &root, &[0x80, 0x40, 0]), Err(Sw(0x6982)));
+    assert_eq!(plan(&card, &child, &global), Err(Sw::CONDITIONS));
+
+    let select = |aid: &[u8]| [&[0, 0xa4, 4, 12, aid.len() as u8][..], aid].concat();
+    assert_eq!(card.transmit(&select(&child)), [0x90, 0]);
+    let deletion = plan(&card, &root, &global).unwrap();
+    assert_eq!(
+        card.delete_registry_entry(0, deletion, 0, &mut crate::Unsupported),
+        Err(Sw::CONDITIONS)
+    );
+
+    assert_eq!(card.transmit(&select(&aid(101))), [0x90, 0]);
+    let deletion = plan(&card, &root, &global).unwrap();
+    card.delete_registry_entry(0, deletion, 0, &mut crate::Unsupported)
+        .unwrap();
+    assert_eq!(card.transmit(&select(&root)), [0x6a, 0x82]);
+    assert_eq!(card.transmit(&select(&child)), [0x6a, 0x82]);
 }

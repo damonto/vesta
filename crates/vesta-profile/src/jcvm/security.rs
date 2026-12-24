@@ -12,19 +12,34 @@ pub(crate) enum Engine {
     Digest {
         state: Box<DigestState>,
         updated: bool,
-        initial: Option<Box<super::digest::InitialSha256>>,
+        initializable: bool,
+        initial: Option<Box<super::digest::InitialDigest>>,
     },
     Checksum(ChecksumState),
     Random(RandomState),
 }
 
 impl Engine {
-    fn new_digest(algorithm: i16) -> Option<Self> {
+    fn new_digest(algorithm: i16, initializable: bool) -> Option<Self> {
+        if initializable && !matches!(algorithm, 4..=7) {
+            return None;
+        }
         DigestState::new(algorithm).map(|state| Self::Digest {
             state: Box::new(state),
             updated: false,
+            initializable,
             initial: None,
         })
+    }
+
+    pub(crate) fn initializable(&self) -> bool {
+        matches!(
+            self,
+            Self::Digest {
+                initializable: true,
+                ..
+            }
+        )
     }
 
     pub(crate) fn can_suspend(&self) -> bool {
@@ -77,10 +92,15 @@ impl Engine {
         }
     }
 
-    // Existing JCA4 digest and checksum identifiers retain their encoding.
+    // The high bits encode the factory. Reset retains the digest's concrete class
+    // while discarding any initial chaining value and subsequent input.
     pub(crate) fn snapshot_tag(&self) -> u8 {
         self.algorithm() as u8
             | match self {
+                Self::Digest {
+                    initializable: true,
+                    ..
+                } => 0xc0,
                 Self::Digest { .. } => 0,
                 Self::Random(_) => 0x40,
                 Self::Checksum(_) => 0x80,
@@ -89,7 +109,8 @@ impl Engine {
 
     pub(crate) fn restore(tag: u8) -> Option<Self> {
         match tag & 0xc0 {
-            0 => Self::new_digest(tag.into()),
+            0 => Self::new_digest(tag.into(), false),
+            0xc0 => Self::new_digest(i16::from(tag & 0x3f), true),
             0x40 => RandomState::new(tag & 0x3f).map(Self::Random),
             0x80 => ChecksumState::new(i16::from(tag & 0x3f)).map(Self::Checksum),
             _ => None,
@@ -102,6 +123,7 @@ impl Engine {
                 state,
                 updated,
                 initial,
+                ..
             } => {
                 *initial = None;
                 state.engine().reset();
@@ -187,6 +209,7 @@ pub(super) enum SecurityMethod {
     NextRandom,
     SeedRandom,
     NewDigest,
+    NewInitializedDigest(u16),
     SetInitialDigest,
     NewChecksum,
     FinalDigest,
@@ -252,7 +275,7 @@ impl SecurityMethod {
             Self::GenerateRandom | Self::NextRandom | Self::SeedRandom => {
                 &[RandomData, Buffer, Short, Short]
             }
-            Self::NewChecksum | Self::NewDigest => &[Short, Short],
+            Self::NewChecksum | Self::NewDigest | Self::NewInitializedDigest(_) => &[Short, Short],
             Self::FinalDigest => &[Digest, Buffer, Short, Short, Buffer, Short],
             Self::FinalChecksum => &[Checksum, Buffer, Short, Short, Buffer, Short],
             Self::DigestAlgorithm | Self::DigestLength | Self::DigestReset => &[Digest],
@@ -266,6 +289,7 @@ impl SecurityMethod {
             Self::Open(kind) => Some(MethodType::OneShot(kind)),
             Self::NewRandom => Some(MethodType::RandomData),
             Self::NewDigest => Some(MethodType::Digest),
+            Self::NewInitializedDigest(class) => Some(MethodType::Helper(class)),
             Self::NewChecksum => Some(MethodType::Checksum),
             Self::RandomAlgorithm
             | Self::NextRandom
@@ -298,7 +322,11 @@ impl SecurityMethod {
     pub(super) fn is_static(self) -> bool {
         matches!(
             self,
-            Self::NewDigest | Self::NewChecksum | Self::NewRandom | Self::Open(_)
+            Self::NewDigest
+                | Self::NewInitializedDigest(_)
+                | Self::NewChecksum
+                | Self::NewRandom
+                | Self::Open(_)
         )
     }
     pub(super) fn invoke(
@@ -318,18 +346,21 @@ impl SecurityMethod {
                         .filter(|_| cx.environment.entropy.is_some())
                         .map(|s| (Value::RandomData(id), Engine::Random(s)))
                 }
-                (Self::Open(OneShotKind::InitializedDigest), [Short(alg)]) => (*alg == 4)
-                    .then(|| Engine::new_digest(*alg))
-                    .flatten()
-                    .map(|state| (Value::Digest(id), state)),
+                (Self::NewInitializedDigest(_), [Short(alg), Short(0)])
+                | (Self::Open(OneShotKind::InitializedDigest), [Short(alg)]) => {
+                    Engine::new_digest(*alg, true).map(|state| (Value::Digest(id), state))
+                }
                 (Self::NewDigest, [Short(alg), Short(0)])
                 | (Self::Open(OneShotKind::Digest), [Short(alg)]) => {
-                    Engine::new_digest(*alg).map(|state| (Value::Digest(id), state))
+                    Engine::new_digest(*alg, false).map(|state| (Value::Digest(id), state))
                 }
                 (Self::NewChecksum, [Short(alg), Short(0)]) => {
                     ChecksumState::new(*alg).map(|s| (Value::Checksum(id), Engine::Checksum(s)))
                 }
-                (Self::NewDigest | Self::NewChecksum, [Short(_), Short(_)]) => None,
+                (
+                    Self::NewDigest | Self::NewInitializedDigest(_) | Self::NewChecksum,
+                    [Short(_), Short(_)],
+                ) => None,
                 _ => return Err(InvalidArguments),
             };
             let Some((reference, engine)) = new else {
@@ -428,7 +459,7 @@ impl SecurityMethod {
                     return Ok(None);
                 }
                 let end = dst.end as i16;
-                if util::store_gp_result(cx, *dest, *offset, &bytes)?.is_none() {
+                if util::store_bytes(cx, *dest, *offset, &bytes)?.is_none() {
                     return Ok(None);
                 }
                 Ok(matches!(self, Self::NextRandom).then_some(Short(end)))
@@ -445,18 +476,27 @@ impl SecurityMethod {
                 Self::SetInitialDigest,
                 [hash, Short(offset), Short(length), count, Short(start), Short(size)],
             ) => {
-                let Engine::Digest { initial, .. } = state else {
+                let Engine::Digest {
+                    initializable: true,
+                    initial,
+                    updated,
+                    state: hash_engine,
+                } = state
+                else {
                     return Err(InvalidArguments);
                 };
                 let hash = util::read(*hash, cx.buffer, cx.arrays)?;
                 let count = util::read(*count, cx.buffer, cx.arrays)?;
-                let Some(prefix) = super::digest::InitialSha256::new(
+                let Some(prefix) = super::digest::InitialDigest::new(
+                    hash_engine.algorithm(),
                     &hash[util::range(*offset, *length, hash.len())?],
                     &count[util::range(*start, *size, count.len())?],
                 ) else {
                     cx.raise_with_reason(ExceptionClass::Crypto, 1);
                     return Ok(None);
                 };
+                hash_engine.engine().reset();
+                *updated = true;
                 *initial = Some(Box::new(prefix));
                 Ok(None)
             }
@@ -477,7 +517,18 @@ impl SecurityMethod {
             }
             (Self::UpdateDigest | Self::UpdateChecksum, [source, Short(offset), Short(length)]) => {
                 let bytes = util::read(*source, cx.buffer, cx.arrays)?;
-                state.update(&bytes[util::range(*offset, *length, bytes.len())?])?;
+                let input = &bytes[util::range(*offset, *length, bytes.len())?];
+                if let Engine::Digest {
+                    initial: Some(prefix),
+                    ..
+                } = state
+                {
+                    if prefix.update(input).is_none() {
+                        cx.raise_with_reason(ExceptionClass::Crypto, 5);
+                    }
+                } else {
+                    state.update(input)?;
+                }
                 Ok(None)
             }
             (
@@ -499,17 +550,16 @@ impl SecurityMethod {
                     ..
                 } = state
                 {
-                    let Some(hash) = prefix.finish(&input[src]) else {
+                    if prefix.finish(&input[src], digest).is_none() {
                         cx.raise_with_reason(ExceptionClass::Crypto, 5);
                         return Ok(None);
-                    };
-                    digest.copy_from_slice(&hash);
+                    }
                     state.reset();
                 } else {
                     state.update(&input[src])?;
                     state.finalize_reset(digest)?;
                 }
-                if util::store_gp_result(cx, *output, *dest, digest)?.is_none() {
+                if util::store_bytes(cx, *output, *dest, digest)?.is_none() {
                     return Ok(None);
                 }
                 Ok(Some(Short(size)))

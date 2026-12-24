@@ -49,7 +49,14 @@ impl Tuak {
             }
         }
     }
-    fn permutation(&self, domain: u8, rand: [u8; 16], amf: [u8; 2], sqn: [u8; 6]) -> [u8; 200] {
+    fn permutation(
+        &self,
+        domain: u8,
+        rand: [u8; 16],
+        amf: [u8; 2],
+        sqn: [u8; 6],
+        mac_s: &[u8],
+    ) -> [u8; 200] {
         // TUAK reverses the byte order within each input field. Keccak lanes
         // are little-endian independent of the host machine's byte order.
         let mut input = [0u8; 200];
@@ -69,7 +76,14 @@ impl Tuak {
         {
             *byte = *value;
         }
-        input[96] = 0x1f;
+        if mac_s.is_empty() {
+            input[96] = 0x1f;
+        } else {
+            for (dest, src) in input[96..128].iter_mut().zip(mac_s.iter().rev()) {
+                *dest = *src;
+            }
+            input[128] = 0x1f;
+        }
         input[135] = 0x80;
         let mut lanes: [u64; 25] = core::array::from_fn(|i| {
             u64::from_le_bytes(input[8 * i..8 * i + 8].try_into().unwrap())
@@ -83,11 +97,18 @@ impl Tuak {
         lanes.zeroize();
         input
     }
+    pub(super) fn enhanced_ak(&self, rand: [u8; 16], mac_s: &[u8]) -> [u8; 6] {
+        debug_assert_eq!(mac_s.len(), self.mac_len);
+        let mut state = self.permutation(0xc0 | self.mac_len as u8, rand, [0; 2], [0; 6], mac_s);
+        let ak = extract(&state, 96);
+        state.zeroize();
+        ak
+    }
     pub fn outputs(&self, rand: [u8; 16]) -> Outputs {
         let long_keys = if self.key_output_len == 32 { 0x06 } else { 0 };
         let domain = 0x40 | (self.res_len as u8 & 0x38) | long_keys;
-        let mut state = self.permutation(domain, rand, [0; 2], [0; 6]);
-        let mut star = self.permutation(0xc0, rand, [0; 2], [0; 6]);
+        let mut state = self.permutation(domain, rand, [0; 2], [0; 6], &[]);
+        let mut star = self.permutation(0xc0, rand, [0; 2], [0; 6], &[]);
         let out = Outputs {
             res: state[..self.res_len].iter().rev().copied().collect(),
             ck: state[32..32 + self.key_output_len]
@@ -109,7 +130,7 @@ impl Tuak {
     }
     pub fn mac(&self, rand: [u8; 16], sqn: [u8; 6], amf: [u8; 2], resync: bool) -> Vec<u8> {
         let domain = self.mac_len as u8 | if resync { 0x80 } else { 0 };
-        let mut state = self.permutation(domain, rand, amf, sqn);
+        let mut state = self.permutation(domain, rand, amf, sqn, &[]);
         let mac = state[..self.mac_len].iter().rev().copied().collect();
         state.zeroize();
         mac

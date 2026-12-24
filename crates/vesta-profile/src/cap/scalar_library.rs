@@ -48,7 +48,10 @@ pub(super) fn link(
         return Err(Error::Encoding);
     }
     let lang = java_lang.ok_or(Error::Unsupported)?;
+    let io_exception_class = java_io.map(|p| u16::from_be_bytes([p, 0]));
     let mut imported = InterfaceTable {
+        framework,
+        io_exception_class,
         java_lang,
         shareable: u16::MAX,
         ..Default::default()
@@ -61,22 +64,15 @@ pub(super) fn link(
             })
         })
         .collect();
+    let mut bindings = BTreeMap::new();
     let mut external_classes = Vec::new();
     let mut external_interfaces = Vec::new();
     for (&package, (aid, exports)) in &external {
-        let mut imports = BTreeMap::new();
-        for (&foreign, aid) in &exports.library_type_imports {
-            if let Some((&local, _)) = external.iter().find(|(_, (id, _))| id == aid) {
-                imports.insert(foreign, local);
-            }
-        }
-        if let Some(foreign) = exports.java_lang {
-            imports.insert(foreign, lang);
-        }
-        let binding = Shared::new(crate::jcvm::LibraryClassRefs {
-            package,
-            tokens: exports.library_class_tokens.clone(),
-            imports,
+        let binding = exports.bind_types(package, &imported, |aid| {
+            external
+                .iter()
+                .find(|(_, (id, _))| id.as_ref() == aid)
+                .map(|(&slot, _)| slot)
         });
         if let Some(image) = &exports.scalar_fields {
             for (&(class, token), &slot) in &exports.field_exports {
@@ -107,11 +103,13 @@ pub(super) fn link(
             &visible,
             &mut external_interfaces,
         );
+        bindings.insert(package, binding);
     }
     let array_component = |hi, lo| {
         let id = u16::from_be_bytes([hi, lo]);
         hi < 0x80
-            || (hi == lang && (1..=11).contains(&lo))
+            || (hi == lang && lo <= 11)
+            || (Some(hi) == framework && framework_api::LIBRARY_CLASSES.contains(&lo))
             || external_classes.binary_search(&id).is_ok()
             || ImportedInterface::find(&external_interfaces, id).is_some()
     };
@@ -129,12 +127,12 @@ pub(super) fn link(
     };
     for entry in pool {
         match entry {
-            [6, pkg, 23, 0] | [3, pkg, 23, 1..=3] if Some(*pkg) == framework => {}
+            // Method tokens and their complete descriptors are checked below.
+            [3 | 6, pkg, _, _] if Some(*pkg) == framework => {}
             [1, pkg, 0, 0] if *pkg == lang || Some(*pkg) == java_io => {}
             [1, hi, lo, 0] if array_component(*hi, *lo) => {
                 library_class_array_signatures = true;
             }
-            [1, pkg, 1..=11, 0] if *pkg == lang && !handlers.is_empty() => {}
             [2, package, class, token] if external.contains_key(package) => {
                 let owner = u16::from_be_bytes([*package, *class]);
                 let class = imported.class_imports.get(&owner).ok_or(Error::Encoding)?;
@@ -187,7 +185,10 @@ pub(super) fn link(
                 if !method.callable_without_class_binding() {
                     dependencies.bound_static_calls.insert((owner, *token));
                 }
-                dependencies.methods.insert((owner, *token), method.clone());
+                dependencies.methods.insert(
+                    (owner, *token),
+                    ScalarMethod::imported(method, &bindings[package]),
+                );
             }
             [6, 0, _, _] => (),
             _ => return Err(Error::Unsupported),
@@ -203,6 +204,8 @@ pub(super) fn link(
     let mut parents = BTreeMap::new();
     let mut interface_ids = Vec::new();
     let mut interfaces = InterfaceTable {
+        framework,
+        io_exception_class,
         java_lang,
         shareable: u16::MAX,
         imported: imported.imported.clone(),
@@ -305,6 +308,7 @@ pub(super) fn link(
         types.push((offset, signature));
     }
     let field_imports = Imports {
+        framework: framework.unwrap_or(0),
         external_classes: &external_classes,
         external_interfaces: &external_interfaces,
         interfaces: &interface_ids,
@@ -535,7 +539,7 @@ pub(super) fn link(
         for method in class.methods {
             let offset = usize::from(u16::from_be_bytes([method[2], method[3]]));
             match method[1] {
-                0x81 | 0x84 if class.token != 0xff => {
+                0x81 | 0x84 => {
                     if method[1] == 0x84 {
                         exported_class.protected_constructors.insert(method[0]);
                     }
@@ -555,8 +559,7 @@ pub(super) fn link(
                     let index = virtuals
                         .iter()
                         .position(|v| *v == (method[0], offset))
-                        .filter(|_| class.token != 0xff)
-                        .ok_or(Error::Unsupported)?;
+                        .ok_or(Error::Encoding)?;
                     let equals = Some(method[0]) == info.equals_slot;
                     if equals
                         && (method[1] & 7 != 1
@@ -608,7 +611,7 @@ pub(super) fn link(
                 0x0c | 0x1c if class.token != 0xff => {
                     exported_class.protected_statics.insert(method[0]);
                 }
-                0x08..=0x0a | 0x18..=0x1a | 0x80 | 0x82 => (),
+                0x02 | 0x12 | 0x08..=0x0a | 0x18..=0x1a | 0x80 | 0x82 => (),
                 _ => return Err(Error::Unsupported),
             }
             if methods
@@ -617,7 +620,8 @@ pub(super) fn link(
             {
                 return Err(Error::Encoding);
             }
-            if method[1] & 0x88 != 0
+            if class.token != 0xff
+                && method[1] & 0x88 != 0
                 && method[1] & 5 != 0
                 && offsets.insert(method[0], offset).is_some()
             {
@@ -701,11 +705,20 @@ pub(super) fn link(
         .collect();
     // CAP assigns no external token to package-visible classes. Give their
     // layout and ancestry a per-package runtime identity after every public token.
-    let mut hidden_parents = BTreeMap::new();
-    for (index, (&offset, class)) in hidden_layouts.iter().enumerate() {
+    for (index, &offset) in hidden_layouts.keys().enumerate() {
         let id = u8::try_from(public.len() + index).map_err(|_| Error::Encoding)?;
         class_tokens.insert(offset, id);
-        hidden_parents.insert(id, (class.library_parent, class.lang_parent));
+    }
+    for &offset in &delegated {
+        let (owner, token, _) = methods[&offset];
+        let class = hidden_layouts
+            .get(&owner)
+            .or_else(|| exported_classes.get(&token))
+            .or_else(|| type_only_exports.get(&token))
+            .ok_or(Error::Encoding)?;
+        if !class.abstract_class {
+            dependencies.allocations.insert(owner, class.fields.len());
+        }
     }
     for ty in instance_types.values() {
         if let FieldType::Helper(id) | FieldType::Interface(id) | FieldType::TypedArray(id) = ty {
@@ -738,11 +751,14 @@ pub(super) fn link(
             .iter()
             .map(|i| (i.id, MethodType::Interface(i.id))),
     );
-    {
-        // Public library descriptors can name arrays of java.lang exceptions.
-        for token in 1..=11 {
-            let class = u16::from_be_bytes([lang, token]);
-            local_types.insert(class, MethodType::Helper(class));
+    for token in 1..=11 {
+        let class = u16::from_be_bytes([lang, token]);
+        local_types.insert(class, field_imports.reference_type(class, u16::MAX)?);
+    }
+    if let Some(package) = framework {
+        for &token in framework_api::LIBRARY_CLASSES {
+            let class = u16::from_be_bytes([package, token]);
+            local_types.insert(class, field_imports.reference_type(class, u16::MAX)?);
         }
     }
     link_interface_methods(
@@ -783,9 +799,6 @@ pub(super) fn link(
             }
         }
     }
-    let local_virtual_calls = pool
-        .iter()
-        .any(|entry| matches!(entry, [3, 0..=0x7f, _, _]));
     let mut signatures = Vec::new();
     for (&offset, (owner, _, method)) in &methods {
         let constructor = callable_initializer(*owner, offset, method);
@@ -793,37 +806,23 @@ pub(super) fn link(
             let descriptor = signature_at(&types, &method[4..6])?;
             let mut signature =
                 ScalarMethod::signature(descriptor, header.scalar_int, lang, Some(&local_types))?;
-            let mut method_types = signature.arguments.iter().chain(signature.result.iter());
-            let class_array = method_types
-                .clone()
+            library_class_array_signatures |= signature
+                .arguments
+                .iter()
+                .chain(signature.result.iter())
                 .any(|ty| matches!(ty, MethodType::TypedArray(_)));
-            library_class_array_signatures |= class_array;
-            let class_types = class_array
-                || method_types
-                    .any(|ty| matches!(ty, MethodType::Helper(_) | MethodType::Interface(_)));
 
             if method[1] & 8 == 0 {
                 let mut arguments = signature.arguments.to_vec();
-                arguments.insert(
-                    0,
-                    if constructor
-                        || hidden_layouts.contains_key(owner)
-                        || local_virtual_calls
-                        || class_types
-                        || local_tokens.contains_key(&parents[owner])
-                        || imported.class_imports.contains_key(&parents[owner])
-                    {
-                        MethodType::Helper(*owner)
-                    } else {
-                        MethodType::This
-                    },
-                );
+                arguments.insert(0, MethodType::Helper(*owner));
                 signature.arguments = arguments.into();
                 signature.invocation = if constructor {
                     if signature.result.is_some() {
                         return Err(Error::Encoding);
                     }
                     Invocation::HelperConstructor(*owner)
+                } else if method[1] & 2 != 0 {
+                    Invocation::HelperPrivate(*owner)
                 } else {
                     Invocation::HelperVirtual(*owner, method[0])
                 };
@@ -856,24 +855,12 @@ pub(super) fn link(
             }
             continue;
         }
-        if let [_, pkg, 23, token] = *entry {
-            if Some(pkg) == framework {
-                use DescriptorType::Primitive as P;
-                let result = DescriptorType::Reference {
-                    array: false,
-                    class: u16::from_be_bytes([pkg, 23]),
-                };
-                let expected: &[DescriptorType] = match token {
-                    0 => &[result],
-                    1 => &[P(4), P(4)],
-                    2 => &[P(4), P(11)],
-                    3 => &[P(4), P(4), P(4), P(11)],
-                    _ => return Err(Error::Encoding),
-                };
-                if signature_at(&types, ty)? != expected {
-                    return Err(Error::Encoding);
-                }
-                continue;
+        if Some(entry[1]) == framework {
+            let descriptor = signature_at(&types, ty)?;
+            match framework_api::matches_method(*entry, java_lang, descriptor) {
+                Some(true) => continue,
+                Some(false) => return Err(Error::Encoding),
+                None => return Err(Error::Unsupported),
             }
         }
         let field_signature;
@@ -982,21 +969,19 @@ pub(super) fn link(
             [6, 0, hi, lo] => {
                 let offset = usize::from(u16::from_be_bytes([hi, lo]));
                 let (_, _, target) = methods.get(&offset).ok_or(Error::Encoding)?;
-                if target[1] & 0x88 != 8 && !delegated.contains(&offset) {
+                if target[1] & 0x88 != 8 && target[1] & 0x8a != 2 && !delegated.contains(&offset) {
                     return Err(Error::Encoding);
                 }
                 signature_at(&types, &target[4..6])?
             }
             [6, package, class, token] if external.contains_key(&package) => {
-                let provider = external[&package].1;
                 let method = dependencies
                     .methods
                     .get(&(u16::from_be_bytes([package, class]), token))
                     .ok_or(Error::Encoding)?;
                 check_dependency_signature(
-                    &method.descriptor,
+                    method,
                     signature_at(&types, ty)?,
-                    provider.java_lang,
                     lang,
                     header.scalar_int,
                 )?;
@@ -1175,19 +1160,13 @@ pub(super) fn link(
                         )
                     {
                         if let Some(&[1, hi, lo, 0]) = pool.get(index) {
-                            let supported = match opcode {
-                                0 => dependencies
-                                    .allocations
-                                    .contains_key(&u16::from_be_bytes([hi, lo])),
-                                _ => library_class_array_signatures && array_component(hi, lo),
-                            };
-                            if supported {
+                            if array_component(hi, lo) {
                                 return wide.consume(offset + relative);
                             }
                         }
                     }
                     let (owner_class, flags) = match (opcode, pool.get(index)) {
-                        (0x8d, Some([6, pkg, 23, 0])) | (0x8b, Some([3, pkg, 23, 1..=3]))
+                        (0x8d, Some([6, pkg, _, _])) | (0x8b, Some([3, pkg, _, _]))
                             if Some(*pkg) == framework =>
                         {
                             return wide.consume(offset + relative)
@@ -1218,15 +1197,14 @@ pub(super) fn link(
                         {
                             return wide.consume(offset + relative);
                         }
-                        (0x8c, Some([6, 0, hi, lo])) if method[1] & 0x80 != 0 => {
+                        (0x8c, Some([6, 0, hi, lo])) => {
                             let target = usize::from(u16::from_be_bytes([*hi, *lo]));
-                            if !delegated.contains(&target)
-                                || (methods[&target].0 != owner
-                                    && methods[&target].0 != parents[&owner])
-                            {
+                            let &(class, _, member) =
+                                methods.get(&target).ok_or(Error::Encoding)?;
+                            if !delegated.contains(&target) && member[1] & 0x8a != 2 {
                                 return Err(Error::Encoding);
                             }
-                            return wide.consume(offset + relative);
+                            (class, member[1])
                         }
                         (0x8f, Some([1, package, class, 0]))
                             if dependencies
@@ -1300,19 +1278,19 @@ pub(super) fn link(
                 },
             )?;
             programs.push(program);
-            if class != 0xff && method[1] & 5 != 0 {
-                exports.push(((class, method[0]), entry, descriptor, method[1]));
+            if method[1] & 5 != 0 && (class != 0xff || method[1] & 0x88 == 0) {
+                exports.push((owner, (class, method[0]), entry, descriptor, method[1]));
             }
         }
     }
     if next != body.len() || !narrow.deltas.is_empty() || !wide.deltas.is_empty() {
         return Err(Error::Encoding);
     }
+    Program::link_peer_calls(&mut programs, &interfaces, None)?;
     let programs: Shared<[_]> = programs.into();
     let mut table = InterfaceTable {
         library_resources: Some(resources),
         field_exports,
-        hidden_parents,
         library_class_tokens: Shared::new(class_tokens),
         bound_static_calls: dependencies.bound_static_calls.clone(),
         library_type_imports: external
@@ -1377,7 +1355,9 @@ pub(super) fn link(
             });
         for class in operands.chain(descriptors) {
             let [package, token] = class.to_be_bytes();
-            if package == lang && (1..=11).contains(&token) {
+            if package == lang && (1..=11).contains(&token)
+                || Some(package) == framework && framework_api::LIBRARY_CLASSES.contains(&token)
+            {
                 table
                     .array_components
                     .insert(class, field_imports.reference_type(class, 0)?);
@@ -1390,7 +1370,7 @@ pub(super) fn link(
             ..Default::default()
         })
     });
-    for (token, entry, descriptor, flags) in exports {
+    for (owner, token, entry, descriptor, flags) in exports {
         let method = Shared::new(ScalarMethod {
             class_refs: class_refs.clone(),
             descriptor: descriptor.to_vec(),
@@ -1407,7 +1387,10 @@ pub(super) fn link(
         } else if flags & 8 != 0 {
             table.static_exports.insert(token, method);
         } else {
-            let class = exported_classes.get_mut(&token.0).ok_or(Error::Encoding)?;
+            let class = hidden_layouts
+                .get_mut(&owner)
+                .or_else(|| exported_classes.get_mut(&token.0))
+                .ok_or(Error::Encoding)?;
             if flags & 4 != 0 {
                 class.protected_virtuals.insert(token.1);
             }
@@ -1426,6 +1409,11 @@ pub(super) fn link(
         }
         (token, Shared::new(class))
     };
+    table.hidden_classes = hidden_layouts
+        .into_iter()
+        .map(|(offset, class)| (table.library_class_tokens[&offset], class))
+        .map(bind_fields)
+        .collect();
     table.class_exports = exported_classes.into_iter().map(bind_fields).collect();
     table.type_only_exports = type_only_exports.into_iter().map(bind_fields).collect();
     Ok((
@@ -1437,32 +1425,20 @@ pub(super) fn link(
 
 // External class references are relative to each CAP's Import component.
 fn check_dependency_signature(
-    provider: &[DescriptorType],
+    method: &ScalarMethod,
     consumer: &[DescriptorType],
-    provider_lang: Option<u8>,
     consumer_lang: u8,
     scalar_int: bool,
 ) -> Result<()> {
-    if provider.len() != consumer.len() {
+    if !method.matches_descriptor(consumer, Some(consumer_lang)) {
         return Err(Error::Encoding);
     }
-    for (&declared, &imported) in provider.iter().zip(consumer) {
-        let expected = match declared {
-            DescriptorType::Primitive(1..=4 | 10..=12) => declared,
-            DescriptorType::Primitive(5 | 13) if scalar_int => declared,
-            DescriptorType::Reference { array, class }
-                if provider_lang.map(|pkg| u16::from_be_bytes([pkg, 0])) == Some(class) =>
-            {
-                DescriptorType::Reference {
-                    array,
-                    class: u16::from_be_bytes([consumer_lang, 0]),
-                }
-            }
-            _ => return Err(Error::Unsupported),
-        };
-        if imported != expected {
-            return Err(Error::Encoding);
-        }
+    if !scalar_int
+        && consumer
+            .iter()
+            .any(|ty| matches!(ty, DescriptorType::Primitive(5 | 13)))
+    {
+        return Err(Error::Unsupported);
     }
     Ok(())
 }
@@ -1516,13 +1492,44 @@ mod tests {
         let object = |array, class| DescriptorType::Reference { array, class };
         let exported = [object(true, 0x8200), object(false, 0x8200)];
         let imported = [object(true, 0x8000), object(false, 0x8000)];
+        let method = ScalarMethod {
+            descriptor: exported.to_vec(),
+            class_refs: Some(Shared::new(crate::jcvm::LibraryClassRefs {
+                imports: [(0x82, 0x80)].into(),
+                ..Default::default()
+            })),
+            signature: ScalarMethod::signature(&exported, false, 0x82, None).unwrap(),
+            programs: Default::default(),
+            entry: 0,
+        };
         let check = |consumer: &[DescriptorType]| {
-            check_dependency_signature(&exported, consumer, Some(0x82), 0x80, false)
+            check_dependency_signature(&method, consumer, 0x80, false)
         };
         assert_eq!(check(&imported), Ok(()));
         assert_eq!(check(&exported), Err(Error::Encoding));
         assert_eq!(check(&[imported[1], imported[0]]), Err(Error::Encoding));
         assert_eq!(check(&[imported[0]]), Err(Error::Encoding));
+    }
+
+    #[test]
+    fn framework_refs_check_the_invocation_kind_and_declared_signature() {
+        let fixture = include_bytes!("../../tests/fixtures/framework-library/library.der");
+        let original = [6, 0x81, 16, 4]; // Util.getShort(byte[], short)
+        for (replacement, expected) in [
+            ([3, 0x81, 16, 4], Error::Unsupported),
+            ([6, 0x81, 16, 6], Error::Encoding), // setShort takes one more short.
+        ] {
+            let mut caps = components(fixture);
+            let mut pool = caps.standard[5].unwrap().to_vec();
+            let (entries, _) = pool[2..].as_chunks_mut::<4>();
+            let entry = entries.iter_mut().find(|e| **e == original).unwrap();
+            *entry = replacement;
+            caps.standard[5] = Some(&pool);
+            assert_eq!(
+                super::super::library::link(&caps, &[]).err(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

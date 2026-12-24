@@ -103,6 +103,17 @@ impl Method {
                 cx.raise_with_reason(ExceptionClass::Service, 5);
                 return Ok(None);
             }
+            Self::GetLength
+            | Self::GetStatus
+            | Self::SetProcessed
+            | Self::Fail
+            | Self::Succeed
+            | Self::SucceedWithStatus
+                if matches!(cx.output, Outgoing::Interrupted(_)) =>
+            {
+                cx.raise_with_reason(ExceptionClass::Service, 5);
+                return Ok(None);
+            }
             Self::Receive => {
                 if cx.incoming.len() > 255 || cx.incoming.len() + 5 > cx.buffer.len() {
                     cx.raise_with_reason(ExceptionClass::Service, 3);
@@ -152,5 +163,49 @@ impl Method {
             }
         };
         Ok(Some(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jcvm::InstanceFields;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn error_states_reject_output_access_and_preserve_status_and_length() {
+        let program = Program::default_service_callback(Default::default());
+        let dirty = false.into();
+        let heap = InstanceFields {
+            slots: &[],
+            arrays: &mut Vec::new(),
+            engines: &mut Vec::new(),
+            objects: &mut Vec::new(),
+            pins: &mut Vec::new(),
+        };
+        let header = [0x80, 0x42, 0x62, 0x81, 0x03];
+        let mut buffer = header;
+        let mut cx = program.instance_execution(heap, &dirty, Default::default(), &mut buffer, 0);
+        for state in [-1, -4] {
+            cx.output = Outgoing::Interrupted(state);
+            assert_eq!(
+                Method::IsProcessed.invoke(&mut cx, &[Value::Apdu]),
+                Ok(Some(1))
+            );
+            for method in [
+                Method::SetProcessed,
+                Method::GetLength,
+                Method::GetStatus,
+                Method::Fail,
+                Method::Succeed,
+                Method::SucceedWithStatus,
+            ] {
+                let args = [Value::Apdu, Value::Short(0x1234)];
+                assert_eq!(method.invoke(&mut cx, &args[..method.arity()]), Ok(None));
+                assert_eq!(cx.raised.take(), Some(ExceptionClass::Service));
+                assert_eq!(cx.reasons[ExceptionClass::Service as usize], 5);
+                assert_eq!(cx.buffer, &header);
+            }
+        }
     }
 }

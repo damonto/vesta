@@ -145,37 +145,57 @@ fn annex_m_values_on_the_isdr_interface() {
         parse_eid("89049032123451234512345678901235").unwrap(),
     )
     .unwrap();
-    let mut host = Host::open(&path, Some((&identity, "localhost:18443"))).unwrap();
-    assert_eq!(host.power_on(), vesta_card::ATR);
-    assert_eq!(host.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
-    let mut select = vec![1, 0xa4, 4, 0, 16];
-    select.extend(vesta_card::ISDR);
-    select.push(0);
-    let response = host.transmit(&select);
-    let mut data = response.as_slice();
-    let fci = der::next(&mut data, 0x6f).unwrap();
-    assert_eq!(data, [0x90, 0]);
-    assert_eq!(field(field(fci.value, 0xe0), 0x82), [2, 1, 0]);
-
-    for tag in [0xbf20, 0xbf22] {
-        let response = command(&mut host, tag, &[]);
+    let pinned = path.with_extension("pins");
+    std::fs::create_dir(&pinned).unwrap();
+    for name in [
+        "ci.der",
+        "eum.der",
+        "euicc.der",
+        "euicc-key.pem",
+        "dpauth.der",
+        "dppb.der",
+    ] {
+        std::fs::copy(
+            Path::new(&lab).join("identity").join(name),
+            pinned.join(name),
+        )
+        .unwrap();
+    }
+    for dir in [&pinned, &identity] {
+        let mut host = Host::open(&path, Some((dir, "localhost:18443"))).unwrap();
+        assert_eq!(host.power_on(), vesta_card::ATR);
+        assert_eq!(host.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+        let mut select = vec![1, 0xa4, 4, 0, 16];
+        select.extend(vesta_card::ISDR);
+        select.push(0);
+        let response = host.transmit(&select);
         let mut data = response.as_slice();
-        let info = der::next(&mut data, tag).unwrap().value;
+        let fci = der::next(&mut data, 0x6f).unwrap();
         assert_eq!(data, [0x90, 0]);
-        assert_eq!(field(info, 0x82), [2, 1, 0]);
-        assert_eq!(field(info, 0x93), [3, 1, 0]);
-        let bits = field(info, 0x88);
-        let is_set = |bit: usize| bits[1 + bit / 8] & (0x80 >> (bit % 8)) != 0;
-        assert!(!is_set(1));
-        for bit in [4, 7, 15, 16, 17, 18, 20, 21, 22, 23] {
-            assert!(is_set(bit), "missing Annex M bit {bit} in {tag:04x}");
-        }
-        if tag == 0xbf22 {
-            assert_eq!(field(info, 0x81), [2, 3, 1]);
-            assert_eq!(field(info, 0x90), [0]);
+        assert_eq!(field(field(fci.value, 0xe0), 0x82), [2, 1, 0]);
+
+        for tag in [0xbf20, 0xbf22] {
+            let response = command(&mut host, tag, &[]);
+            let mut data = response.as_slice();
+            let info = der::next(&mut data, tag).unwrap().value;
+            assert_eq!(data, [0x90, 0]);
+            assert_eq!(field(info, 0x82), [2, 1, 0]);
+            assert_eq!(field(info, 0x93), [3, 1, 0]);
+            let bits = field(info, 0x88);
+            let is_set = |bit: usize| bits[1 + bit / 8] & (0x80 >> (bit % 8)) != 0;
+            assert!(!is_set(1));
+            for bit in [4, 7, 15, 16, 17, 18, 20, 21, 22, 23] {
+                assert!(is_set(bit), "missing Annex M bit {bit} in {tag:04x}");
+            }
+            if tag == 0xbf22 {
+                assert_eq!(field(info, 0x81), [2, 3, 1]);
+                assert_eq!(field(info, 0xaf), [4, 3, 3, 3, 1]);
+                assert_eq!(field(info, 0x85), [0, 0x7f, 0xba, 0xff, 0xff]);
+                assert_eq!(field(info, 0x90), [0]);
+            }
         }
     }
-    drop(host);
+    std::fs::remove_dir_all(pinned).unwrap();
     std::fs::remove_file(path).unwrap();
 }
 
@@ -199,7 +219,7 @@ fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
     ] {
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
+            parse_eid("89049032123451234512345678901235").unwrap(),
             Personalisation {
                 tre: tre.as_ref(),
                 ..Default::default()
@@ -207,7 +227,7 @@ fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
         )
         .unwrap();
         for _ in 0..2 {
-            let mut host = Host::open(&path, None).unwrap();
+            let mut host = host_with_test_identity(&path);
             open_isdr(&mut host);
             for tag in [0xbf20, 0xbf22] {
                 let reply = command(&mut host, tag, &[]);
@@ -243,7 +263,7 @@ fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
                         expected.push((0x8e, reference.as_bytes()));
                     }
                     assert_eq!(actual[1..actual.len() - 1], expected);
-                    assert_eq!(outer.raw, host.card.info2());
+                    assert_eq!(outer.raw, host.card.info2().unwrap());
                 }
             }
         }
@@ -263,7 +283,7 @@ fn factory_certification_data_survives_each_layout_and_validates_on_reopen() {
         let init = |label, url| {
             personalise(
                 &path,
-                vesta_card::Eid::EXAMPLE.into_bytes(),
+                parse_eid("89049032123451234512345678901235").unwrap(),
                 Personalisation {
                     ports: mode.map(|mode| (1, mode)),
                     certification_data: Some((label, url)),
@@ -275,8 +295,8 @@ fn factory_certification_data_survives_each_layout_and_validates_on_reopen() {
         assert!(!path.exists());
         init(label, url).unwrap();
         for _ in 0..2 {
-            let mut host = Host::open(&path, None).unwrap();
-            let signed_info = host.card.info2();
+            let mut host = host_with_test_identity(&path);
+            let signed_info = host.card.info2().unwrap();
             let mut fields = der::next(&mut signed_info.as_slice(), 0xbf22)
                 .unwrap()
                 .value;
@@ -339,7 +359,7 @@ fn sas_number_round_trips_unicode_and_empty_values() {
     let create = |number, ports| {
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
+            parse_eid("89049032123451234512345678901235").unwrap(),
             Personalisation {
                 sas_accreditation_number: number,
                 ports,
@@ -352,7 +372,7 @@ fn sas_number_round_trips_unicode_and_empty_values() {
     assert!(!path.exists());
     for expected in [number.as_str(), ""] {
         create(expected, None).unwrap();
-        let mut host = Host::open(&path, None).unwrap();
+        let mut host = host_with_test_identity(&path);
         open_isdr(&mut host);
         let mut reply = command(&mut host, 0xbf22, &[]);
         while let [.., 0x61, le] = reply.as_slice() {
@@ -379,8 +399,12 @@ fn sas_number_round_trips_unicode_and_empty_values() {
 #[test]
 fn euicc_info2_advertises_csim_and_java_card() {
     let path = std::env::temp_dir().join(format!("vesta-uicc-cap-{}.db", std::process::id()));
-    init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let mut host = Host::open(&path, None).unwrap();
+    init(
+        &path,
+        parse_eid("89049032123451234512345678901235").unwrap(),
+    )
+    .unwrap();
+    let mut host = host_with_test_identity(&path);
     open_isdr(&mut host);
     let response = command(&mut host, 0xbf22, &[]);
     let mut response = response.as_slice();
@@ -391,8 +415,8 @@ fn euicc_info2_advertises_csim_and_java_card() {
     }
     let capabilities = der::next(&mut fields, 0x85).unwrap().value;
     assert_eq!(capabilities.len(), 5);
-    assert_eq!(capabilities[0], 5); // Five unused bits after dns-resolution(26).
-    assert_eq!(capabilities[4] & 0x1f, 0);
+    assert_eq!(capabilities[0], 0); // iotMinimal(31) uses the final bit.
+    assert_eq!(capabilities[4] & 0x1f, 0x1f);
     assert_ne!(capabilities[1] & 0x10, 0); // csimSupport(3)
     assert_ne!(capabilities[2] & 0x02, 0); // javacard(14)
     drop(host);
@@ -405,7 +429,7 @@ fn additional_euicc_info_survives_reopen_and_only_appears_in_info2() {
     let create = |info| {
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
+            parse_eid("89049032123451234512345678901235").unwrap(),
             Personalisation {
                 additional_euicc_info: info,
                 ..Default::default()
@@ -418,7 +442,7 @@ fn additional_euicc_info_survives_reopen_and_only_appears_in_info2() {
     for info in [None, Some(&[][..]), Some(&maximum[..])] {
         create(info).unwrap();
         for _ in 0..2 {
-            let mut host = Host::open(&path, None).unwrap();
+            let mut host = host_with_test_identity(&path);
             open_isdr(&mut host);
             for tag in [0xbf20, 0xbf22] {
                 let reply = command(&mut host, tag, &[]);
@@ -436,7 +460,7 @@ fn additional_euicc_info_survives_reopen_and_only_appears_in_info2() {
                 }
                 assert_eq!(additional, if tag == 0xbf22 { info } else { None });
                 if tag == 0xbf22 {
-                    assert_eq!(outer.raw, host.card.info2());
+                    assert_eq!(outer.raw, host.card.info2().unwrap());
                 }
             }
         }
@@ -517,7 +541,7 @@ fn factory_default_dp_and_ci_restore_after_clear_and_restart() {
         query(&mut host, &current);
         assert_eq!(
             command(&mut host, 0xbf34, &[0x82, 2, 5, 0x20]),
-            [0xbf, 0x34, 3, 0x80, 1, 1, 0x90, 0]
+            [0xbf, 0x34, 3, 0x80, 1, 0, 0x90, 0]
         );
         query(&mut host, &factory);
         assert_eq!(

@@ -12,7 +12,7 @@ struct Recipient {
 
 pub(crate) struct Pending {
     pub(super) command: Vec<u8>,
-    owner: Vec<u8>,
+    pub(super) owner: Vec<u8>,
     event: Option<ToolkitEvent>,
     envelope: Option<(u8, Vec<u8>)>,
     remaining: Vec<Recipient>,

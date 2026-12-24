@@ -147,7 +147,7 @@ def open_isdr(terminal_capability=None, *, initialize=None):
     return select_isdr(send)
 
 
-def select_isdr(send):
+def select_isdr(send, *, enabled=None, select_status=0x9000):
     def store(raw, expected=0x9000, *, case3=False):
         for i, start in enumerate(range(0, len(raw), 220)):
             block = raw[start:start+220]
@@ -160,11 +160,11 @@ def select_isdr(send):
                 return response
             assert not response
 
-    channel, = send(bytes.fromhex('0070000001'))
+    channel, = send(bytes.fromhex('0070000001'), select_status)
     assert 1 <= channel <= 19, channel
     channel_bits = channel if channel <= 3 else 0x40 | (channel - 4)
     aid = bytes.fromhex('a0000005591010ffffffff8900000100')
-    fci = send(bytes([channel_bits, 0xa4, 4, 0, len(aid)]) + aid + bytes(1))
+    fci = send(bytes([channel_bits, 0xa4, 4, 0, len(aid)]) + aid + bytes(1), select_status)
     tag, _, fields, rest = bertlv_parse_one_rawtag(fci)
     assert tag == 0x6f and not rest
     selected, fields = field(fields, 0x84)
@@ -173,10 +173,12 @@ def select_isdr(send):
     assert proprietary
     info = asn1_v3.decode('ISDRProprietaryApplicationTemplate', rest)
     assert info['lowestSvn'] == bytes.fromhex('020100')
+    if enabled is not None:
+        assert info['euiccConfiguration'] == ((bytes([0x20]), 3) if enabled else (b'', 0)), info
     return store
 
 
-def test_reader(lab, phase, card_identity, signing_identity, dp_address, ds_address):
+def test_reader(lab, phase, signing_identity, dp_address, ds_address):
     store = open_isdr()
     if phase == 'reopen':
         request = asn1_v3.encode('RetrieveNotificationsListRequest', {})
@@ -211,10 +213,7 @@ def test_reader(lab, phase, card_identity, signing_identity, dp_address, ds_addr
                                    'hriServerAddress': 'hri.example'}])
     info = asn1_v3.decode('EUICCInfo1', store(tlv(0xbf20, b'')))
     caps, count = info['euiccRspCapability']
-    peer_dirs = [card_identity, *card_identity.glob('smdp/*'), *card_identity.glob('smds/*')]
-    expects_v3_server = (card_identity / 'rsp-roots').is_dir() or any((directory / name).is_file() for directory in peer_dirs for name in
-                            ('dp-subca.der', 'dp-ci-subca.der', 'ds-subca.der', 'ds-ci-subca.der'))
-    assert (count > 16 and bool(caps[2] & 0x80)) == expects_v3_server
+    assert count > 17 and caps[2] & 0xc0 == 0xc0
     signing = certificate(signing_identity, 'ci.der').extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest
     card_key = certificate(signing_identity, 'euicc.der').public_key()
     v3 = signing in info.get('euiccCiPKIdListForSigningV3', [])
@@ -485,7 +484,7 @@ def main():
     identity = args.card_identity or args.lab / 'identity'
     signer = args.signing_identity or identity
     if args.client:
-        test_reader(args.lab, args.client, identity, signer, args.dp_address, args.ds_address)
+        test_reader(args.lab, args.client, signer, args.dp_address, args.ds_address)
         return
     linux = runpy.run_path(str(Path(__file__).with_name('check-linux.py')))
     def client(phase):

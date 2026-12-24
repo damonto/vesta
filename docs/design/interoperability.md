@@ -11,6 +11,10 @@ The recorded Linux runs used an independent LPA through USB/IP, the kernel `vhci
 | Card-wide ARA-M on an empty card | Through USB/IP and PC/SC T=1, scriptor negotiated SEAC 1.1 and read the 55-byte OMAPI rule in five pages. The bytes matched the imported FF40 file and two DF20 reads returned the same refresh tag. [Reproduce this check](ara-m.md#configure-a-card-wide-omapi-policy) |
 | Other hosts and certification | Native reader enumeration on Windows and macOS, physical SE acceptance and complete SGP.23 conformance require separate runs. |
 
+Additional clients connected directly to the Linux loopback USB/IP CCID reader. The SGP.23 runner exercised all four port modes on one host binary. The independent eCAT client verified encrypted and integrity-only sessions across database reopening on that same binary. [SGP.23 results](sgp23-card-cases.md#sequence-reports) · [eCAT client and procedure](ecat.md#linux-reader)
+
+An independent EAP-SIM peer completed full authentication with the TS.48 USIM, verified the challenge response MAC, confirmed the protected success indication, and verified the derived keys after full authentication and fast re-authentication across a host restart. [EAP-SIM results](sim-coverage.md#eap-sim)
+
 ## Controlled download
 
 Build the host as described in the [workspace README](../../README.md). Choose an unused lab path for fixture preparation and use the same path throughout the examples. Use pySim with its osmo-smdpp dependencies and a version supporting `--smdp-address`. Run the server in the lab directory so it can find `smdpp-data`.

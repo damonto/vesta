@@ -8,6 +8,19 @@ use alloc::{
 };
 use encoding::{Direction, Encoding};
 
+/// Encode the GSM default alphabet and extension table as one octet per
+/// septet (TS 23.038 §6.2.1). Return None for unrepresentable text or an
+/// encoded length exceeding the Java Card string limit of 32,767 octets.
+pub fn gsm_septets(text: &str) -> Option<Vec<u8>> {
+    encoding::convert(
+        text.as_bytes(),
+        Direction::FromUtf8,
+        Encoding::Gsm7,
+        i16::MAX as usize,
+    )
+    .ok()
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Method {
     Count,

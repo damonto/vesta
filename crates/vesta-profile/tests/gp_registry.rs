@@ -79,3 +79,53 @@ fn gp_exports_link_and_dispatch_without_a_cvm_provider() {
         assert_eq!(applet.process(&[0x80, ins, 0, 0], false), expected);
     }
 }
+
+#[test]
+fn global_services_register_resolve_and_survive_reopening() {
+    use vesta_profile::{ApduTransport, AppletSession, InstalledProfile};
+
+    fn send(
+        profile: &mut InstalledProfile,
+        index: usize,
+        ins: u8,
+        name: u16,
+    ) -> Result<Vec<u8>, u16> {
+        let [hi, lo] = name.to_be_bytes();
+        let mut command = vec![0x80, ins, hi, lo];
+        if ins == 5 {
+            let aid = profile.applets[0].aid();
+            command.push(aid.len() as u8);
+            command.extend(aid);
+        }
+        let (apps, storage) = profile.applet_files();
+        apps[index]
+            .process_with_transport(
+                &command,
+                false,
+                AppletSession {
+                    writable_files: Some(&storage),
+                    ..ApduTransport::T0.into()
+                },
+            )
+            .and_then(|r| r.completion.map(|()| r.data))
+    }
+    let image = profile_with_applets(include_bytes!("fixtures/global-provider.der"));
+    let mut profile = install(&image).unwrap();
+    assert_eq!(profile.applets[0].privileges(), [0, 1, 0]);
+    assert_eq!(send(&mut profile, 1, 4, 0x0211), Err(0x6a88));
+    assert_eq!(send(&mut profile, 1, 5, 0x0211), Ok(vec![]));
+    assert_eq!(send(&mut profile, 0, 1, 0x0311), Err(0x6985));
+    assert_eq!(send(&mut profile, 0, 1, 0x0211), Ok(vec![]));
+    assert_eq!(send(&mut profile, 1, 1, 0x0200), Err(0x6985));
+    assert_eq!(send(&mut profile, 1, 4, 0x0200), Ok(vec![]));
+    assert_eq!(send(&mut profile, 2, 4, 0x0211), Ok(vec![]));
+    assert_eq!(send(&mut profile, 0, 3, 0x0211), Ok(vec![]));
+    let snapshot = profile.applets[0].modified_fields().unwrap();
+    let mut reopened = install(&image).unwrap();
+    reopened.applets[0].restore_fields(&snapshot).unwrap();
+    assert_eq!(send(&mut reopened, 1, 4, 0x0211), Ok(vec![]));
+    assert_eq!(send(&mut reopened, 0, 2, 0x0211), Ok(vec![]));
+    assert_eq!(send(&mut reopened, 1, 4, 0x0211), Err(0x6a88));
+    assert_eq!(send(&mut reopened, 1, 1, 0x0200), Ok(vec![]));
+    assert_eq!(send(&mut reopened, 0, 4, 0x0212), Ok(vec![]));
+}

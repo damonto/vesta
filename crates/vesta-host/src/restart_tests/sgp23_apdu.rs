@@ -325,7 +325,7 @@ fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
         assert_eq!(store_two_blocks(&mut host, channel, &request), expected);
     }
     drop(host);
-    let mut host = Host::open(&path, None).unwrap();
+    let mut host = host_with_test_identity(&path);
     let channel = initialize(&mut host);
     let reply = store(&mut host, channel, "bf2200");
     let info = der::single(reply.strip_suffix(&[0x90, 0]).unwrap(), 0xbf22).unwrap();
@@ -339,9 +339,20 @@ fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
         .concat(),
     );
     let root_fields = [wrap(0x81, roots[0].as_bytes()), extra].concat();
+    // The SGP.26 identity adds its named verification authority on this open.
+    let authority = [
+        wrap(0x80, &hex("f54172bdf98a95d65cbeb88a38a1c11d800a85c3")),
+        wrap(0x81, b"Test CI"),
+    ]
+    .concat();
     let expected = wrap(
         0xbf3c,
-        &[wrap(0x80, domain.as_bytes()), root_fields.clone()].concat(),
+        &[
+            wrap(0x80, domain.as_bytes()),
+            root_fields.clone(),
+            wrap(0xa4, &wrap(0x30, &authority)),
+        ]
+        .concat(),
     );
     // With both 253-byte addresses present, the first continuation is 6100.
     fn check_address_response(host: &mut Host, channel: u8, mut expected: &[u8]) {
@@ -589,7 +600,7 @@ fn sep_memory_reset_for_operational_profiles_and_default_address() {
         let [sw1, sw2] = if enabled { [0x91, 11] } else { [0x90, 0] };
         assert_eq!(
             command(&mut host, 0xbf34, &wrap(0x82, &bits)),
-            [0xbf, 0x34, 3, 0x80, 1, u8::from(!remove_profiles), sw1, sw2]
+            [0xbf, 0x34, 3, 0x80, 1, 0, sw1, sw2]
         );
         if enabled {
             assert_eq!(

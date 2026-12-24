@@ -724,43 +724,12 @@ fn valid_isdp_slot_must_be_free_in_the_profile_registry() {
 }
 
 #[test]
-fn common_authentication_reads_the_proxy_bit_only_from_device_info() {
-    let context = |optional: &[u8]| {
-        let device = [wrap(0x80, &[1; 4]), wrap(0xa1, &[]), optional.into()].concat();
-        [
-            wrap(0x80, b"matching-id"),
-            wrap(0xa1, &device),
-            wrap(0x82, &[7, 128]),
-        ]
-        .concat()
-    };
-    for (bits, enterprise, lpa_proxy) in [
-        (&[0][..], false, false),
-        (&[4, 0x10], true, false),
-        (&[3, 8], false, true),
-        (&[3, 0x18], true, true),
-        (&[0, 8, 1], false, true),
-    ] {
-        assert_eq!(
-            DeviceCapabilities::from_context(&context(&wrap(0x85, bits))),
-            Ok(DeviceCapabilities {
-                enterprise,
-                lpa_proxy
-            })
-        );
+fn installation_uses_terminal_capability_table_7() {
+    for bits in 0..=255 {
+        let capabilities = DeviceCapabilities::from_terminal(bits);
+        assert_eq!(capabilities.enterprise, bits & 0x20 != 0);
+        assert_eq!(capabilities.lpa_proxy, bits & 0x80 != 0);
     }
-    assert_eq!(
-        DeviceCapabilities::from_context(&context(&[])),
-        Ok(DeviceCapabilities::default())
-    );
-    assert_eq!(
-        DeviceCapabilities::from_context(&context(&wrap(0xa3, &wrap(0x85, &[3, 8])))),
-        Ok(DeviceCapabilities::default())
-    );
-    assert_eq!(
-        DeviceCapabilities::from_context(&context(&wrap(0x85, &[4, 8]))),
-        Err(Sw::DATA)
-    );
 }
 
 #[test]
@@ -1146,4 +1115,127 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
     notification(&restored, 64);
     drop(restored);
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the SGP.26 identity and VESTA.der from prepare-lab.py"]
+fn mandatory_eap_checks_the_installed_subscription_and_signs_the_header_offset() {
+    use crate::restart_tests::{eap_package, enable_and_check_file_trace, issuer_directory};
+    let dir = issuer_directory();
+    let path = dir.join("card.db");
+    let file = dir.join("eap-md5.tsv");
+    // An executable SIM client sets the capability but cannot satisfy the MD5 Profile.
+    fs::write(
+        dir.join("eap-sim.tsv"),
+        "89000123456789012341\ta0000000871002ff49ff0589\t6d34\t00\t1244070100000001@eapsim.foo\n",
+    )
+    .unwrap();
+    let identity = Some((dir.as_path(), "localhost"));
+    let mandatory = |method| {
+        let mut upp = eap_package(method);
+        // Insert service [10] in order immediately before usim-test-algorithm.
+        assert_eq!(&upp[..3], &[0xa0, 0x81, 0x87]);
+        assert_eq!(&upp[54..64], &[0xa5, 8, 0x81, 0, 0x82, 0, 0x83, 0, 0x91, 0]);
+        upp[2] += 2;
+        upp[55] += 2;
+        upp.splice(62..62, [0x8a, 0]);
+        upp
+    };
+    {
+        let host = Host::open(&path, identity).unwrap();
+        let credentials = &host.id.as_ref().unwrap().eap;
+        vesta_profile::interpret_with_eap(
+            &mandatory(18),
+            vesta_profile::ApduTransport::default().into(),
+            crate::host::platform_entropy,
+            None,
+            Some(&|client| credentials.supports(client)),
+            |_| {},
+        )
+        .unwrap();
+    }
+    let upp = mandatory(4);
+    let iccid = crate::cli::parse_iccid("89000123456789012341").unwrap();
+    let raw = wrap(
+        0xbf25,
+        &[wrap(0x5a, &iccid), wrap(0x91, b"Vesta"), wrap(0x92, b"EAP")].concat(),
+    );
+    let aid = vesta_card::FIRST_ISDP_AID;
+    let credential =
+        "89000123456789012341\ta0000000871002ff49ff0589\t6d34\t00\tlab@example.org\t736563726574\n";
+    for (entry, accepted) in [
+        (String::new(), false),
+        (credential.replace("2341\t", "2342\t"), false),
+        (credential.replace("6d34", "6d35"), false),
+        (credential.to_owned(), true),
+    ] {
+        fs::write(&file, &entry).unwrap();
+        let mut host = Host::open(&path, identity).unwrap();
+        assert_ne!(host.card.uicc_capabilities()[1] & 4, 0);
+        assert!(host.card.profiles().is_empty());
+        host.session.authenticated = Some(Authenticated::primary(host.id.as_ref().unwrap()));
+        host.session.tx = TX.into();
+        host.session.server_address = SIGNED_ADDRESS.into();
+        let response = host
+            .card_transaction(|_, h| {
+                h.finish(
+                    h.identity.unwrap(),
+                    aid,
+                    Metadata::parse(&raw).unwrap(),
+                    &upp,
+                    &[],
+                    DeviceCapabilities::default(),
+                )
+            })
+            .unwrap()
+            .unwrap();
+        let mut outer = single(&response, 0xbf37).unwrap();
+        let signed = next(&mut outer, 0xbf27).unwrap();
+        verify(
+            &host.id.as_ref().unwrap().signers.primary().euicc,
+            signed.raw,
+            next(&mut outer, 0x5f37).unwrap().value,
+        )
+        .unwrap();
+        end(outer).unwrap();
+        let mut fields = signed.value;
+        for tag in [0x80, 0xbf2f, 6] {
+            next(&mut fields, tag).unwrap();
+        }
+        let outcome = single(fields, 0xa2).unwrap();
+        if accepted {
+            let mut result = single(outcome, 0xa0).unwrap();
+            assert_eq!(next(&mut result, 0x4f).unwrap().value, aid);
+            assert_eq!(
+                single(result, 4).unwrap(),
+                &[0x30, 7, 0xa0, 5, 0x30, 3, 0x80, 1, 0]
+            );
+        } else {
+            assert_eq!(
+                outcome,
+                crate::cli::parse_hex_octets("a11680010581010c820e300ca008300680010a83013e8100")
+                    .unwrap()
+            );
+        }
+    }
+    let mut host = Host::open(&path, identity).unwrap();
+    enable_and_check_file_trace(&mut host, &aid, "00a4040c0ca0000000871002ff49ff0589 9000\n00a4000c026d34 9000\n0088000005012a00050100 022a0014016c6162406578616d706c652e6f72679000");
+    drop(host);
+    // Reopening does not replay admission or persist issuer secrets.
+    fs::remove_file(file).unwrap();
+    let mut host = Host::open(&path, identity).unwrap();
+    host.power_on();
+    assert_ne!(host.card.uicc_capabilities()[1] & 4, 0);
+    for apdu in ["00a4040c0ca0000000871002ff49ff0589", "00a4000c026d34"] {
+        assert_eq!(
+            host.transmit(&crate::cli::parse_hex_octets(apdu).unwrap()),
+            [0x90, 0]
+        );
+    }
+    assert_eq!(
+        host.transmit(&crate::cli::parse_hex_octets("0088000005012a00050100").unwrap()),
+        [0x6a, 0x81]
+    );
+    drop(host);
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -4324,3 +4324,163 @@ fn shareable_returning_a_global_array_releases_the_callers_heap() {
         app.suspension_checkpoint().unwrap();
     }
 }
+
+#[test]
+fn applet_base_methods_use_the_declared_invocation_kind() {
+    let upp = with_fixture(include_bytes!("fixtures/applet-calls.der"));
+    let image = install(&upp).unwrap();
+    let app = &image.applets[0];
+    assert_eq!(
+        app.process(&[0x80, 1, 0, 0, 2], false),
+        Ok(vec![0x6a, 0x81])
+    );
+    assert_eq!(app.process(&[0x80, 2, 0, 0, 1], false), Ok(vec![42]));
+    assert_eq!(app.process(&[0x80, 3, 0, 0, 1], false), Ok(vec![3]));
+    assert_eq!(app.process(&[0x80, 5, 0, 0, 1], false), Ok(vec![1]));
+    assert_eq!(app.process(&[0x80, 6, 0, 0], false), Err(0x6333));
+}
+
+fn framework_calls_profile() -> Vec<u8> {
+    with_fixture(
+        &[
+            include_bytes!("fixtures/framework-library/library.der").as_slice(),
+            include_bytes!("fixtures/framework-library/bridge.der"),
+            include_bytes!("fixtures/framework-library/client.der"),
+            include_bytes!("fixtures/applet-calls.der"),
+        ]
+        .concat(),
+    )
+}
+
+fn assert_framework_reply(app: &Applet, ins: u8, expected: u16) {
+    assert_eq!(
+        app.process(&[0x80, ins, 0, 0, 2], false),
+        Ok(expected.to_be_bytes().to_vec()),
+        "INS {ins}"
+    );
+}
+
+#[test]
+fn library_frames_use_the_callers_apdu_and_exception_context() {
+    let image = install(&framework_calls_profile()).unwrap();
+    let client = &image.applets[0];
+    assert_framework_reply(client, 3, 0x6281); // ISOException.throwIt and getReason
+    assert_framework_reply(client, 4, 0x6254); // a library catch reached via a second library
+    assert_framework_reply(client, 6, 2); // instanceof on a framework reference array
+    assert_framework_reply(client, 10, 0x6234); // a library-private catch type
+    assert_framework_reply(client, 12, 0x6301); // applet override of getReason
+    assert_framework_reply(client, 15, 23); // ordinary virtual call on Applet
+}
+
+#[test]
+fn library_transactions_and_private_object_types_survive_restore() {
+    let upp = framework_calls_profile();
+    let transport = vesta_profile::ApduTransport::T0;
+    let image = vesta_profile::install_with_entropy(&upp, transport, |_| panic!()).unwrap();
+    let client = &image.applets[0];
+    assert_framework_reply(client, 1, 0); // abort
+    assert_framework_reply(client, 2, 0x3142); // commit
+    assert_framework_reply(client, 8, 0x4567); // construct a package-visible subclass
+    assert_framework_reply(client, 11, 0x4567); // cast and dispatch through the public base
+    assert_framework_reply(client, 13, 0x4568); // return a covariant array of the private type
+
+    let instances = image
+        .applets
+        .iter()
+        .map(|app| (app.aid().to_vec(), app.modified_fields().unwrap()))
+        .collect();
+    let packages = image
+        .modified_package_fields()
+        .map(|(aid, data)| (aid.to_vec(), data))
+        .collect();
+    let restored =
+        vesta_profile::restore_with_entropy(&upp, transport, |_| panic!(), &instances, &packages)
+            .unwrap();
+    let client = &restored.applets[0];
+    assert_framework_reply(client, 5, 0x3142);
+    assert_framework_reply(client, 9, 0x4567);
+    assert_framework_reply(client, 14, 0x4568);
+}
+
+#[test]
+fn library_shareable_lookup_invokes_the_server_getter() {
+    let mut image = install(&framework_calls_profile()).unwrap();
+    let (applets, files) = image.applet_files();
+    let [client, server] = applets else {
+        panic!("expected the framework client and server")
+    };
+    let mut request = vec![0x80, 7, 0, 0, server.aid().len() as u8];
+    request.extend_from_slice(server.aid());
+    request.push(2);
+    let session = vesta_profile::AppletSession {
+        writable_files: Some(&files),
+        ..vesta_profile::ApduTransport::T0.into()
+    };
+    let response = client
+        .process_with_transport(&request, false, session)
+        .unwrap();
+    assert_eq!(response.completion, Ok(()));
+    assert_eq!(response.data, [0, 1]);
+    assert_eq!(server.process(&[0x80, 4, 0, 0, 1], false), Ok(vec![37]));
+}
+
+#[test]
+fn stripped_applet_installers_select_separate_receivers_and_share_statics() {
+    use vesta_profile::{restore_with_entropy, ApduTransport};
+
+    let mut pe = include_bytes!("../../vesta-testkit/fixtures/javacard/siblings.der").to_vec();
+    // This PE uses long-form DER lengths for PE-Application, app-LoadBlock
+    // and loadBlockObject. Leave the original CAP Directory intact (§6.3).
+    for (offset, tag) in [(0, 0xa8), (11, 0xa1), (22, 0xc4)] {
+        assert_eq!(pe[offset..offset + 2], [tag, 0x82]);
+    }
+    let mut component = 26;
+    loop {
+        let length = usize::from(u16::from_be_bytes([pe[component + 1], pe[component + 2]])) + 3;
+        if pe[component] == 11 {
+            pe.drain(component..component + length);
+            for offset in [2, 13, 24] {
+                let size = u16::from_be_bytes([pe[offset], pe[offset + 1]]) - length as u16;
+                pe[offset..offset + 2].copy_from_slice(&size.to_be_bytes());
+            }
+            break;
+        }
+        component += length;
+    }
+    let upp = with_fixture(&pe);
+    let image = install(&upp).unwrap();
+    let [first, second] = image.applets.as_slice() else {
+        panic!("expected both installed siblings")
+    };
+    assert_eq!(
+        first.process(&[0x80, 0x40, 0x12, 0x34, 4], false).unwrap(),
+        [1, 1, 0x12, 0x34]
+    );
+    assert_eq!(
+        second.process(&[0x80, 0x42, 0, 0, 5], false).unwrap(),
+        [2, 0x12, 1, 0x12, 0x34]
+    );
+    let instances = image
+        .applets
+        .iter()
+        .map(|app| (app.aid().to_vec(), app.modified_fields().unwrap()))
+        .collect();
+    let packages = image
+        .modified_package_fields()
+        .map(|(aid, data)| (aid.to_vec(), data))
+        .collect();
+    let restored = restore_with_entropy(
+        &upp,
+        ApduTransport::T0,
+        |_| panic!("unused entropy"),
+        &instances,
+        &packages,
+    )
+    .unwrap();
+    assert_eq!(
+        restored.applets[1]
+            .process(&[0x80, 0x41, 0, 0, 5], false)
+            .unwrap(),
+        [2, 0x12, 1, 0x12, 0x34]
+    );
+}

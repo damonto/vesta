@@ -126,11 +126,27 @@ impl Method {
         if matches!(self, Self::Reset) {
             return Ok(None);
         }
-        let Some(count) = util::store_gp_result(cx, dest, off, &bytes)? else {
+        let Some(count) = util::store_bytes(cx, dest, off, &bytes)? else {
             return Ok(None);
         };
         if matches!(self, Self::Process) {
             cx.received = Some(cx.incoming.len());
+            if matches!(
+                op,
+                Operation::Process {
+                    header: [_, 0xca | 0xc0, _, _],
+                    ..
+                }
+            ) {
+                let remaining = env.gp_channel.map_or(0, |s| s.remaining_response(app));
+                if remaining != 0 {
+                    cx.raise_with_reason(
+                        ExceptionClass::Iso,
+                        0x6100 | u16::from(u8::try_from(remaining).unwrap_or(0)),
+                    );
+                    return Ok(None);
+                }
+            }
         }
         Ok(Some(count))
     }

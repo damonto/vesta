@@ -75,3 +75,50 @@ fn early_exit_preserves_written_bytes_and_pads_only_constrained_output() {
     constrained.send(&[9], 0, 1).unwrap();
     assert_eq!(constrained.finish(true), [9, 0]);
 }
+
+#[test]
+fn interrupted_transfer_reports_the_method_specific_apdu_reason() {
+    for (token, shorts, returns_short, expected) in [
+        (3, 1, true, ApduError::IoError),     // receiveBytes
+        (4, 2, false, ApduError::IllegalUse), // sendBytes
+        (5, 2, false, ApduError::IllegalUse), // sendBytesLong
+        (6, 0, true, ApduError::IoError),     // setIncomingAndReceive
+        (7, 0, true, ApduError::IoError),     // setOutgoing
+        (8, 2, false, ApduError::IoError),    // setOutgoingAndSend
+        (9, 1, false, ApduError::IoError),    // setOutgoingLength
+        (10, 0, true, ApduError::IoError),    // setOutgoingNoChaining
+    ] {
+        let pool = [[3, 0x80, 10, token], [3, 0x80, 10, 1]];
+        let mut method = vec![4, 0x20, 0x19]; // aload_1 (APDU)
+        if token == 5 {
+            method.extend([0x19, 0x8b, 0, 1]); // APDU.getBuffer()
+        }
+        method.extend(core::iter::repeat_n(0x03, shorts)); // sconst_0
+        method.extend([0x8b, 0, 0]);
+        if returns_short {
+            method.push(0x3b); // pop
+        }
+        method.push(0x7a);
+        let program = Program::link(Entry::Process, &method, &pool, 0x80, 0, 0).unwrap();
+        let dirty = false.into();
+        let fields = InstanceFields {
+            slots: &[],
+            arrays: &mut Vec::new(),
+            engines: &mut Vec::new(),
+            objects: &mut Vec::new(),
+            pins: &mut Vec::new(),
+        };
+        let mut buffer = [0; 261];
+        let mut cx = program.instance_execution(fields, &dirty, Default::default(), &mut buffer, 0);
+        for state in [-1, -4] {
+            cx.output = Outgoing::Interrupted(state);
+            cx.invoke(&program, &[Value::This, Value::Apdu]).unwrap();
+            assert_eq!(cx.raised.take(), Some(ExceptionClass::ApduError));
+            assert_eq!(
+                cx.reasons[ExceptionClass::ApduError as usize],
+                expected as u16,
+                "APDU method token {token}, error state {state}"
+            );
+        }
+    }
+}

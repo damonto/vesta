@@ -2033,3 +2033,76 @@ fn ram_ara_store_commits_the_rule_and_counter_together() {
     drop(host);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn scp11c_pending_domain_recovery_retries_atomically() {
+    use vesta_profile::security_domain::INSTALL_DOMAIN_RECORD;
+    let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.15-v2.der");
+    let path = database_with_upp("scp11c-content-recovery", upp, None);
+    let host = Host::open(&path, None).unwrap();
+    let image = &host.card.profiles()[0].image;
+    let issuer = image.security_domains().next().unwrap();
+    let iccid = wire_iccid(image);
+    let aid = [0xf0, 1, 2, 3, 4, 3];
+    let mut fields = Vec::new();
+    for id in [issuer.package, issuer.module, &aid, issuer.aid] {
+        fields.extend(der::wrap(0x4f, id));
+    }
+    fields.extend([0x82, 3, 0x80, 0x80, 0, 0x83, 1, 7, 0xc9, 0]);
+    let record = der::wrap(INSTALL_DOMAIN_RECORD.into(), &der::wrap(0xa1, &fields));
+    host.db
+        .execute(
+            "INSERT INTO gp_records VALUES(?,0,?)",
+            params![iccid, record],
+        )
+        .unwrap();
+    host.db
+        .execute(
+            "INSERT INTO scp11_pending_content VALUES(0,?,?)",
+            params![iccid, aid],
+        )
+        .unwrap();
+    host.db
+        .execute(
+            "INSERT INTO scp03_domain_allocations VALUES(?,?,48)",
+            params![iccid, aid],
+        )
+        .unwrap();
+    host.db
+        .execute(
+            "INSERT INTO scp03_keysets VALUES(?,?,48,zeroblob(48))",
+            params![iccid, aid],
+        )
+        .unwrap();
+    host.db
+        .execute(
+            "INSERT INTO scp11_peers(iccid,aid) VALUES(?,?)",
+            params![iccid, aid],
+        )
+        .unwrap();
+    host.db.execute_batch("CREATE TRIGGER fail_content_cleanup BEFORE DELETE ON scp11_pending_content BEGIN SELECT RAISE(ABORT,'simulated storage failure'); END;").unwrap();
+    drop(host);
+    assert!(Host::open(&path, None).is_err());
+    let db = Connection::open(&path).unwrap();
+    let counts = |db: &Connection| {
+        db.query_one(
+        "SELECT (SELECT count(*) FROM gp_records), (SELECT count(*) FROM scp11_pending_content)",
+        [], |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
+    ).unwrap()
+    };
+    assert_eq!(counts(&db), (1, 1));
+    db.execute_batch("DROP TRIGGER fail_content_cleanup")
+        .unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let host = Host::open(&path, None).unwrap();
+        let remaining: usize = host.db.query_one("SELECT (SELECT count(*) FROM scp03_keysets) + (SELECT count(*) FROM scp03_domain_allocations) + (SELECT count(*) FROM scp11_peers)", [], |r| r.get(0)).unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(counts(&host.db), (2, 0));
+        assert!(host.card.profiles()[0]
+            .image
+            .security_domains()
+            .all(|domain| domain.aid != aid));
+    }
+    std::fs::remove_file(path).unwrap();
+}

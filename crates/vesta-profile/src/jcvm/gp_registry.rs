@@ -1,5 +1,5 @@
 //! GlobalPlatform Card API 1.6 registry entry points.
-use super::{aid, util, ExceptionClass, Execution, MethodType, Value};
+use super::{aid, util, ExceptionClass, Exec, Execution, MethodType, Value, FAULT};
 use crate::Error;
 
 // Discriminants match the interface method tokens in globalplatform.exp.
@@ -77,10 +77,40 @@ impl Method {
                 &app.dirty,
             )
         };
+        let services = env.service_directory.get(owner).and_then(Option::as_deref);
         let result = match (self, args) {
-            (Self::Deregister | Self::Register, [Short(_)]) => {
-                // The supported Java installation privilege sets exclude Global Service.
-                cx.raise_with_reason(ExceptionClass::Iso, 0x6985);
+            (Self::Deregister | Self::Register, [Short(value)]) => {
+                let name = *value as u16;
+                let Some(entry) = services.filter(|_| local) else {
+                    cx.raise_with_reason(ExceptionClass::Iso, 0x6985);
+                    return Ok(None);
+                };
+                let register = matches!(self, Self::Register);
+                let position = entry.registered().binary_search(&name);
+                if register {
+                    let occupied = env
+                        .service_directory
+                        .iter()
+                        .flatten()
+                        .any(|peer| peer.provides(name));
+                    if occupied || !entry.permits(name) {
+                        cx.raise_with_reason(ExceptionClass::Iso, 0x6985);
+                        return Ok(None);
+                    }
+                } else if position.is_err() {
+                    cx.raise_with_reason(ExceptionClass::Iso, 0x6a88);
+                    return Ok(None);
+                }
+                if !cx.journal_service_change(owner, name, !register, dirty.get()) {
+                    return Ok(None);
+                }
+                match position {
+                    Ok(i) => {
+                        entry.registered().remove(i);
+                    }
+                    Err(i) => entry.registered().insert(i, name),
+                }
+                dirty.set(true);
                 return Ok(None);
             }
             (Self::Aid, []) => Value::Aid(owner),
@@ -90,10 +120,12 @@ impl Method {
                 let name = aid::Name::resolve(cx, *aid)?;
                 Short(i16::from(domain == Some(name.as_slice())))
             }
-            (Self::Privileged, [Short(privilege)]) => Short(i16::from(reset && *privilege == 5)),
+            (Self::Privileged, [Short(privilege)]) => Short(i16::from(
+                reset && *privilege == 5 || services.is_some() && *privilege == 15,
+            )),
             (Self::Privileges, [out, Short(off)]) => {
-                let bytes = [u8::from(reset) << 2, 0, 0];
-                if util::store_gp_result(cx, *out, *off, &bytes)?.is_none() {
+                let bytes = [u8::from(reset) << 2, u8::from(services.is_some()), 0];
+                if util::store_bytes(cx, *out, *off, &bytes)?.is_none() {
                     return Ok(None);
                 }
                 Short(off.wrapping_add(3))
@@ -121,5 +153,50 @@ impl Method {
             _ => return Err(InvalidArguments),
         };
         Ok(Some(result))
+    }
+}
+
+impl Execution<'_> {
+    pub(super) fn lookup_global_service(
+        &mut self,
+        aid: Value,
+        name: u16,
+        interface: u16,
+    ) -> Exec<Option<Value>> {
+        let env = self.environment;
+        let provider = if aid == Value::Null {
+            env.service_directory
+                .iter()
+                .position(|entry| entry.as_ref().is_some_and(|e| e.provides(name)))
+        } else {
+            let requested = aid::Name::resolve(self, aid).map_err(|_| FAULT)?;
+            env.aids
+                .iter()
+                .position(|aid| aid == requested.as_slice())
+                .filter(|&i| {
+                    env.service_directory
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|entry| {
+                            entry
+                                .declared
+                                .iter()
+                                .any(|&d| crate::application::GlobalServices::matches(d, name))
+                        })
+                })
+        };
+        let Some(provider) = provider else {
+            return Ok(Some(Value::Null));
+        };
+        // GPSystem.GLOBAL_SERVICE_IDENTIFIER is the signed byte 0x80.
+        Ok(self
+            .get_shareable(Value::Aid(provider), -128)?
+            .map(|value| {
+                if self.accepts(MethodType::Interface(interface), value) {
+                    value
+                } else {
+                    Value::Null
+                }
+            }))
     }
 }

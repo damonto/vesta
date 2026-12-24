@@ -1,3 +1,5 @@
+mod ecat;
+
 use crate::host::{Host, IdentityConfig};
 use crate::identity::TokenConfig;
 use crate::Error;
@@ -15,6 +17,12 @@ pub(super) struct Serve {
     /// Bind the USB/IP reader (for example 127.0.0.1:3240).
     #[arg(long, value_name = "LOOPBACK:PORT", help_heading = "Reader")]
     listen_address: String,
+    /// Bind a protected eCAT endpoint for this run using a private TSV file with a fresh PSK.
+    #[arg(long, value_name = "FILE", help_heading = "Reader")]
+    ecat_endpoint: Option<PathBuf>,
+    /// Supply 4–8 ASCII digits from a private file for simulated UICC PIN verification.
+    #[arg(long, value_name = "FILE", help_heading = "Reader")]
+    reader_pin_file: Option<PathBuf>,
     /// Read eUICC credentials and server settings from DIR.
     #[arg(
         long,
@@ -61,9 +69,52 @@ impl Serve {
                 server: self.smdp_address.as_deref().unwrap_or("--trusted-ci"),
                 token,
             });
-        let host = Host::open_configured(&self.db, identity)?;
-        Ok(vesta_ccid::serve(&self.listen_address, host)?)
+        let mut host = Host::open_configured(&self.db, identity)?;
+        host.card.managed_firmware = managed_firmware()?;
+        if let Some(path) = &self.ecat_endpoint {
+            ecat::bind(&mut host.card, path)?;
+        }
+        let pin = self.reader_pin_file.as_deref().map(read_pin).transpose()?;
+        Ok(vesta_ccid::serve(&self.listen_address, host, pin)?)
     }
+}
+
+// os-update.py pins and verifies the EUM release, then holds the store lock
+// across exec. Direct invocations of other Vesta binaries use unmanaged mode.
+fn managed_firmware() -> Result<Option<[u8; 3]>, Error> {
+    let Some(store) = std::env::var_os("VESTA_OS_STORE") else {
+        return Ok(None);
+    };
+    if Path::new(&store).join("active/vesta").canonicalize()? != std::env::current_exe()? {
+        return Err("active release differs from running simulator".into());
+    }
+    let version = std::fs::read_to_string(Path::new(&store).join("active/firmware.version"))?;
+    let mut fields = version.split('.');
+    let mut result = [0u8; 3];
+    for octet in &mut result {
+        *octet = fields
+            .next()
+            .ok_or("missing firmware version octet")?
+            .parse()?;
+    }
+    if fields.next().is_some() {
+        return Err("excess firmware version octets".into());
+    }
+    Ok(Some(result))
+}
+
+fn read_pin(path: &Path) -> Result<vesta_ccid::ReaderPin, Error> {
+    use std::{fs::File, io::Read, os::unix::fs::PermissionsExt};
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("reader PIN requires a private regular file".into());
+    }
+    let mut digits = zeroize::Zeroizing::new(Vec::with_capacity(10));
+    file.take(10).read_to_end(&mut digits)?;
+    Ok(vesta_ccid::ReaderPin::new(
+        digits.strip_suffix(b"\n").unwrap_or(&digits),
+    )?)
 }
 
 #[cfg(test)]
@@ -91,6 +142,7 @@ mod tests {
         };
         for args in [
             &[][..],
+            &["--ecat-endpoint", "client.tsv"],
             &["--identity-dir", "dir", "--smdp-address", "peer"],
             &[
                 "--trusted-ci",
@@ -108,6 +160,8 @@ mod tests {
         for args in [
             &["--listen-address", "other"][..],
             &["dir", "peer"],
+            &["--ecat-endpoint"],
+            &["--ecat-endpoint", "a", "--ecat-endpoint", "b"],
             &["--identity-dir", "dir"],
             &["--trusted-ci"],
             &["--smdp-address", "peer"],

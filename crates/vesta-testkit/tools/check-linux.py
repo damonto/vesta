@@ -36,7 +36,9 @@ def wait_for_listener(process, port, timeout, service):
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f'{service} exited before listening on {HOST}:{port}')
-        with suppress(FileNotFoundError, ProcessLookupError):
+        # During execve, /proc/<pid>/fd can briefly deny access. Retry
+        # without relaxing the child socket ownership check.
+        with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
             sockets = set()
             for fd in (proc / 'fd').iterdir():
                 with suppress(FileNotFoundError):
@@ -620,7 +622,9 @@ def main():
             if order == 'controlled-initial-ssd-keys' and phase == 'reopen':
                 with closing(sqlite3.connect(db)) as observer:
                     def allocation():
-                        return observer.execute('SELECT bytes FROM scp03_allocations').fetchall()
+                        return observer.execute(
+                            'SELECT sum(bytes) FROM scp03_domain_allocations GROUP BY iccid'
+                        ).fetchall()
                     if allocation() != [(120,)]:
                         raise RuntimeError('incorrect NVM charge for two initial key sets')
                     observer.execute(

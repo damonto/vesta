@@ -510,6 +510,7 @@ fn verify_umts(
     autn: &[u8],
     out: &Outputs,
     csim: bool,
+    enhanced: bool,
 ) -> Result<Option<Vec<u8>>> {
     let test = matches!(cfg.algorithm, Algorithm::Test { .. });
     let use_ak = test || cfg.options & 1 == 0;
@@ -531,11 +532,14 @@ fn verify_umts(
         } else {
             vec![0xdc, (last.len() + mac_s.len()) as u8]
         };
-        ret.extend(
-            last.iter()
-                .zip(out.ak_star)
-                .map(|(s, ak)| s ^ if use_ak { ak } else { 0 }),
-        );
+        let ak = if !use_ak {
+            [0; 6]
+        } else if enhanced && !test {
+            cfg.algorithm.enhanced_ak(rand, &mac_s)?
+        } else {
+            out.ak_star
+        };
+        ret.extend(last.iter().zip(ak).map(|(s, ak)| s ^ ak));
         ret.extend(mac_s);
         return Ok(Some(ret));
     }
@@ -685,7 +689,14 @@ pub(crate) fn run_aka(
     } else {
         autn
     };
-    if let Some(response) = verify_umts(&mut cfg, rand, autn, &out, csim)? {
+    // TS 31.102 §4.2.114: read EF.eAKA for the selected USIM, including OTA updates.
+    let enhanced = is_usim
+        && profile
+            .image
+            .application_content(aid, 0x6f01)
+            .and_then(|file| file.first())
+            .is_some_and(|flags| flags & 1 != 0);
+    if let Some(response) = verify_umts(&mut cfg, rand, autn, &out, csim, enhanced)? {
         return Ok(response);
     }
     if !matches!(cfg.algorithm, Algorithm::Test { .. }) {

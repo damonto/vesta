@@ -2,7 +2,14 @@
 use md5::Md5;
 use ripemd::Ripemd160;
 use sha1::Sha1;
-use sha2::{digest::DynDigest, Sha224, Sha256, Sha384, Sha512};
+use sha2::{
+    digest::{
+        block_buffer::EagerBuffer,
+        consts::{U128, U64},
+        DynDigest,
+    },
+    Sha224, Sha256, Sha384, Sha512,
+};
 use sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512};
 use sm3::Sm3;
 
@@ -44,44 +51,106 @@ digest_algorithms! {
     12 => Sm3,
 }
 
-/// Chaining value and processed byte count supplied to setInitialDigest.
-pub(crate) struct InitialSha256 {
-    words: [u32; 8],
-    bytes: u64,
+/// SHA-224 and SHA-384 retain all eight intermediate words until finalization.
+/// Each width uses the same block buffering and padding as its full-size variant.
+pub(crate) enum InitialDigest {
+    Small {
+        words: [u32; 8],
+        bytes: u64,
+        pending: EagerBuffer<U64>,
+    },
+    Large {
+        words: [u64; 8],
+        bytes: u128,
+        pending: EagerBuffer<U128>,
+    },
 }
 
-impl InitialSha256 {
-    pub(super) fn new(hash: &[u8], length: &[u8]) -> Option<Self> {
-        let hash: &[u8; 32] = hash.try_into().ok()?;
-        let bytes = length
-            .iter()
-            .try_fold(0u64, |n, &b| n.checked_mul(256)?.checked_add(u64::from(b)))?;
-        if bytes == 0 || bytes % 64 != 0 || bytes > u64::MAX / 8 {
+impl InitialDigest {
+    pub(super) fn new(algorithm: i16, hash: &[u8], length: &[u8]) -> Option<Self> {
+        let bytes = length.iter().try_fold(0u128, |n, &b| {
+            n.checked_mul(256)?.checked_add(u128::from(b))
+        })?;
+        if bytes == 0 {
             return None;
         }
-        Some(Self {
-            words: core::array::from_fn(|i| u32::from_be_bytes(hash.as_chunks::<4>().0[i])),
-            bytes,
-        })
+        match algorithm {
+            4 | 7 if bytes % 64 == 0 && bytes <= u128::from(u64::MAX / 8) => {
+                let hash: &[u8; 32] = hash.try_into().ok()?;
+                Some(Self::Small {
+                    words: core::array::from_fn(|i| u32::from_be_bytes(hash.as_chunks::<4>().0[i])),
+                    bytes: bytes as u64,
+                    pending: EagerBuffer::default(),
+                })
+            }
+            5 | 6 if bytes % 128 == 0 && bytes <= u128::MAX / 8 => {
+                let hash: &[u8; 64] = hash.try_into().ok()?;
+                Some(Self::Large {
+                    words: core::array::from_fn(|i| u64::from_be_bytes(hash.as_chunks::<8>().0[i])),
+                    bytes,
+                    pending: EagerBuffer::default(),
+                })
+            }
+            _ => None,
+        }
     }
 
-    pub(super) fn finish(&self, suffix: &[u8]) -> Option<[u8; 32]> {
-        use sha2::digest::{block_buffer::EagerBuffer, consts::U64};
-        let bits = self
-            .bytes
-            .checked_add(suffix.len() as u64)?
-            .checked_mul(8)?;
-        let mut words = self.words;
-        let mut buffer = EagerBuffer::<U64>::default();
-        buffer.digest_blocks(suffix, |blocks| sha2::compress256(&mut words, blocks));
-        buffer.len64_padding_be(bits, |block| {
-            sha2::compress256(&mut words, core::slice::from_ref(block));
-        });
-        let mut digest = [0; 32];
-        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            *out = word.to_be_bytes();
+    pub(super) fn update(&mut self, input: &[u8]) -> Option<()> {
+        // Check the total bit length before changing the chaining value.
+        match self {
+            Self::Small {
+                words,
+                bytes,
+                pending,
+            } => {
+                let total = bytes.checked_add(input.len() as u64)?;
+                total.checked_mul(8)?;
+                pending.digest_blocks(input, |blocks| sha2::compress256(words, blocks));
+                *bytes = total;
+            }
+            Self::Large {
+                words,
+                bytes,
+                pending,
+            } => {
+                let total = bytes.checked_add(input.len() as u128)?;
+                total.checked_mul(8)?;
+                pending.digest_blocks(input, |blocks| sha2::compress512(words, blocks));
+                *bytes = total;
+            }
         }
-        Some(digest)
+        Some(())
+    }
+
+    pub(super) fn finish(&mut self, suffix: &[u8], digest: &mut [u8]) -> Option<()> {
+        self.update(suffix)?;
+        match self {
+            Self::Small {
+                words,
+                bytes,
+                pending,
+            } => {
+                pending.len64_padding_be(*bytes * 8, |block| {
+                    sha2::compress256(words, core::slice::from_ref(block));
+                });
+                for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                    *out = word.to_be_bytes();
+                }
+            }
+            Self::Large {
+                words,
+                bytes,
+                pending,
+            } => {
+                pending.len128_padding_be(*bytes * 8, |block| {
+                    sha2::compress512(words, core::slice::from_ref(block));
+                });
+                for (out, word) in digest.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+                    *out = word.to_be_bytes();
+                }
+            }
+        }
+        Some(())
     }
 }
 

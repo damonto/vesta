@@ -50,6 +50,7 @@ mod poll;
 pub(super) use poll::Polling;
 
 mod ecat;
+pub(crate) use ecat::secure::Endpoint;
 pub use ecat::EcatClient;
 
 mod event_list;
@@ -347,6 +348,8 @@ impl ApplicationDirectory {
 pub(crate) enum SystemCommand {
     Applet(proactive::Pending),
     EcatEnd(u8),
+    EcatClose(u8),
+    EcatSetup(alloc::boxed::Box<ecat::secure::Handshake>),
     EcatEvents(u8, event_list::Events),
     CatTp(Vec<u8>),
     GbaRefresh(Vec<u8>),
@@ -403,9 +406,11 @@ impl Card {
         if let Some(kind) = self.pending_pairing_kind() {
             return kind.command().len();
         }
-        match &self.port.system_command {
+        let length = match &self.port.system_command {
+            Some(SystemCommand::EcatSetup(request)) => request.command.len(),
             Some(SystemCommand::Applet(pending)) => pending.command.len(),
             Some(SystemCommand::EcatEnd(id)) => ecat::end_command(*id).len(),
+            Some(SystemCommand::EcatClose(id)) => ecat::close_command(*id).len(),
             Some(SystemCommand::EcatEvents(_, events)) => 9 + events.len(),
             Some(SystemCommand::TerminalLaunch(launch)) => launch.command.len(),
             Some(SystemCommand::Menu(menu)) => menu.command.len(),
@@ -422,7 +427,11 @@ impl Card {
             ) => command.len(),
             Some(SystemCommand::LsiRequest(_) | SystemCommand::MetadataLsi(_)) => REFRESH.len() + 3,
             None => REFRESH.len(),
-        }
+        };
+        self.port
+            .system_command
+            .as_ref()
+            .map_or(length, |c| self.secured_command_length(c, length))
     }
 
     pub(crate) fn ussd_application(&self) -> Option<&[u8]> {
@@ -888,9 +897,11 @@ impl Card {
                 if let Some(kind) = pairing {
                     return Ok(kind.command().to_vec());
                 }
-                Ok(match &self.port.system_command {
+                let bytes = match &self.port.system_command {
+                    Some(SystemCommand::EcatSetup(request)) => request.command.clone(),
                     Some(SystemCommand::Applet(pending)) => pending.command.clone(),
                     Some(SystemCommand::EcatEnd(id)) => ecat::end_command(*id).to_vec(),
+                    Some(SystemCommand::EcatClose(id)) => ecat::close_command(*id).to_vec(),
                     Some(SystemCommand::EcatEvents(id, events)) => {
                         ecat::event_list_command(*id, *events)
                     }
@@ -919,6 +930,11 @@ impl Card {
                         }
                         command
                     }
+                };
+                self.protect_command(bytes).inspect_err(|_| {
+                    // Reject a command that cannot fit or cannot be protected.
+                    // Unwind applet continuations as for a missing reply.
+                    let _ = self.finish_terminal_response(&[], rsp);
                 })
             }
             0x14 => self.terminal_response(c, rsp),
@@ -928,7 +944,9 @@ impl Card {
                 if c.data.first() != Some(&0xdc) {
                     self.port.terminal_apps.cancel_pending();
                 }
-                self.receive_envelope(c, rsp, status)
+                let result = self.receive_envelope(c, rsp, status);
+                self.retire_expired_ecat_channel();
+                result
             }
             _ => Err(Sw(0x6d00)),
         }
@@ -974,6 +992,12 @@ impl Card {
     }
 
     fn finish_terminal_response(&mut self, data: &[u8], rsp: &mut impl CardBackend) -> Result<()> {
+        let result = self.apply_terminal_response(data, rsp);
+        self.retire_expired_ecat_channel();
+        result
+    }
+
+    fn apply_terminal_response(&mut self, data: &[u8], rsp: &mut impl CardBackend) -> Result<()> {
         // A received but unintelligible TERMINAL RESPONSE ends the proactive
         // transaction (§6.10.1). Keep the old profile active on that path.
         self.port.fetched = false;
@@ -989,7 +1013,29 @@ impl Card {
             return Ok(());
         }
         if let Some(command) = self.port.system_command.take() {
+            let unwrapped = self.unprotect_response(&command, data);
+            let data = match &unwrapped {
+                Some(Ok(bytes)) => bytes.as_slice(),
+                Some(Err(sw)) => {
+                    // Unwind suspended operations as for a missing response.
+                    // Preserve the authentication error on the wire.
+                    let result = match command {
+                        SystemCommand::Applet(pending) => self.resume_proactive(pending, &[], rsp),
+                        SystemCommand::TerminalLaunch(launch) => {
+                            self.terminal_launch_response(launch, &[])
+                        }
+                        _ => Ok(()),
+                    };
+                    return match result {
+                        Ok(()) | Err(Sw::DATA) => Err(*sw),
+                        other => other,
+                    };
+                }
+                None => data,
+            };
             match command {
+                SystemCommand::EcatSetup(request) => self.finish_setup(*request, data, rsp)?,
+                SystemCommand::EcatClose(id) => self.finish_ecat_close(id, data)?,
                 SystemCommand::Applet(pending) => self.resume_proactive(pending, data, rsp)?,
                 SystemCommand::EcatEnd(id) => {
                     if command_performed(data, 0x73, 0)? {

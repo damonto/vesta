@@ -641,3 +641,49 @@ fn abort_takes_precedence_over_command_length_for_its_slot() {
     let reply = reader.exchange(&message(0x72, 0, 9, &[])).unwrap();
     assert_eq!(reply[7..9], [1, 0]);
 }
+
+#[test]
+fn escape_version_and_uicc_pin_verification_use_reader_configuration() {
+    struct VerifyCard;
+    impl ReaderCard for VerifyCard {
+        fn power_on(&mut self) -> Vec<u8> {
+            vec![0x3b, 0]
+        }
+        fn power_off(&mut self) {}
+        fn transmit(&mut self, apdu: &[u8]) -> Vec<u8> {
+            assert_eq!(
+                apdu,
+                &[0, 0x20, 0, 1, 8, 49, 50, 51, 52, 255, 255, 255, 255]
+            );
+            vec![0x90, 0]
+        }
+    }
+    let mut reader = Reader::new(VerifyCard);
+    let version = reader.exchange(&message(0x6b, 0, 7, &[0])).unwrap();
+    assert_eq!(version[0], 0x83);
+    assert_eq!(&version[5..10], &[0, 7, 1, 0, 0]);
+    assert_eq!(&version[10..], env!("CARGO_PKG_VERSION").as_bytes());
+    reader.exchange(&message(0x62, 0, 0, &[])).unwrap();
+    let mut data = vec![
+        0, 0, 2, 8, 0, 8, 4, 3, 0xff, 0, 0, 0, 0, 0, 0, 0, 0x20, 0, 1, 8,
+    ];
+    data.extend([255; 8]);
+    let frame = message(0x69, 0, 8, &data);
+    assert_eq!(&reader.exchange(&frame).unwrap()[7..10], &[0x40, 0, 0]);
+    reader.pin = Some(Arc::new(ReaderPin::new(b"1234").unwrap()));
+    assert_eq!(
+        &reader.exchange(&frame).unwrap()[5..],
+        &[0, 8, 0, 0, 0, 0x90, 0]
+    );
+    data[15] = 0x80;
+    assert_eq!(
+        &reader.exchange(&message(0x69, 0, 9, &data)).unwrap()[7..10],
+        &[0x40, 1, 0]
+    );
+    data[15] = 0;
+    data[16] = 0xb0;
+    assert_eq!(
+        &reader.exchange(&message(0x69, 0, 9, &data)).unwrap()[7..10],
+        &[0x40, 1, 0]
+    );
+}

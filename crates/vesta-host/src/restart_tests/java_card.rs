@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn global_service_changes_commit_with_the_applet_snapshot() {
+    let base = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.5-v3.der");
+    let (prefix, end) = base.split_at(base.len() - 10);
+    let mut upp = prefix.to_vec();
+    upp.extend(include_bytes!(
+        "../../../vesta-profile/tests/fixtures/global-provider.der"
+    ));
+    upp.extend(end);
+    let path = database_with_upp("global-service", &upp, None);
+    let mut host = open_ota_terminal(&path, None);
+    applet_trace(&mut host, "00A4040C07F0371711220101 9000\n80010211 9000");
+    drop(host);
+    let mut host = open_ota_terminal(&path, None);
+    applet_trace(
+        &mut host,
+        "00A4040C07F0371711220102 9000\n80040211 9000\n00A4040C07F0371711220101 9000",
+    );
+    host.db.execute_batch("CREATE TEMP TRIGGER full_storage BEFORE INSERT ON applet_fields BEGIN SELECT RAISE(ABORT,'full storage'); END").unwrap();
+    applet_trace(&mut host, "80020211 6581");
+    drop(host);
+    let mut host = open_ota_terminal(&path, None);
+    applet_trace(&mut host, "00A4040C07F0371711220102 9000\n80040211 9000");
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn persisted_instance_reservations_keep_the_port_layout_and_both_budgets() {
     let mut upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.7.11-v3.der").to_vec();
     let pos = upp

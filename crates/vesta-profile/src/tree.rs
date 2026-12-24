@@ -155,6 +155,7 @@ pub struct AppletFiles<'a> {
     install_structure: core::cell::RefCell<Option<(Vec<InstalledFile>, Vec<Directory>)>>,
     provisioning: &'a [ProvisioningRecord],
     domain_states: Option<&'a BTreeMap<u16, u8>>,
+    domain_records: Option<[&'a BTreeMap<Vec<u8>, Vec<u8>>; 2]>,
     iccid: [u8; 10],
 }
 
@@ -174,6 +175,7 @@ struct InstallPeerState {
     array_graphs: Vec<crate::jcvm::package_arrays::ArrayPromotion>,
     object_promotions: Vec<crate::jcvm::package_graph::Promotion>,
     promotions: Vec<(usize, crate::Weak<i16>)>,
+    service_names: BTreeMap<u16, bool>,
     content_state: Option<u8>,
     arrays: BTreeMap<(usize, usize), crate::jcvm::package_arrays::ElementUndo>,
     fields: BTreeMap<(Option<usize>, usize), i16>,
@@ -290,6 +292,7 @@ impl<'a> AppletFiles<'a> {
             provisioning,
             iccid,
             domain_states: None,
+            domain_records: None,
             before_install: None,
             applets: &[],
         }
@@ -314,6 +317,16 @@ impl<'a> AppletFiles<'a> {
                 );
             }
             for (peer, state) in self.install_peers.take() {
+                if !state.service_names.is_empty() {
+                    let app = &peers[peer];
+                    let entry = app
+                        .global_services()
+                        .expect("journaled Global Service owner");
+                    for (name, present) in state.service_names {
+                        entry.restore_name(name, present);
+                    }
+                    app.dirty.set(state.dirty);
+                }
                 if let Some(value) = state.content_state {
                     peers[peer]
                         .content_state
@@ -416,6 +429,7 @@ mod sealed {
             id: crate::Weak<i16>,
             dirty: bool,
         );
+        fn before_peer_service_name(&self, owner: usize, name: u16, present: bool, dirty: bool);
         fn before_peer_content_state(&self, owner: usize, state: u8, dirty: bool);
         fn before_peer_suci(
             &self,
@@ -467,6 +481,7 @@ pub trait WritableFiles: sealed::Sealed {
         &self,
         aid: Option<&[u8]>,
     ) -> Option<crate::security_domain::SecurityDomain<'_>>;
+    fn scp11_domain(&self, aid: Option<&[u8]>) -> Option<crate::security_domain::Scp11Domain<'_>>;
     fn file_growth(&self) -> Option<u32>;
     fn before_write(&self, index: usize, file: &InstalledFile);
     fn borrow_files(&self) -> MutableFiles<'_>;
@@ -576,6 +591,21 @@ impl sealed::Sealed for AppletFiles<'_> {
                 ..Default::default()
             });
             state.promotions.push((slot, id));
+        }
+    }
+
+    fn before_peer_service_name(&self, owner: usize, name: u16, present: bool, dirty: bool) {
+        if self.before_install.is_some() {
+            self.install_peers
+                .borrow_mut()
+                .entry(owner)
+                .or_insert_with(|| InstallPeerState {
+                    dirty,
+                    ..Default::default()
+                })
+                .service_names
+                .entry(name)
+                .or_insert(present);
         }
     }
 
@@ -722,6 +752,18 @@ impl WritableFiles for AppletFiles<'_> {
     ) -> Option<crate::security_domain::SecurityDomain<'_>> {
         crate::security_domain::registry(self.provisioning, self.domain_states?)
             .find(|sd| aid.is_none_or(|name| name == sd.aid))
+    }
+    fn scp11_domain(&self, aid: Option<&[u8]>) -> Option<crate::security_domain::Scp11Domain<'_>> {
+        let sd = self.associated_domain(aid)?;
+        let records = self
+            .domain_records?
+            .map(|objects| objects.get(sd.aid).map_or(&[][..], Vec::as_slice));
+        Some(crate::security_domain::Scp11Domain {
+            sd,
+            application: None,
+            iccid: crate::swap_iccid_nibbles(self.iccid),
+            records,
+        })
     }
     fn file_growth(&self) -> Option<u32> {
         self.files
@@ -1152,6 +1194,7 @@ impl InstalledProfile {
             self.iccid,
         );
         files.domain_states = Some(&self.registry_states);
+        files.domain_records = Some([&self.domain_process_data, &self.domain_objects]);
         files.applets = &self.applets;
         (&self.applets, files)
     }
@@ -1980,6 +2023,7 @@ mod tests {
             removed_applet_fields: Vec::new(),
             removed_package_fields: Vec::new(),
             removed_gp: Vec::new(),
+            reclaimed_load_bytes: 0,
             pending_gp: Vec::new(),
             entropy: None,
             packages: Vec::new(),

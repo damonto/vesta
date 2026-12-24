@@ -7,7 +7,7 @@ mod security_domain;
 
 pub use csim::CsimBackend;
 pub use messaging::MessagingBackend;
-pub use network::NetworkBackend;
+pub use network::{EapSimReauth, EapSimState, NetworkBackend};
 pub use provisioning::RspBackend;
 pub use security_domain::SecurityDomainBackend;
 

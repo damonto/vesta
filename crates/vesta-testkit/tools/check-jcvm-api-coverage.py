@@ -11,7 +11,10 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[3]
 REFS = ROOT / "crates/vesta-testkit/fixtures/standards"
-FIXTURES = ROOT / "crates/vesta-testkit/fixtures/javacard"
+FIXTURES = (
+    ROOT / "crates/vesta-testkit/fixtures/javacard",
+    ROOT / "crates/vesta-profile/tests/fixtures",
+)
 REPORT = ROOT / "docs/design/jcvm-api-coverage.md"
 ORACLE_SPEC = "java_card_kit-classic-3_0_5-ga-spec-doc-b33-03_jun_2015.zip"
 # api_export_files_3.0.5 shipped with the Classic development kit.
@@ -253,7 +256,7 @@ def cap_calls(block):
 def check(sdk):
     classes, exports = inventory(sdk)
     hits = defaultdict(set)
-    fixtures = sorted(FIXTURES.rglob("*.der"))
+    fixtures = sorted(path for root in FIXTURES for path in root.rglob("*.der"))
     for path in fixtures:
         try:
             blocks = list(load_blocks(path.read_bytes()))

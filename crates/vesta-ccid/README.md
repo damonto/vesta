@@ -57,3 +57,17 @@ When a T=0 case 4 ENVELOPE has no response data and a proactive command is pendi
 For a long-running XfrBlock, the software ICC executes the APDU once on its card thread. The USB/IP receiver continues accepting host transfers. The reader sends intermediate DataBlocks with the original slot and sequence number, command status 2 and a waiting-time multiplier of two. The timer uses the active T=0 work waiting time or T=1 block waiting time. A host that reports zero in the T=0 waiting-integer field retains the positive contact timing from the ATR. [CCID 1.1 §§3.2.2 and 6.2.6](https://www.usb.org/sites/default/files/DWG_Smart-Card_CCID_Rev110.pdf)
 
 ABORT and SET_INTERFACE retire an outstanding transfer. Reusing its CCID sequence number starts a distinct transfer. The card receives a delivery callback when the final bulk IN read successfully returns the response. A Linux USB/IP read marked URB_SHORT_NOT_OK reports EREMOTEIO and its actual data when short. If that read finishes an APDU response, the reader reports it as abandoned. Dropping a queued command cancels its execution. A card operation already in progress finishes in order, and the reader discards its retired response. [USB/IP session](src/usbip/session.rs)
+
+### Annex J reader commands on Linux
+
+Send manufacturer Escape payload `00` to read the Vesta reader version as ASCII. For a software PIN pad, pass `--reader-pin-file FILE` to `vesta serve`. Supply 4–8 disposable test PIN digits, optionally followed by a newline, in an owner-only regular file. The reader advertises CCID PIN verification when configured. Use it with a trusted test Profile and client.
+
+PC_to_RDR_Secure supports the UICC VERIFY command with an eight-byte, FF-padded ASCII PIN field as in CCID 1.1 §8.1.5. The host submits the APDU template and the reader supplies the PIN locally. Check the returned card status word to determine the result.
+
+The [USB/IP PIN test](../vesta-testkit/tools/check-ccid-pin.py) reads the USB descriptor with and without a PIN file and checks that a successful VERIFY restores the public TS.48 USIM's PIN2 retry counter. Run it with a [prepared fixture lab](../../README.md#run-all-tests-with-public-fixtures).
+
+```sh
+python3 crates/vesta-testkit/tools/check-ccid-pin.py --vesta target/debug/vesta --lab "$VESTA_TEST_LAB"
+```
+
+Add `--pcsc` to exercise the system pcscd and libccid through a temporary Linux VHCI attachment. The test selects the newly enumerated Vesta reader, requests its Part 10 features and verifies PIN2 using `FEATURE_VERIFY_PIN_DIRECT`. It requires pyscard and the local USB/IP attachment permissions used by the Linux integration tests.

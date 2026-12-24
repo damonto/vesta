@@ -44,7 +44,7 @@ def read_exact(conn, length):
     return bytes(value)
 
 
-def open_reader(conn):
+def open_usbip(conn):
     conn.settimeout(20)
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     conn.sendall(struct.pack('!HHI32s', 0x111, 0x8003, 0, b'1-1'))
@@ -66,19 +66,29 @@ def open_reader(conn):
 
     submit(0, 0, 0, bytes.fromhex('0009010000000000'))
 
-    def ccid(operation, payload):
+    def ccid(operation, payload, *, status_error=(0, 0)):
         seq = next(commands) % 256
         frame = struct.pack('<BIBB3x', operation, len(payload), 0, seq) + payload
         submit(0, 1, len(frame), data=frame)
         while True:
             packet = submit(1, 2, 4096)
             tag, length, slot, response_seq, status, error, _ = struct.unpack('<BIBBBBB', packet[:10])
-            assert (tag, slot, response_seq, length) == (0x80, 0, seq, len(packet) - 10)
+            expected_tag = 0x83 if operation == 0x6b else 0x80
+            assert (tag, slot, response_seq, length) == (expected_tag, 0, seq, len(packet) - 10)
             if status & 0xC0 == 0x80:
                 continue
-            assert (status, error) == (0, 0)
+            assert (status, error) == status_error, (status, error)
             return packet[10:]
 
+    return submit, ccid
+
+
+def open_reader(conn):
+    _, ccid = open_usbip(conn)
+    return apdu_reader(ccid)
+
+
+def apdu_reader(ccid):
     assert ccid(0x62, b'')
 
     def send(apdu, expected=0x9000):
@@ -90,9 +100,11 @@ def open_reader(conn):
             data.extend(reply[:-2])
         if expected is None:
             return bytes(data) + reply[-2:]
-        assert int.from_bytes(reply[-2:], 'big') == expected, (apdu[:4].hex(), reply[-2:].hex())
+        accepted = (expected,) if isinstance(expected, int) else expected
+        assert int.from_bytes(reply[-2:], 'big') in accepted, (apdu[:4].hex(), reply[-2:].hex())
         return bytes(data)
 
+    send.power_on = lambda: ccid(0x62, b'')
     return send
 
 
@@ -105,8 +117,9 @@ def free_port():
 @contextmanager
 def card_reader(vesta, db, lab, linux, address='localhost'):
     port = free_port()
+    trust = ['--trusted-ci'] if address is None else ['--smdp-address', address]
     with subprocess.Popen([vesta, 'serve', db, '--listen-address', f'{LOOPBACK}:{port}',
-                           '--identity-dir', lab / 'identity', '--smdp-address', address],
+                           '--identity-dir', lab / 'identity', *trust],
                           stdout=subprocess.DEVNULL) as proc:
         try:
             linux['wait_for_listener'](proc, port, 15, 'software card')
@@ -351,6 +364,8 @@ def main():
     parser.add_argument('--vesta', type=Path, required=True, help='software card executable')
     parser.add_argument('--smdpp', type=Path, required=True, help='independent pySim osmo-smdpp.py')
     parser.add_argument('--case', action='append', help='limit the run to these Annex K numbers')
+    parser.add_argument('--require-procedure', action='store_true',
+                        help='exit nonzero if an installation outcome differs from the published procedure')
     matrix = parser.add_mutually_exclusive_group()
     matrix.add_argument('--v3', action='store_true', help='run the listed additional-version v3 orders')
     matrix.add_argument('--csim-controls', action='store_true', help='run the four v3 CSIM orders with distinct PE identifiers')
@@ -402,7 +417,8 @@ def main():
     if 'procedure_installation' in rows[0]:
         summary += f' ({mismatches} procedure mismatches)'
     print(summary)
+    return int(args.require_procedure and mismatches != 0)
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

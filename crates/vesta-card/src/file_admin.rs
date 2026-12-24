@@ -212,6 +212,9 @@ impl Card {
                 ch.pending.clear();
             }
         }
+        if command.ins == 0xe6 {
+            self.reconcile_ecat_endpoint();
+        }
         Ok(Vec::new())
     }
 
@@ -372,7 +375,13 @@ impl Card {
                 .directory(&target)
                 .filter(|dir| file.is_none() && dir.is_application());
             if adf.is_some_and(|dir| {
-                !files::adf_released(self.port.channels.file_contexts(), Some(i), dir)
+                !files::adf_released(
+                    self.port.channels.file_contexts(),
+                    Some(i),
+                    self.port
+                        .busy_ecat_aid(self.ecat_endpoint.as_ref(), profile),
+                    dir,
+                )
             }) {
                 return Err(Sw(0x6900));
             }
@@ -402,6 +411,9 @@ impl Card {
             (parent_after_delete, None, None)
         };
         quota.settle(profile, &mut self.free_nvm_bytes);
+        if command.ins == 0xe4 && directory.is_some() {
+            self.reconcile_ecat_endpoint();
+        }
         let channel = self.port.channels[i].as_mut().ok_or(Sw::CONDITIONS)?;
         if let Some(path) = directory {
             channel.directory = path;

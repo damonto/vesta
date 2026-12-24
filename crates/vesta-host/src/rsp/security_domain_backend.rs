@@ -33,6 +33,35 @@ impl vesta_card::SecurityDomainBackend for Handler<'_> {
         self.storage_result(sql(result))
     }
 
+    fn start_domain_scp11(
+        &mut self,
+        domain: &vesta_profile::security_domain::Scp11Domain<'_>,
+        reference: [u8; 2],
+        verified: Option<&[u8]>,
+        request: &[u8],
+    ) -> Result<(vesta_card::AraSession, Vec<u8>)> {
+        let result = super::scp11::start(self.db, domain, reference, verified, request);
+        self.storage_result(result)
+    }
+
+    fn verify_scp11_certificate(
+        &mut self,
+        domain: &vesta_profile::security_domain::Scp11Domain<'_>,
+        reference: [u8; 2],
+        previous: Option<&[u8]>,
+        certificate: &[u8],
+        last: bool,
+    ) -> Result<Vec<u8>> {
+        let result =
+            super::scp11_cert::verify(self.db, domain, reference, previous, certificate, last);
+        self.storage_result(result)
+    }
+
+    fn invalidate_scp11_peer(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<()> {
+        let result = super::scp11_cert::invalidate(self.db, iccid, aid);
+        self.storage_result(result)
+    }
+
     fn verify_public_token(
         &mut self,
         key: vesta_profile::security_domain::DapPublicKey<'_>,
@@ -185,9 +214,9 @@ impl vesta_card::SecurityDomainBackend for Handler<'_> {
         let allocated = self
             .db
             .execute(
-                "INSERT INTO scp03_allocations(iccid,bytes) VALUES(?1,?2)
-             ON CONFLICT(iccid) DO UPDATE SET bytes=bytes+excluded.bytes",
-                params![iccid, charge],
+                "INSERT INTO scp03_domain_allocations(iccid,aid,bytes) VALUES(?1,?2,?3)
+             ON CONFLICT(iccid,aid) DO UPDATE SET bytes=bytes+excluded.bytes",
+                params![iccid, aid, charge],
             )
             .and_then(crate::schema::expect_one);
         self.storage_result(sql(allocated))?;

@@ -81,12 +81,12 @@ pub(crate) fn load(
         .map_err(|_| "invalid stored port count")?;
     card.set_rat(factory_rat(db)?)
         .map_err(|_| "SGP.22 forbids a PPR1 authorisation rule on a MEP card")?;
-    // SGP.22 §4.3 selects the TCA 3.2 UICCCapability definition here.
+    // SGP.22 §4.3 selects the TCA 3.3.1 UICCCapability definition here.
     card.set_uicc_capabilities([
         0x7f, // USIM, ISIM, CSIM, Milenage, CAVE, TUAK-128/256
         0xba, // USIM test algorithm, USIM/ISIM GBA, USIM MBMS and Java Card
         0xff, // Multiple NAAs, BER-TLV EFs, DF links, CAT-TP, GET IDENTITY, ECIES A
-        0xe0, // ECIES B, SUCICalculator and DNS resolution
+        0xff, // ECIES B, SUCI, DNS, SCP11a/c, BF20, S16, enhanced AKA and IoT minimal
     ])
     .map_err(|_| "invalid platform UICC capability bits")?;
     let mut roots = db.prepare("SELECT address FROM root_discovery ORDER BY position")?;
@@ -143,9 +143,13 @@ pub(super) fn apply_identity(card: &mut Card, id: &Identity) -> Result<(), Error
                 .push((kid, cn.data().to_string()?));
         }
     }
-    card.signed_smds = id.servers.signed_discovery();
-    card.crl_stapling = true;
-    card.v3_server_chain = id.servers.has_v3_chain();
+    if id.eap.configured() {
+        let mut bits = card.uicc_capabilities();
+        bits[1] |= 0x04; // TCA eapClient(13)
+        card.set_uicc_capabilities(bits)
+            .map_err(|_| "invalid EAP capability")?;
+    }
+    card.push_registration = id.servers.signed_discovery();
     card.remote_profile_management = true;
     card.encrypted_device_change = true;
     for credential in id.signers.iter() {

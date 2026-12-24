@@ -1,5 +1,7 @@
 //! SAIP PE-SecurityDomain. Registry metadata and key lookup borrow the
 //! installed PE so that a second long-lived copy of its keys is unnecessary.
+mod ca_kloc;
+pub use ca_kloc::{Scp11Dek, Scp11Domain};
 mod load_security;
 mod management_signature;
 pub use load_security::{load_hash_matches, DapPublicKey};
@@ -293,7 +295,7 @@ impl<'a> SecurityDomain<'a> {
             7
         };
         let parameters = required(&mut instance, 0xc9)?;
-        let (_, provider) = crate::application::split_profile_provider(instance)?;
+        let (instance, provider) = crate::application::split_profile_provider(instance)?;
         let mut list = |input: &mut &'a [u8], tag| -> Result<&'a [u8]> {
             let start = *input;
             let entries = required(input, tag)?;
@@ -366,13 +368,10 @@ impl<'a> SecurityDomain<'a> {
         while !options.is_empty() {
             let (tag, value) = take(&mut options)?;
             if tag == 0x30 {
-                if options.first() == Some(&0xb0) {
-                    required(&mut options, 0xb0)?;
-                }
                 if !options.is_empty() {
                     return Err(Error::Encoding);
                 }
-                return objects::process_data_objects(value, issuer).map(Some);
+                return objects::process_data_objects(value, issuer, self).map(Some);
             }
         }
         Ok(None)
@@ -888,6 +887,8 @@ impl<'a> SecurityDomain<'a> {
             if let (0x81, [scp, option]) = take(&mut parameters)? {
                 match (*scp, *option) {
                     (3, 0 | 1 | 0x20 | 0x21 | 0x60 | 0x61) | (0x80, 0) => visit(*scp, *option),
+                    // GP Amendment F v1.3 §4.2. Advertise the implemented a/c variants.
+                    (0x11, bits) if bits & 0x80 == 0 && bits & 0x11 != 0 => visit(0x11, bits & !2),
                     (0x81, bits) if bits & 12 != 0 && bits & !15 == 0 => visit(0x81, bits & 12),
                     _ => (),
                 }
@@ -990,10 +991,17 @@ pub const IMPLICIT_CHANNEL_RECORD: u8 = 0x87;
 pub const EXTRADITE_APPLET_RECORD: u8 = 0xa6;
 /// Install a native supplementary Security Domain through its issuer.
 pub const INSTALL_DOMAIN_RECORD: u8 = 0xab;
+/// Install a native SSD whose creation during SCP11c authorizes subsequent self-deletion.
+pub const SCP11C_INSTALL_DOMAIN_RECORD: u8 = 0x8f;
 /// Transition an installed supplementary Security Domain to SELECTABLE.
 pub const SELECT_DOMAIN_RECORD: u8 = 0xac;
 /// Retire a dynamically installed SSD after earlier journal references have replayed.
 pub const DELETE_DOMAIN_RECORD: u8 = 0xad;
+/// Abort a pending online SSD installation after its lifecycle or keys may have changed.
+pub const ROLLBACK_DOMAIN_RECORD: u8 = 0xaf;
+/// Remove a provisioned or installed supplementary domain during cumulative deletion.
+pub const CUMULATIVE_DOMAIN_RECORD: u8 = 0x8d;
+pub(crate) const CUMULATIVE_LOAD_RECORD: u8 = 0x8e;
 /// INSTALL [for registry update] changes an existing domain grant.
 pub const RESIZE_DOMAIN_GRANT_RECORD: u8 = 0xae;
 /// Move an existing executable load file without moving any of its instances.
@@ -1163,6 +1171,8 @@ pub struct ApplicationSystemParameters<'a> {
     pub implicit: Option<u8>,
     pub quota: MemoryQuota,
     pub sim: Option<&'a [u8]>,
+    /// GP §8.1.3 two-byte service names from the CB install parameter.
+    pub global_services: Option<&'a [[u8; 2]]>,
 }
 
 impl<'a> ApplicationSystemParameters<'a> {
@@ -1179,7 +1189,18 @@ impl<'a> ApplicationSystemParameters<'a> {
                 }
                 (0xcf, [raw]) if params.implicit.is_none() => params.implicit = Some(*raw),
                 (0xca, value) if params.sim.is_none() => params.sim = Some(value),
-                (0xcf | 0xca, _) => return Err(Error::Encoding),
+                (0xcb, value) if params.global_services.is_none() && !value.is_empty() => {
+                    let (names, rest) = value.as_chunks::<2>();
+                    if !rest.is_empty()
+                        || names
+                            .iter()
+                            .any(|[family, _]| matches!(family, 0x80 | 0xff))
+                    {
+                        return Err(Error::Encoding);
+                    }
+                    params.global_services = Some(names);
+                }
+                (0xcf | 0xca | 0xcb, _) => return Err(Error::Encoding),
                 _ => return Err(Error::Unsupported),
             }
         }
@@ -1610,11 +1631,15 @@ mod tests {
     fn process_data_requires_sequential_complete_store_data_blocks() {
         let command =
             |p1, p2, b: &[u8]| field(4, &[&[0x80, 0xe2, p1, p2, b.len() as u8], b].concat());
+        let mut pe = include_bytes!("../../vesta-testkit/fixtures/security-domain.der").as_slice();
+        let mut fields = required(&mut pe, 0xa6).unwrap();
+        required(&mut fields, 0xa0).unwrap();
+        let domain = SecurityDomain::parse(fields).unwrap();
         let first = command(0x10, 0, &[0x42, 2, 1]);
         let last = command(0x90, 1, &[2]);
         let combined = [&first[..], &last[..]].concat();
         assert_eq!(
-            objects::process_data_objects(&combined, false).unwrap(),
+            objects::process_data_objects(&combined, false, &domain).unwrap(),
             [0x42, 2, 1, 2]
         );
         for bad in [
@@ -1626,14 +1651,15 @@ mod tests {
             command(0x90, 0, &[0x42, 2, 1]),
             command(0x88, 0, &[0, 0x70, 5, 0x42, 1, 1]),
             command(0x90, 0, &[0x67, 0]),
+            command(0x90, 0, &[0xa6, 0]),
         ] {
             assert_eq!(
-                objects::process_data_objects(&bad, false),
+                objects::process_data_objects(&bad, false, &domain),
                 Err(Error::Encoding)
             );
         }
         assert_eq!(
-            objects::process_data_objects(&command(0x90, 0, &[0xa6, 0]), false),
+            objects::process_data_objects(&command(0x90, 0, &[0xaa, 0]), false, &domain),
             Err(Error::Unsupported)
         );
     }
