@@ -160,7 +160,7 @@ fn csim_template_revisions_preserve_access_rules_and_replay() {
         personalise(
             &path,
             vesta_card::Eid::EXAMPLE.into_bytes(),
-            crate::personalisation::Personalisation {
+            crate::runtime::personalisation::Personalisation {
                 factory_tests: &[&upp],
                 ports: Some((ports, mode)),
                 ..Default::default()
@@ -261,7 +261,7 @@ fn df5gs_versions_preserve_geometry_and_replay() {
         personalise(
             &path,
             vesta_card::Eid::EXAMPLE.into_bytes(),
-            crate::personalisation::Personalisation {
+            crate::runtime::personalisation::Personalisation {
                 factory_tests: &[&upp],
                 ports: Some((ports, mode)),
                 ..Default::default()

@@ -21,3 +21,11 @@ zeroize = { version = "1", default-features = false }
 vesta-card = { path = "crates/vesta-card", default-features = false }
 vesta-ccid = { path = "crates/vesta-ccid" }
 vesta-profile = { path = "crates/vesta-profile" }
+vesta-platform = { path = "crates/vesta-platform" }
+vesta-rsp = { path = "crates/vesta-rsp", default-features = false }
+tempfile = { version = "3.27", default-features = false }
+oxilangtag = { version = "0.1.6", default-features = false }
+vesta-aka = { path = "crates/vesta-aka", default-features = false }
+vesta-scp = { path = "crates/vesta-scp", default-features = false }
+keccak = { version = "0.2.4", default-features = false }
+httparse = { version = "1.10", default-features = false }

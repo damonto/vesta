@@ -388,11 +388,7 @@ impl Card {
         ci: &[u8; 20],
         fields: &[u8],
     ) -> core::result::Result<&CardProfile, UpdateMetadataError> {
-        let index = self
-            .profiles
-            .iter()
-            .position(|p| p.wire_iccid() == *iccid)
-            .ok_or(CommandError)?;
+        let index = self.profiles.by_iccid(iccid).ok_or(CommandError)?;
         let p = &self.profiles[index];
         let (tags, owner) = p
             .details
@@ -414,7 +410,6 @@ impl Card {
         let profile = &self.profiles[index];
         let mut size = profile.details.size;
         let mut free = self.free_nvm_bytes;
-        let mut promote = false;
         let mut enterprise_modified = profile.details.enterprise_modified;
         let mut kind = profile.details.icon_type;
         let mut has_icon = profile.details.icon.is_some();
@@ -444,7 +439,6 @@ impl Card {
                 if !self.valid_enterprise_update(index, next) {
                     return Err(EnterpriseConfigurationNotAllowed.into());
                 }
-                promote = next.rules().is_some_and(EnterpriseRules::is_reference);
             }
         }
         if kind.is_none() && has_icon {
@@ -464,17 +458,8 @@ impl Card {
             return Err(error);
         }
         self.free_nvm_bytes = free;
-        if promote {
-            for (i, p) in self.profiles.iter_mut().enumerate() {
-                if i != index
-                    && p.details
-                        .enterprise
-                        .as_mut()
-                        .is_some_and(EnterpriseConfiguration::demote)
-                {
-                    p.details.enterprise_modified = true;
-                }
-            }
+        if enterprise_modified {
+            self.profiles.update_enterprise(index);
         }
         Ok(())
     }

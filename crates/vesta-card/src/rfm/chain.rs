@@ -10,7 +10,7 @@ const TERMINAL_CHANNELS: usize = 20;
 /// object reservations and selection reconciliation also see the remote slot.
 #[derive(Default)]
 pub(crate) struct ChannelSlots {
-    slots: [Option<Channel>; TERMINAL_CHANNELS + 1],
+    slots: [crate::ChannelSlot; TERMINAL_CHANNELS + 1],
     remote_instance: Vec<u8>,
     ram: Option<RamContext>,
     pub(super) file_receipt: Option<Box<AfterReceipt>>,
@@ -46,7 +46,7 @@ pub(super) enum RamContext {
 }
 
 impl Deref for ChannelSlots {
-    type Target = [Option<Channel>];
+    type Target = [crate::ChannelSlot];
     fn deref(&self) -> &Self::Target {
         &self.slots[..TERMINAL_CHANNELS]
     }
@@ -58,6 +58,14 @@ impl DerefMut for ChannelSlots {
 }
 
 impl ChannelSlots {
+    /// Reuse the open channel allocation when SELECT replaces its state.
+    pub(crate) fn set(&mut self, index: usize, channel: Channel) {
+        match &mut self[index] {
+            Some(current) => **current = channel,
+            slot @ None => *slot = Some(Box::new(channel)),
+        }
+    }
+
     pub(crate) fn has_remote_exchange(&self) -> bool {
         self.remote_context().is_some() || self.ram.is_some() || self.file_receipt.is_some()
     }
@@ -65,10 +73,10 @@ impl ChannelSlots {
     pub(crate) fn selected_applets(&self) -> [Option<usize>; TERMINAL_CHANNELS] {
         core::array::from_fn(|index| self[index].as_ref().and_then(|ch| ch.applet))
     }
-    pub(crate) fn file_contexts(&self) -> &[Option<Channel>] {
+    pub(crate) fn file_contexts(&self) -> &[crate::ChannelSlot] {
         &self.slots
     }
-    pub(crate) fn file_contexts_mut(&mut self) -> &mut [Option<Channel>] {
+    pub(crate) fn file_contexts_mut(&mut self) -> &mut [crate::ChannelSlot] {
         self.checkpoint_modified |= self.persistent;
         &mut self.slots
     }
@@ -85,11 +93,11 @@ impl ChannelSlots {
     }
 
     pub(crate) fn remote_context(&self) -> Option<&Channel> {
-        self.slots[TERMINAL_CHANNELS].as_ref()
+        self.slots[TERMINAL_CHANNELS].as_deref()
     }
 
     pub(crate) fn remote_context_mut(&mut self) -> Option<&mut Channel> {
-        self.slots[TERMINAL_CHANNELS].as_mut()
+        self.slots[TERMINAL_CHANNELS].as_deref_mut()
     }
 
     pub(crate) fn reset(&mut self) {
@@ -148,7 +156,7 @@ impl ChannelSlots {
         self.checkpoint_modified |= self.persistent;
         self.slots[TERMINAL_CHANNELS]
             .take()
-            .map(|channel| (channel, core::mem::take(&mut self.persistent)))
+            .map(|channel| (*channel, core::mem::take(&mut self.persistent)))
     }
     /// A chain command precedes the suspension indicator. Leave an invalid
     /// prefix to the interpreter so the sender receives its original error.
@@ -241,6 +249,6 @@ impl ChannelSlots {
         self.remote_instance = instance.into();
         self.persistent = persistent;
         self.checkpoint_modified |= persistent;
-        self.slots[TERMINAL_CHANNELS] = Some(channel);
+        self.slots[TERMINAL_CHANNELS] = Some(Box::new(channel));
     }
 }

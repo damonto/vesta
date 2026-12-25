@@ -3,7 +3,7 @@ use super::{hmac, payload, STORE};
 use crate::{
     der::{end, next, single, wrap, Result},
     identity::crypto,
-    schema::execute_one,
+    storage::schema::execute_one,
 };
 use openssl::{memcmp, rand::rand_bytes};
 use rusqlite::{params, Connection, OptionalExtension};

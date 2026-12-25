@@ -1,0 +1,4 @@
+[package]
+name = "vesta-platform"
+version.workspace = true
+edition.workspace = true

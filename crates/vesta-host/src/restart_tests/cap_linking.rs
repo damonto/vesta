@@ -368,7 +368,7 @@ fn database_with_dynamic_packages(name: &str, packages: &[&[u8]]) -> std::path::
     .unwrap();
     let mut db = Connection::open(&path).unwrap();
     let tx = db.transaction().unwrap();
-    Host::sync(&card, &tx, &[], &Host::enabled_profiles(&card), None).unwrap();
+    crate::storage::sync(&card, &tx, &crate::storage::enabled_profiles(&card), None).unwrap();
     tx.commit().unwrap();
     drop(db);
     path

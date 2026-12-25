@@ -1,13 +1,27 @@
 //! Negative BPP cases using the same public Variant O fixture as the loopback server.
 mod annex_k;
 
-use super::*;
-use crate::cli::parse_eid;
-use crate::host::Host;
-use crate::personalisation::init;
-use openssl::{ecdsa::EcdsaSig, pkey::PKey, sha::sha256};
-use std::{fs, path::PathBuf};
+use super::{Authenticated, PreparedDownload, Session};
+use crate::{
+    backend::Backend,
+    cli::parse_eid,
+    der::*,
+    download::{Metadata, Reason},
+    enterprise::metadata_rejection,
+    identity::{ephemeral, verify},
+    runtime::{personalisation::init, Host},
+};
+use openssl::{
+    ec::EcKey,
+    ecdsa::EcdsaSig,
+    pkey::{PKey, Private},
+    sha::sha256,
+};
+use rusqlite::{params, Connection};
+use std::{fs, path::PathBuf, sync::Arc};
+use vesta_card::{ProfilePolicyRules, Sw};
 use vesta_ccid::ReaderCard;
+use vesta_rsp::provisioning::*;
 
 const TX: &[u8] = b"test-transaction";
 const ADDRESS: &str = "localhost:18443";
@@ -254,7 +268,7 @@ fn authenticated_bpp_errors_are_signed_and_atomic() {
 fn vendor_metadata_and_domain_reservations_share_installation_space() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let upp = fs::read(lab.join("smdpp-data/upp/VESTA-SSD-PRIVATE-QUOTA.der")).unwrap();
-    let image = crate::host::profile_image(&upp).unwrap();
+    let image = crate::runtime::profile_image(&upp).unwrap();
     let charge = image.profile_memory_charge();
     assert!(charge.nonvolatile > 0);
     let vendor = wrap(
@@ -308,19 +322,19 @@ fn compact_iot_profile_fits_the_advertised_capacity_boundary() {
     );
     let upp = [header, iot, wrap(0xaa, &wrap(0xa0, &uint(0x81, 2)))].concat();
     assert_eq!(upp.len(), 62);
-    let image = crate::host::profile_image(&upp).unwrap();
+    let image = crate::runtime::profile_image(&upp).unwrap();
     assert_eq!(image.file_tree().file_growth(), 0);
     assert_eq!(image.profile_memory_charge(), Default::default());
     check_installation_space(&lab, &upp, &[], "iot");
 }
 
 fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], case: &str) {
-    let image = crate::host::profile_image(upp).unwrap();
+    let image = crate::runtime::profile_image(upp).unwrap();
     let charge = image.profile_memory_charge();
     let raw = wrap(
         0xbf25,
         &[
-            wrap(0x5a, &crate::host::wire_iccid(&image)),
+            wrap(0x5a, &crate::runtime::wire_iccid(&image)),
             wrap(0x91, b"Vesta"),
             wrap(0x92, b"Quota"),
             vendor.to_vec(),
@@ -394,11 +408,11 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
     assert_eq!(host.card.profiles()[0].details.size, required);
     assert_eq!(
         host.card.free_nvm_bytes,
-        crate::host::PROFILE_CAPACITY - required
+        crate::runtime::PROFILE_CAPACITY - required
     );
     assert_eq!(
         host.card.free_ram_bytes,
-        crate::host::RAM_CAPACITY - charge.volatile
+        crate::runtime::RAM_CAPACITY - charge.volatile
     );
     drop(host);
     fs::remove_file(path).unwrap();
@@ -414,7 +428,7 @@ fn service_metadata_install_query_and_reopen() {
     init(&path, eid).unwrap();
     let identity = lab.join("identity");
     let upp = fs::read(lab.join("smdpp-data/upp/VESTA-LIFECYCLE.der")).unwrap();
-    let iccid = crate::host::wire_iccid(&crate::host::profile_image(&upp).unwrap());
+    let iccid = crate::runtime::wire_iccid(&crate::runtime::profile_image(&upp).unwrap());
     let mut host = Host::open(&path, Some((&identity, ADDRESS))).unwrap();
     let address = wrap(0x9b, b"hri.example/mno-icon");
     let services = wrap(0x9f1f, &[6, 0xc0]);
@@ -524,13 +538,13 @@ fn service_metadata_install_query_and_reopen() {
         .unwrap(),
         None
     );
-    meta.dp_proprietary_data = Some(crate::download::dp_proprietary_data(&dp).unwrap().to_vec());
+    meta.dp_proprietary_data = Some(dp.to_vec());
     let tx = host.db.transaction().unwrap();
     let id = host.id.as_ref().unwrap();
     host.session.authenticated = Some(Authenticated::primary(id));
     host.session.tx = TX.into();
     host.session.server_address = ADDRESS.as_bytes().into();
-    let mut handler = Handler {
+    let mut handler = Backend {
         file_control: Default::default(),
         port: 0,
         clock: None,
@@ -569,7 +583,7 @@ fn service_metadata_install_query_and_reopen() {
         .add_profile_with_pin_state(profile, &pins)
         .unwrap();
     drop(handler);
-    Host::sync(&host.card, &tx, &[], &[], Some(id)).unwrap();
+    crate::storage::sync(&host.card, &tx, &[], Some(id)).unwrap();
     tx.commit().unwrap();
     // The same transaction must persist even an instance never selected by a client.
     let installed: usize = host
@@ -662,7 +676,7 @@ fn service_metadata_install_query_and_reopen() {
             .rpm_update_metadata(&iccid, &[42, 3], &[3; 20], fields)
             .unwrap();
         let tx = host.db.transaction().unwrap();
-        rpm::save_metadata(&tx, updated).unwrap();
+        super::save_metadata(&tx, updated).unwrap();
         tx.commit().unwrap();
         drop(host);
         host = Host::open(&path, None).unwrap();
@@ -687,12 +701,12 @@ fn service_metadata_install_query_and_reopen() {
                  BEGIN SELECT RAISE(IGNORE); END"
             ).unwrap();
             let tx = host.db.transaction().unwrap();
-            assert!(rpm::save_metadata(&tx, updated).is_err());
+            assert!(super::save_metadata(&tx, updated).is_err());
             tx.rollback().unwrap();
             host.db.execute_batch("DROP TRIGGER keep_empty").unwrap();
         }
         let tx = host.db.transaction().unwrap();
-        rpm::save_metadata(&tx, updated).unwrap();
+        super::save_metadata(&tx, updated).unwrap();
         tx.commit().unwrap();
         drop(host);
         host = Host::open(&path, None).unwrap();
@@ -719,7 +733,7 @@ fn service_metadata_install_query_and_reopen() {
 #[test]
 fn isdp_namespace_excludes_the_profile_applications_and_security_domains() {
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.7.1-v2.der");
-    let image = crate::host::profile_image(upp).unwrap();
+    let image = crate::runtime::profile_image(upp).unwrap();
     let isdp = vesta_card::FIRST_ISDP_AID;
     assert_eq!(
         vesta_card::Card::validate_profile_aids(&image, &isdp),
@@ -748,7 +762,7 @@ fn isdp_namespace_excludes_the_profile_applications_and_security_domains() {
 #[test]
 fn valid_isdp_slot_must_be_free_in_the_profile_registry() {
     let upp = include_bytes!("../../../vesta-testkit/fixtures/rsp/sgp23-operational1.der");
-    let mut image = crate::host::profile_image(upp).unwrap();
+    let mut image = crate::runtime::profile_image(upp).unwrap();
     let isdp = vesta_card::FIRST_ISDP_AID;
     let next = vesta_card::isdp_aid(vesta_card::FIRST_ISDP_SLOT + 1).unwrap();
     for occupied in [isdp, vesta_card::ISDR, vesta_card::ECASD] {
@@ -777,9 +791,38 @@ fn installation_uses_terminal_capability_table_7() {
 }
 
 #[test]
+fn installation_rechecks_the_reserved_aid_in_sqlite() {
+    let db = Connection::open_in_memory().unwrap();
+    crate::storage::schema::create(&db).unwrap();
+    let fields = [wrap(0x5a, &[1; 10]), wrap(0x91, b"SP"), wrap(0x92, b"P")].concat();
+    let meta = Metadata::parse(&wrap(0xbf25, &fields)).unwrap();
+    let aid = vesta_card::FIRST_ISDP_AID;
+    let check = |aid| {
+        vesta_rsp::policy::installation_rejection(
+            &crate::enterprise::Directory(&db),
+            &meta,
+            DeviceCapabilities::default(),
+            &aid,
+        )
+        .unwrap()
+    };
+    assert_eq!(check(aid), None);
+    db.execute(
+        "INSERT INTO profiles(iccid,aid,class,provider,name,upp) VALUES(?,?,2,'','',x'')",
+        params![[2u8; 10].as_slice(), aid.as_slice()],
+    )
+    .unwrap();
+    assert_eq!(check(aid), Some(Reason::Profile));
+    assert_eq!(
+        check(vesta_card::isdp_aid(vesta_card::FIRST_ISDP_SLOT + 1).unwrap()),
+        None
+    );
+}
+
+#[test]
 fn store_metadata_checks_owner_and_ppr1_before_accepting_profile_elements() {
     let db = Connection::open_in_memory().unwrap();
-    crate::schema::create(&db).unwrap();
+    crate::storage::schema::create(&db).unwrap();
     let rat: &[u8] = include_bytes!("../../../vesta-testkit/fixtures/ts48-ppr2-rat.der");
     // This test authorises both PPRs for the same owner.
     let mut both = rat.to_vec();
@@ -852,7 +895,8 @@ fn policy_change_after_store_metadata_uses_a_load_profile_elements_error() {
     // Install an enterprise reference with an enterprise-only rule after
     // StoreMetadata accepted the ordinary Profile.
     let reference_upp = fs::read(lab.join("smdpp-data/upp/VESTA.der")).unwrap();
-    let reference = crate::host::wire_iccid(&crate::host::profile_image(&reference_upp).unwrap());
+    let reference =
+        crate::runtime::wire_iccid(&crate::runtime::profile_image(&reference_upp).unwrap());
     host.db
         .execute(
             "INSERT INTO profiles(iccid,aid,upp,provider,name,class) VALUES(?,?,?,'SP','Ref',2)",
@@ -921,7 +965,7 @@ fn interpreter_warning_and_fatal_id_survive_signing_and_storage() {
     init(&path, eid).unwrap();
     let mut host = Host::open(&path, Some((&lab.join("identity"), ADDRESS))).unwrap();
     let mut upp = fs::read(lab.join("smdpp-data/upp/VESTA-LIFECYCLE.der")).unwrap();
-    let iccid = crate::host::wire_iccid(&crate::host::profile_image(&upp).unwrap());
+    let iccid = crate::runtime::wire_iccid(&crate::runtime::profile_image(&upp).unwrap());
     let end = upp.split_off(upp.len() - 9);
     assert_eq!(end[0], 0xaa);
     upp.extend([0xbe, 6, 0xa0, 4, 0x81, 2, 0, 128]);
@@ -941,7 +985,7 @@ fn interpreter_warning_and_fatal_id_survive_signing_and_storage() {
     host.session.authenticated = Some(Authenticated::primary(id));
     host.session.tx = TX.into();
     host.session.server_address = SIGNED_ADDRESS.into();
-    let mut handler = Handler {
+    let mut handler = Backend {
         file_control: Default::default(),
         port: 0,
         clock: None,
@@ -1031,7 +1075,7 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
         ..Default::default()
     };
     let upp = fs::read(lab.join("smdpp-data/upp/VESTA.der")).unwrap();
-    let iccid = crate::host::wire_iccid(&crate::host::profile_image(&upp).unwrap());
+    let iccid = crate::runtime::wire_iccid(&crate::runtime::profile_image(&upp).unwrap());
     let raw = wrap(
         0xbf25,
         &[
@@ -1191,7 +1235,7 @@ fn mandatory_eap_checks_the_installed_subscription_and_signs_the_header_offset()
         vesta_profile::interpret_with_eap(
             &mandatory(18),
             vesta_profile::ApduTransport::default().into(),
-            crate::host::platform_entropy,
+            crate::runtime::platform_entropy,
             None,
             Some(&|client| credentials.supports(client)),
             |_| {},

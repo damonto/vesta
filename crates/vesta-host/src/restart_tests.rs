@@ -1,11 +1,11 @@
 //! Shared fixtures for reopening the SQLite host across card commands and transaction boundaries.
 use super::*;
 use crate::cli::{parse_eid, parse_iccid};
-use crate::host::{
+use crate::runtime::personalisation::{init, personalise, Personalisation};
+use crate::runtime::{
     free_profile_space, platform_entropy, profile_image, wire_iccid, Host, PROFILE_CAPACITY,
     RAM_CAPACITY,
 };
-use crate::personalisation::{init, personalise, Personalisation};
 use rusqlite::{params, Connection};
 use std::path::Path;
 use vesta_card::lsi::MepMode;
@@ -24,6 +24,7 @@ pub(crate) use network_apps::{eap_package, issuer_directory};
 mod profile_lifecycle;
 mod profile_templates;
 mod remote_management;
+mod scale;
 mod security_domains;
 mod toolkit;
 
@@ -158,7 +159,7 @@ pub(crate) fn insert_profile(
         policy.refresh = ara::refresh_tag(Some(policy.refresh)).unwrap();
         ara::insert_policy(db, &iccid, &policy).unwrap();
     }
-    Host::save_applet_fields(db, &iccid, &image).unwrap();
+    crate::storage::save_applet_fields(db, &iccid, &image).unwrap();
 }
 
 // Model the signer selected during download for the Profiles seeded by a notification test.
@@ -177,11 +178,21 @@ fn bind_download_signers(db: &Connection, (dir, server): (&Path, &str)) {
 
 // The TS.48 fixture carries its ICCID in the header and EF.ICCID.
 fn with_iccid_suffix(package: &[u8], suffix: u8) -> Vec<u8> {
-    let parsed = profile_image(package).unwrap();
+    let original = profile_image(package).unwrap().iccid;
+    let mut replacement = original;
+    replacement[9] = suffix;
+    with_iccid(package, original, replacement)
+}
+
+fn with_iccid(package: &[u8], original: [u8; 10], replacement: [u8; 10]) -> Vec<u8> {
+    use vesta_profile::swap_iccid_nibbles;
     let mut test_package = package.to_vec();
-    for (identifier, final_byte) in [
-        (parsed.iccid, suffix),
-        (wire_iccid(&parsed), suffix.rotate_left(4)),
+    for (identifier, value) in [
+        (original, replacement),
+        (
+            swap_iccid_nibbles(original),
+            swap_iccid_nibbles(replacement),
+        ),
     ] {
         let positions: Vec<_> = package
             .windows(10)
@@ -190,13 +201,18 @@ fn with_iccid_suffix(package: &[u8], suffix: u8) -> Vec<u8> {
             .map(|(p, _)| p)
             .collect();
         assert_eq!(positions.len(), 1);
-        test_package[positions[0] + 9] = final_byte;
+        let start = positions[0];
+        test_package[start..start + identifier.len()].copy_from_slice(&value);
     }
     test_package
 }
 
 fn open_isdr(host: &mut Host) {
     assert_eq!(host.power_on(), vesta_card::ATR);
+    open_isdr_channel(host);
+}
+
+fn open_isdr_channel(host: &mut Host) {
     assert_eq!(host.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
     let mut select = vec![1, 0xa4, 4, 12, 16];
     select.extend(vesta_card::ISDR);
@@ -234,6 +250,22 @@ fn command(host: &mut Host, tag: u16, fields: &[u8]) -> Vec<u8> {
     apdu.extend(data);
     apdu.push(0);
     host.transmit(&apdu)
+}
+
+fn chained_command(host: &mut Host, tag: u16, criteria: &[u8]) -> Vec<u8> {
+    let mut block = command(host, tag, criteria);
+    let mut reply = Vec::new();
+    loop {
+        let (data, status) = block.split_at(block.len() - 2);
+        assert!(data.len() <= 256, "short response APDU");
+        reply.extend_from_slice(data);
+        match status {
+            [0x61, le] => block = host.transmit(&[1, 0xc0, 0, 0, *le]),
+            [0x90, 0] => break,
+            other => panic!("query {tag:04x} returned {other:02x?}"),
+        }
+    }
+    reply
 }
 
 // A storage failure retires the live card. Open a fresh host for each fault.

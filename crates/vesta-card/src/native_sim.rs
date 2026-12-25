@@ -4,11 +4,7 @@ use super::*;
 impl Card {
     pub(super) fn apply_gsm_dialling_restrictions(&mut self) -> Result<()> {
         if !self.port.gsm_files_invalidated {
-            if let Some(profile) = self
-                .profiles
-                .iter_mut()
-                .find(|p| p.enabled_on(self.port.number))
-            {
+            if let Some(profile) = self.profiles.active_mut(self.port.number) {
                 self.port.gsm_files_invalidated = profile
                     .image
                     .invalidate_gsm_identity()
@@ -35,7 +31,7 @@ impl Card {
 
     pub(super) fn gsm_selected(&self) -> bool {
         self.port.channels[0]
-            .as_ref()
+            .as_deref()
             .is_some_and(Channel::gsm_application_selected)
             || self.has_native_sim()
     }
@@ -166,13 +162,11 @@ impl Card {
         let denied = Sw(0x9804);
         let df = tree.directory(&ch.directory).ok_or(denied)?;
         let scope = tree.pin_scope_for_path(&ch.directory).ok_or(denied)?;
+        let pins = self.profiles.active_pins(self.port.number);
         let iccid = profile.wire_iccid();
         if !df.is_provisioned()
             || !matches!(df.life_cycle, 5 | 7)
-            || !self
-                .pin_sets
-                .iter()
-                .any(|pins| pins.iccid == iccid && pins.permits(scope, 1))
+            || !pins.is_some_and(|pins| pins.permits(scope, 1))
         {
             return Err(denied);
         }
@@ -189,7 +183,7 @@ impl Card {
         if !crate::pairing::permits(&profile.image, &aid, &self.port.pairing_identities) {
             return Err(denied);
         }
-        naa::verify_application_pin(profile, adf, &self.pin_sets)?;
+        naa::verify_application_pin(adf, pins)?;
         files::check_sharing(
             self.port.channels.file_contexts(),
             0,
@@ -220,7 +214,7 @@ impl Card {
     pub(super) fn sim_file_status(&self, path: &[u8], fid: Option<u16>) -> Result<Vec<u8>> {
         let p = self.active_profile().ok_or(Sw::NOT_FOUND)?;
         let tree = p.image.file_tree();
-        let pins = self.pin_sets.iter().find(|s| s.iccid == p.wire_iccid());
+        let pins = self.profiles.active_pins(self.port.number);
         if let Some(file) = fid
             .filter(|_| path.is_empty())
             .and_then(|id| self.factory_file(id))

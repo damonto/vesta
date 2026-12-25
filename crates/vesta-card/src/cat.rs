@@ -609,7 +609,9 @@ impl Card {
             }
             return Ok(Vec::new());
         }
-        let active = crate::CardProfile::active_on(&self.profiles, self.port.number)
+        let active = self
+            .profiles
+            .active(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
         let profile = &active.image;
         let selected = self.port.channels[0].as_ref().map(|ch| ch.aid.as_slice());
@@ -1160,17 +1162,13 @@ impl Card {
                 if let Some(plan) = remote {
                     self.apply_rpm_switch(plan);
                 } else if let Some((target, enable)) = local {
-                    let index = self
-                        .profiles
-                        .iter()
-                        .position(|p| p.wire_iccid() == target)
-                        .ok_or(Sw::CONDITIONS)?;
+                    let index = self.profiles.by_iccid(&target).ok_or(Sw::CONDITIONS)?;
                     self.switch_profile(index, enable);
                 }
                 // A successful REFRESH ends all application sessions on the target port.
                 self.port.channels.discard_remote();
                 self.port.channels.reset();
-                self.port.channels[0] = Some(Channel::default());
+                self.port.channels.set(0, Channel::default());
                 self.port.extended_channels = false;
             }
         }

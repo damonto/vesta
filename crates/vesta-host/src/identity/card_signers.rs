@@ -10,6 +10,7 @@ use openssl::{
     x509::X509,
 };
 use std::{fs, path::Path, sync::Arc};
+use vesta_platform::CryptoProvider;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,26 @@ pub(crate) struct CardSigner {
     pub issuers: CardIssuers,
     pub root: X509,
     key: SigningKey,
+}
+
+impl CryptoProvider for SigningKey {
+    type Error = vesta_card::Sw;
+    fn sign(&self, input: &[u8]) -> der::Result<[u8; 64]> {
+        let digest = sha256(input);
+        let signature = match self {
+            SigningKey::Token(key) => key.sign(&digest),
+            SigningKey::Pem(key) => {
+                let key = crypto(key.ec_key())?;
+                let sig = crypto(EcdsaSig::sign(&digest, &key))?;
+                Ok([
+                    crypto(sig.r().to_vec_padded(32))?,
+                    crypto(sig.s().to_vec_padded(32))?,
+                ]
+                .concat())
+            }
+        }?;
+        signature.try_into().map_err(|_| vesta_card::Sw(0x6581))
+    }
 }
 
 impl CardSigner {
@@ -68,7 +89,8 @@ impl CardSigner {
             let mut challenge = [0; 32];
             openssl::rand::rand_bytes(&mut challenge)?;
             let proof = signer
-                .signature(&challenge)
+                .key
+                .sign(&challenge)
                 .map_err(|_| "token identity signing failed")?;
             verify(&signer.euicc, &challenge, &proof).map_err(|_| "eUICC token key mismatch")?;
         }
@@ -82,24 +104,8 @@ impl CardSigner {
         }
     }
 
-    fn signature(&self, input: &[u8]) -> der::Result<Vec<u8>> {
-        let digest = sha256(input);
-        match &self.key {
-            SigningKey::Token(key) => key.sign(&digest),
-            SigningKey::Pem(key) => {
-                let key = crypto(key.ec_key())?;
-                let sig = crypto(EcdsaSig::sign(&digest, &key))?;
-                Ok([
-                    crypto(sig.r().to_vec_padded(32))?,
-                    crypto(sig.s().to_vec_padded(32))?,
-                ]
-                .concat())
-            }
-        }
-    }
-
     pub fn sign(&self, input: &[u8]) -> der::Result<Vec<u8>> {
-        Ok(der::wrap(0x5f37, &self.signature(input)?))
+        Ok(der::wrap(0x5f37, &self.key.sign(input)?))
     }
 }
 

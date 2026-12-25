@@ -213,7 +213,7 @@ fn ara_clients_registration_conflicts_and_restart() {
         personalise(
             &path,
             vesta_card::Eid::EXAMPLE.into_bytes(),
-            crate::personalisation::Personalisation {
+            crate::runtime::personalisation::Personalisation {
                 ports: Some((1, mode)),
                 ..Default::default()
             },
@@ -507,7 +507,7 @@ fn gp_records_commit_with_snapshots_and_survive_reopen() {
             .unwrap();
         {
             let tx = host.db.transaction().unwrap();
-            assert!(Host::sync(&host.card, &tx, &[], &[(0, iccid, 0)], None).is_err());
+            assert!(crate::storage::sync(&host.card, &tx, &[(0, iccid, 0)], None).is_err());
         }
         assert_eq!(counts(&host.db), (0, 0));
         host.db
@@ -1624,7 +1624,13 @@ fn ram_online_install_reserves_memory_across_reopen_and_refunds_on_delete() {
         fields.push(0);
         content_apdu(0xe6, 12, 0, &fields)
     };
-    let over_capacity = install(&hex("c900ef06d70400100001"));
+    let over_capacity = install(
+        &[
+            hex("c900ef06d704"),
+            (RAM_CAPACITY + 1).to_be_bytes().to_vec(),
+        ]
+        .concat(),
+    );
     assert_eq!(
         run_ram_content(&mut host, &over_capacity).unwrap(),
         [1, 0x6a, 0x84]
@@ -1936,7 +1942,7 @@ fn deleting_a_managed_load_reclaims_its_record_atomically() {
         let tx = db.transaction().unwrap();
         tx.execute("DELETE FROM pin_state WHERE iccid=?", [iccid.as_slice()])
             .unwrap();
-        assert!(Host::sync(&card, &tx, &[], &[(0, iccid, 0)], None).is_err());
+        assert!(crate::storage::sync(&card, &tx, &[(0, iccid, 0)], None).is_err());
     }
     let host = Host::open(&path, None).unwrap();
     assert_eq!(host.card.free_nvm_bytes, available - load.len() as u32);
@@ -1957,7 +1963,7 @@ fn deleting_a_managed_load_reclaims_its_record_atomically() {
 
     db.execute_batch("DROP TRIGGER reject_pin").unwrap();
     let tx = db.transaction().unwrap();
-    Host::sync(&card, &tx, &[], &[(0, iccid, 0)], None).unwrap();
+    crate::storage::sync(&card, &tx, &[(0, iccid, 0)], None).unwrap();
     tx.commit().unwrap();
     drop(db);
     let host = Host::open(&path, None).unwrap();

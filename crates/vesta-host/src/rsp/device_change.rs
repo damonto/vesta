@@ -1,126 +1,55 @@
 //! SGP.22 §§5.7.26–29. Device Change and Profile Recovery on the old eUICC.
-use super::*;
+use super::notifications::{clear_subscriptions, ordered_management_notification};
+use crate::{
+    backend::{sql, Backend},
+    der::{uint, wrap},
+    identity::{ephemeral, verify},
+};
+use vesta_card::{Result, Sw};
+use vesta_rsp::device_change as dc;
 
-impl Handler<'_> {
-    pub(super) fn verify_dp_response(&mut self, tag: u16, mut body: &[u8]) -> Result<Vec<u8>> {
+impl Backend<'_> {
+    pub(super) fn verify_dp_response(&mut self, tag: u16, body: &[u8]) -> Result<Vec<u8>> {
         let session = std::mem::take(self.session);
-        let error = |reason| wrap(tag, &uint(0x81, reason));
-        let Some(server) = session
-            .profile_server()
-            .filter(|_| !session.card_sig.is_empty() && session.ephemeral.is_none())
-        else {
-            return Ok(error(4));
-        };
-        let signed = next(&mut body, 0x30)?;
-        let signature = next(&mut body, 0x5f37)?;
-        end(body)?;
-        if verify(
-            &server.auth,
-            &[signed.raw, &session.card_sig].concat(),
-            signature.value,
-        )
-        .is_err()
-        {
-            return Ok(error(2));
-        }
-        let mut fields = signed.value;
-        let tx = next(&mut fields, 0x80)?.value;
-        if tx != session.tx {
-            return Ok(error(5));
-        }
-        match tag {
-            0xbf60 => {
-                let mut retry = next(&mut fields, 0xa0)?.value;
-                // Validate the DER interval without narrowing to a machine integer.
-                unsigned_magnitude(next(&mut retry, 0x80)?.value)?;
-                if !(1..=16).contains(&next(&mut retry, 0x81)?.value.len()) {
-                    return Err(Sw::DATA);
-                }
-                end(retry)?;
-            }
-            0xbf62 => {
-                if !matches!(next(&mut fields, 1)?.value, [0] | [0xff]) {
-                    return Err(Sw::DATA);
-                }
-                if !fields.is_empty() {
-                    activation_code(next(&mut fields, 0x81)?.value)?;
-                }
-            }
-            _ => return Err(Sw::UNKNOWN),
-        }
-        end(fields)?;
-        Ok(wrap(tag, &wrap(0x80, &[])))
-    }
-    pub(super) fn prepare_device_change(&mut self, mut body: &[u8]) -> Result<Vec<u8>> {
-        let mut session = std::mem::take(self.session);
-        let signed = next(&mut body, 0x30)?;
-        let signature = next(&mut body, 0x5f37)?;
-        let hash = if body.is_empty() {
-            None
+        let server = if tag == 0xbf45 {
+            session.server().filter(|s| s.is_discovery())
         } else {
-            Some(next(&mut body, 4)?)
+            session
+                .profile_server()
+                .filter(|_| !session.card_sig.is_empty() && session.ephemeral.is_none())
         };
-        end(body)?;
-        let mut fields = signed.value;
-        let tx = next(&mut fields, 0x80)?;
-        if !(1..=16).contains(&tx.value.len()) {
-            return Err(Sw::DATA);
-        }
-        let Some(server) = session
-            .profile_server()
-            .filter(|_| !session.card_sig.is_empty() && session.ephemeral.is_none())
-        else {
-            return Ok(protocol_error(0xbf4d, tx.value, 4));
+        let Some(server) = server else {
+            return Ok(wrap(tag, &uint(0x81, 4)));
         };
-        if verify(
-            &server.auth,
-            &[signed.raw, &session.card_sig].concat(),
-            signature.value,
-        )
-        .is_err()
-        {
-            return Ok(protocol_error(0xbf4d, tx.value, 2));
-        }
-        if session.tx != tx.value {
-            return Ok(protocol_error(0xbf4d, &session.tx, 5));
-        }
-        let flag = next(&mut fields, 1)?;
-        if !matches!((flag.value, hash), ([0], None) | ([0xff], Some(_)))
-            || hash.is_some_and(|h| h.value.len() != 32)
-        {
-            return Err(Sw::DATA);
-        }
-        if !fields.is_empty() {
-            activation_code(next(&mut fields, 0x81)?.value)?;
-        }
-        end(fields)?;
-        let (key, public) = ephemeral(&server.auth)?;
-        let signed3 = wrap(
-            0x30,
-            &[
-                tx.raw,
-                &wrap(0x5f49, &public),
-                hash.map(|h| h.raw).unwrap_or_default(),
-            ]
-            .concat(),
-        );
-        let proof = session
-            .signer()?
-            .sign(&[signed3.as_slice(), signature.raw].concat())?;
-        let response = wrap(0xbf4d, &wrap(0xa0, &[signed3.as_slice(), &proof].concat()));
-        session.card_sig.clear();
-        session.device_change = Some(device_change_encryption::PreparedChange {
-            key,
-            signature: proof,
-        });
-        *self.session = session;
-        Ok(response)
+        dc::verify_response(tag, body, &session.tx, &session.card_sig, |data, sig| {
+            verify(&server.auth, data, sig).is_ok()
+        })
     }
 
+    pub(super) fn prepare_device_change(&mut self, body: &[u8]) -> Result<Vec<u8>> {
+        let mut session = std::mem::take(self.session);
+        let server = session
+            .profile_server()
+            .filter(|_| !session.card_sig.is_empty() && session.ephemeral.is_none());
+        let (reply, prepared) = dc::prepare(
+            body,
+            &session.tx,
+            &session.card_sig,
+            |data, sig| server.map(|s| verify(&s.auth, data, sig).is_ok()),
+            || ephemeral(&server.ok_or(Sw::CONDITIONS)?.auth),
+            |input| session.signer()?.sign(input),
+        )?;
+        if let Some(change) = prepared {
+            session.card_sig.clear();
+            session.device_change = Some(change);
+            *self.session = session;
+        }
+        Ok(reply)
+    }
     pub(super) fn confirm_device_change(
         &mut self,
         card: &mut vesta_card::Card,
-        mut body: &[u8],
+        body: &[u8],
     ) -> Result<Vec<u8>> {
         let session = std::mem::take(self.session);
         let error = |code| wrap(0xbf4b, &uint(0x81, code));
@@ -128,179 +57,47 @@ impl Handler<'_> {
         else {
             return Ok(error(4));
         };
-        let signed = next(&mut body, 0x30)?;
-        let signature = next(&mut body, 0x5f37)?;
-        end(body)?;
-        let id = self.identity.ok_or(Sw::CONDITIONS)?;
-        if verify(
-            &server.auth,
-            &[signed.raw, &prepared.signature].concat(),
-            signature.value,
-        )
-        .is_err()
-        {
-            return Ok(error(2));
+
+        let result = dc::confirm(
+            card,
+            body,
+            &session.tx,
+            &prepared.signature,
+            |data, sig| {
+                self.identity.ok_or(Sw::CONDITIONS)?;
+                Ok(verify(&server.auth, data, sig).is_ok())
+            },
+            |data| {
+                dc::decrypt(data, |point, host| {
+                    crate::scp::bsp::derive(&prepared.key, point, host, &self.eid)
+                })
+            },
+            |iccid, last_address| {
+                ordered_management_notification(self.db, self.identity, iccid, 16, last_address)
+                    .map_err(|_| Sw(0x6581))?;
+                sql(clear_subscriptions(self.db, iccid))
+            },
+        )?;
+        if result.retry {
+            *self.session = session;
         }
-        let mut fields = signed.value;
-        if next(&mut fields, 0x80)?.value != session.tx {
-            return Ok(error(5));
-        }
-        let mut response = next(&mut fields, 0xa1)?.value;
-        end(fields)?;
-        let data = take(&mut response)?;
-        end(response)?;
-        let decrypted;
-        let fields = match data.tag {
-            0xa0 => data.value,
-            0xa1 => {
-                decrypted = match prepared.decrypt(data.value, &self.eid) {
-                    Ok(plaintext) => plaintext,
-                    Err(code) => return Ok(error(code)),
-                };
-                let mut plaintext = decrypted.as_slice();
-                match next(&mut plaintext, 0x30) {
-                    Ok(sequence) if plaintext.is_empty() => sequence.value,
-                    _ => return Ok(error(7)),
-                }
-            }
-            _ => return Ok(error(7)),
-        };
-        let Ok(change) = DeviceChange::parse(fields) else {
-            return Ok(error(7));
-        };
-        if change.delete {
-            let code = card.delete_for_device_change(change.iccid)?;
-            if code == 8 {
-                *self.session = session;
-            }
-            if code != 0 {
-                return Ok(error(code.into()));
-            }
-            ordered_management_notification(
-                self.db,
-                Some(id),
-                change.iccid,
-                16,
-                change.last_address,
-            )
-            .map_err(|_| Sw(0x6581))?;
-            // Directory synchronization removes the Profile in this transaction.
-            // Its configured notifications have already been emitted in DC order.
-            sql(clear_subscriptions(self.db, change.iccid))?;
-        }
-        Ok(wrap(0xbf4b, &wrap(0xa0, fields)))
+        Ok(result.response)
     }
 }
-
-fn activation_code(bytes: &[u8]) -> Result<()> {
-    let value = std::str::from_utf8(bytes).map_err(|_| Sw::DATA)?;
-    if value.chars().count() > 255 {
-        return Err(Sw::DATA);
-    }
-    Ok(())
-}
-
-struct DeviceChange<'a> {
-    iccid: &'a [u8; 10],
-    delete: bool,
-    last_address: Option<&'a str>,
-}
-
-impl<'a> DeviceChange<'a> {
-    fn parse(mut fields: &'a [u8]) -> Result<Self> {
-        let iccid = next(&mut fields, 0x5a)?
-            .value
-            .try_into()
-            .map_err(|_| Sw::DATA)?;
-        activation_code(next(&mut fields, 0x80)?.value)?;
-        let delete = optional_null(&mut fields, 0x81)?;
-        let dc_notification = optional_null(&mut fields, 0x82)?;
-        let address = if fields.first() == Some(&0x83) {
-            let address =
-                std::str::from_utf8(next(&mut fields, 0x83)?.value).map_err(|_| Sw::DATA)?;
-            vesta_card::Addresses::validate_name(address)?;
-            Some(address)
-        } else {
-            None
-        };
-        optional_null(&mut fields, 0x84)?;
-        if fields.first() == Some(&0x85) {
-            let time = next(&mut fields, 0x85)?.value;
-            let utc = time.strip_suffix(b"Z").ok_or(Sw::DATA)?;
-            let (seconds, fraction) = utc.split_at_checked(14).ok_or(Sw::DATA)?;
-            if !seconds.iter().all(u8::is_ascii_digit)
-                || (!fraction.is_empty()
-                    && (fraction[0] != b'.'
-                        || fraction.len() == 1
-                        || fraction.last() == Some(&b'0')
-                        || !fraction[1..].iter().all(u8::is_ascii_digit)))
-            {
-                return Err(Sw::DATA);
-            }
-            let date = std::str::from_utf8(seconds).map_err(|_| Sw::DATA)?;
-            openssl::asn1::Asn1Time::from_str(&format!("{date}Z")).map_err(|_| Sw::DATA)?;
-        }
-        end(fields)?;
-        Ok(Self {
-            iccid,
-            delete,
-            last_address: address.filter(|_| dc_notification),
-        })
-    }
-}
-
-fn optional_null(fields: &mut &[u8], tag: u8) -> Result<bool> {
-    if fields.first() != Some(&tag) {
-        return Ok(false);
-    }
-    end(next(fields, tag.into())?.value)?;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cli::parse_eid;
-    use crate::host::Host;
-    use crate::personalisation::personalise;
+    use crate::runtime::personalisation::personalise;
+    use crate::runtime::Host;
+    use crate::{
+        der::{end, next},
+        rsp::{Authenticated, Session},
+    };
     use openssl::{ecdsa::EcdsaSig, pkey::PKey, sha::sha256};
+    use rusqlite::{params, Connection};
     use vesta_ccid::ReaderCard;
-
-    #[test]
-    fn recovery_validity_period_uses_der_generalized_time() {
-        let fields = [wrap(0x5a, &[0; 10]), wrap(0x80, b""), wrap(0x84, &[])].concat();
-        // X.690 §11.7, including its normative encoding rules for midnight and fractions.
-        for (value, valid) in [
-            ("19920521000000Z", true),
-            ("19920622123421Z", true),
-            ("19920722132100.3Z", true),
-            ("20000229000000.00000000001Z", true),
-            ("19920520240000Z", false),
-            ("19920622123421.0Z", false),
-            ("19920722132100.30Z", false),
-            ("19920722132100,3Z", false),
-            ("199207221321Z", false),
-            ("19920722132100+0000", false),
-            ("21000229000000Z", false),
-        ] {
-            let input = [fields.as_slice(), &wrap(0x85, value.as_bytes())].concat();
-            assert_eq!(DeviceChange::parse(&input).is_ok(), valid, "{value}");
-        }
-    }
-
-    #[test]
-    fn device_change_notification_address_is_a_domain_name() {
-        let fields = [wrap(0x5a, &[0; 10]), wrap(0x80, b""), wrap(0x82, &[])].concat();
-        for (address, valid) in [("dc.example.", true), ("dc.example/path", false)] {
-            let input = [fields.as_slice(), &wrap(0x83, address.as_bytes())].concat();
-            let result = DeviceChange::parse(&input);
-            if valid {
-                assert_eq!(result.unwrap().last_address, Some(address));
-            } else {
-                assert_eq!(result.err(), Some(Sw::DATA));
-            }
-        }
-    }
+    use vesta_rsp::provisioning::protocol_error;
 
     #[test]
     #[ignore = "requires the SGP.26 identity and test Profile in VESTA_TEST_LAB"]
@@ -311,7 +108,7 @@ mod tests {
         personalise(
             &path,
             eid,
-            crate::personalisation::Personalisation {
+            crate::runtime::personalisation::Personalisation {
                 factory_tests: &[&lab.join("smdpp-data/upp/VESTA.der")],
                 ..Default::default()
             },

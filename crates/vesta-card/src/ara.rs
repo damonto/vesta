@@ -288,7 +288,7 @@ impl Card {
                         channel.response_lost = true;
                     }
                 } else {
-                    *channel = Channel::default();
+                    **channel = Channel::default();
                 }
             }
         }
@@ -319,20 +319,23 @@ impl Card {
                     .as_ref()
                     .is_some_and(|ch| ch.aid == aid)
                 {
-                    self.port.channels[i] = Some(Channel::default());
+                    self.port.channels.set(i, Channel::default());
                 }
                 return Err(Sw::CONDITIONS);
             }
         }
-        self.port.channels[i] = Some(Channel {
-            aid: aid.into(),
-            ara: Some(AraChannel {
-                card_wide,
-                fresh: true,
+        self.port.channels.set(
+            i,
+            Channel {
+                aid: aid.into(),
+                ara: Some(AraChannel {
+                    card_wide,
+                    fresh: true,
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        });
+            },
+        );
         Ok(())
     }
 
@@ -350,7 +353,7 @@ impl Card {
             .as_mut()
             .and_then(|c| c.ara.as_mut())
             .ok_or(Sw::CONDITIONS)?;
-        let profile = CardProfile::active_on(&self.profiles, self.port.number);
+        let profile = self.profiles.active(self.port.number);
         let policy = DevicePolicy::selected(self.card_ara.as_ref(), profile)?;
         let first_command = core::mem::take(&mut ch.fresh);
         let cmd = u16::from_be_bytes([c.p1, c.p2]);
@@ -438,7 +441,7 @@ pub(super) enum StoreTarget<'a> {
 impl StoreTarget<'_> {
     pub(super) fn domain_mut<'a>(
         &'a mut self,
-        channels: &'a mut [Option<Channel>],
+        channels: &'a mut [crate::ChannelSlot],
     ) -> Result<&'a mut super::security_domain::DomainChannel> {
         match self {
             Self::Remote(sd) => Ok(sd),
@@ -451,7 +454,7 @@ impl StoreTarget<'_> {
 
     fn parts<'a>(
         &'a mut self,
-        channels: &'a mut [Option<Channel>],
+        channels: &'a mut [crate::ChannelSlot],
     ) -> Result<(&'a mut Store, &'a mut Blocks, Option<&'a [u8]>)> {
         let sd = match self {
             Self::Remote(sd) => &mut **sd,
@@ -483,8 +486,7 @@ impl Card {
     ) -> Result<(Vec<u8>, u16)> {
         let profile = self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
+            .active_mut(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
         let id = profile.wire_iccid();
         let ch = self.port.channels[i].as_mut().ok_or(Sw::CONDITIONS)?;
@@ -540,8 +542,7 @@ impl Card {
     ) -> Result<(Vec<u8>, u16)> {
         let profile = self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
+            .active_mut(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
         let id = profile.wire_iccid();
         let rules = profile.details.ara.as_mut().ok_or(Sw::CONDITIONS)?;

@@ -33,12 +33,12 @@ impl Card {
         manager: &[u8],
         ci: &[u8; 20],
     ) -> Option<usize> {
-        self.profiles.iter().position(|p| {
-            p.wire_iccid() == *id
-                && p.details
-                    .rpm_configuration
-                    .as_ref()
-                    .is_some_and(|c| c.allows(operation, manager, ci, None))
+        self.profiles.by_iccid(id).filter(|&i| {
+            self.profiles[i]
+                .details
+                .rpm_configuration
+                .as_ref()
+                .is_some_and(|c| c.allows(operation, manager, ci, None))
         })
     }
 
@@ -94,8 +94,8 @@ impl Card {
         }
         let occupying = self
             .profiles
-            .iter()
-            .find(|active| enable && state.target.is_none() && active.enabled_on(target));
+            .active(target)
+            .filter(|_| enable && state.target.is_none());
         if let Some(active) = occupying {
             if active.class == 0 {
                 return Ok(9);
@@ -216,8 +216,7 @@ impl Card {
         if let Some(id) = plan.disable {
             let index = self
                 .profiles
-                .iter()
-                .position(|p| p.wire_iccid() == id)
+                .by_iccid(&id)
                 .expect("validated RPM disable target");
             self.switch_profile(index, false);
             self.rpm_events.push((id, 4));
@@ -229,8 +228,7 @@ impl Card {
         if let Some(id) = plan.enable {
             let index = self
                 .profiles
-                .iter()
-                .position(|p| p.wire_iccid() == id)
+                .by_iccid(&id)
                 .expect("validated RPM enable target");
             self.switch_profile(index, true);
             self.rpm_events.push((id, 8));
@@ -258,9 +256,8 @@ impl Card {
                 || on_port.is_some_and(|p| p.class == 0)
                 || plan.enable.is_some_and(|id| {
                     !self
-                        .profiles
-                        .iter()
-                        .any(|p| p.wire_iccid() == id && !p.enabled && p.class != 0)
+                        .profile_by_iccid(&id)
+                        .is_some_and(|p| !p.enabled && p.class != 0)
                 })
                 || self.other_ports.iter().any(|p| {
                     p.refresh.is_some_and(|(id, _)| plan.contains(&id))

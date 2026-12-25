@@ -285,12 +285,12 @@ impl Card {
     ) -> Result<Vec<u8>> {
         let op = Operation::parse(c, self.transport)?;
         let ch = self.port.channels[index].as_ref().ok_or(Sw::CONDITIONS)?;
+        let pins = self.profiles.active_pins(self.port.number);
         let profile = self
             .profiles
-            .iter()
-            .find(|p| p.enabled_on(self.port.number))
+            .active(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
-        let adf = verified_adf(profile, ch, &self.pin_sets)?;
+        let adf = verified_adf(profile, ch, pins)?;
         if !matches!(adf.life_cycle, 5 | 7) {
             return Err(Sw::CONDITIONS);
         }

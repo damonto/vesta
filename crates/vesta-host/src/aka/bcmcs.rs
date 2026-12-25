@@ -13,7 +13,7 @@ pub(crate) fn provision(
     use std::io::Read;
     let iccid = crate::cli::parse_iccid(digits)?;
     let aid = crate::cli::parse_hex_octets(aid)?;
-    let mut host = crate::host::Host::open(db, None)?;
+    let mut host = crate::runtime::Host::open(db, None)?;
     let profile = super::csim::installed_csim(&host, &iccid, &aid)?;
     let mut key = Zeroizing::new([0; 16]);
     let mut source = std::fs::File::open(input)?;
@@ -25,7 +25,7 @@ pub(crate) fn provision(
         return Err("BCMCS root key does not satisfy Test Profile key restrictions".into());
     }
     let tx = host.db.transaction()?;
-    crate::schema::execute_one(
+    crate::storage::schema::execute_one(
         &tx,
         "INSERT INTO csim_service_key(iccid,aid,service,service_key) VALUES(?,?,?,?)",
         params![
@@ -60,7 +60,7 @@ pub(crate) fn prune_records(
     }
     drop(rows);
     for (aid, fid, metadata) in stale {
-        crate::schema::execute_one(
+        crate::storage::schema::execute_one(
             db,
             "DELETE FROM csim_bak WHERE iccid=? AND aid=? AND fid=? AND metadata=?",
             params![iccid, aid, fid, metadata],

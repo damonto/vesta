@@ -514,8 +514,7 @@ impl Card {
         }
         let index = self
             .profiles
-            .iter()
-            .position(|p| p.enabled_on(self.port.number))
+            .active_index(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
         let profile = &self.profiles[index];
         let tls = ram_domain(profile, tar)?;
@@ -634,8 +633,7 @@ impl Card {
         }
         let index = self
             .profiles
-            .iter()
-            .position(|p| p.enabled_on(self.port.number))
+            .active_index(self.port.number)
             .ok_or(Sw::NOT_FOUND)?;
         let tar = origin.tar;
         let target = self.profiles[index].ota_target(tar)?;
@@ -717,11 +715,7 @@ impl Card {
         let Some((aid, state, mut tail)) = self.port.channels.take_receipt_continuation() else {
             return;
         };
-        let Some(index) = self
-            .profiles
-            .iter()
-            .position(|p| p.enabled_on(self.port.number))
-        else {
+        let Some(index) = self.profiles.active_index(self.port.number) else {
             return;
         };
         if !performed

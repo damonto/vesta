@@ -93,7 +93,7 @@ fn bootstrap(
     let response = run_aka(db, profile, aid, Context::Bootstrap(&mut key), command)?;
     if response.first() == Some(&0xdb) {
         let rand = &command[1..17];
-        crate::schema::execute_one(
+        crate::storage::schema::execute_one(
             db,
             "INSERT INTO gba_bootstrap(iccid,aid,rand,ks) VALUES(?,?,?,?)
              ON CONFLICT(iccid,aid) DO UPDATE SET rand=excluded.rand,ks=excluded.ks",
@@ -301,7 +301,7 @@ fn derive(
     .map_err(|_| STORE)?;
     // EF.GBANL can be edited independently. A previous entry for this NAF
     // can occupy another slot and must be retired before installing its key.
-    crate::schema::execute_one(
+    crate::storage::schema::execute_one(
         db,
         "INSERT INTO gba_naf(iccid,aid,record,naf,btid,internal_key)
          SELECT ?1,?2,?3,?4,?5,?6

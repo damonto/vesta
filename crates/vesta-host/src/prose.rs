@@ -1,6 +1,6 @@
 //! Persistent PC3ch report assembly (TS 31.111 §7.12, TS 24.334 §11.3).
 mod upload;
-use crate::{rsp::sql, schema::expect_one};
+use crate::{backend::sql, storage::schema::expect_one};
 use roxmltree::{Document, ParsingOptions};
 use rusqlite::{params, Connection, OptionalExtension};
 pub(super) use upload::{confirm, next};
@@ -144,7 +144,7 @@ pub(super) fn receive(
         return Err(Sw(0x6a84));
     }
     if let Some(id) = row_id {
-        sql(crate::schema::execute_one(
+        sql(crate::storage::schema::execute_one(
             db,
             "UPDATE cat_prose_reports SET transaction_id=?, data=?
              WHERE id=? AND transaction_id IS NULL",
@@ -159,7 +159,7 @@ pub(super) fn receive(
         if count >= MAX_REPORTS {
             return Err(Sw(0x6a84));
         }
-        sql(crate::schema::execute_one(
+        sql(crate::storage::schema::execute_one(
             db,
             "INSERT INTO cat_prose_reports(iccid,aid,server,transaction_id,data)
              VALUES(?,?,?,?,?)",

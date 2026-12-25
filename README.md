@@ -2,6 +2,8 @@
 
 Vesta is a consumer eUICC emulator written in Rust. It lets you use a Local Profile Assistant (LPA) to download, install and manage test eSIM profiles on Linux. Vesta presents the card as a USB smart-card reader over USB/IP and stores its state in SQLite. The LPA talks to the SM-DP+ server over HTTPS and sends ES10 commands to the card through PC/SC.
 
+See the [single-card architecture](docs/design/architecture.md#large-profile-directories) for scaling limits and the [crate guide](CONTRIBUTING.md#where-to-make-changes) for implementation entry points.
+
 ## Build and run
 
 From the repository root on Linux, build with Rust and Cargo, a C compiler, pkg-config and the OpenSSL development libraries.
@@ -28,7 +30,7 @@ Run `target/debug/vesta --version` or `target/rsp-v3/debug/vesta --version` to c
 
 Use a new database path for `init` and a 32-digit EID. Keep `serve` running. In another terminal, run `usbip list -r 127.0.0.1` and look for bus ID `1-1`. Follow the [Linux reader guide](crates/vesta-ccid/README.md) to attach it and query the card through PC/SC. A fresh card has the EID you supplied and an empty profile list.
 
-To try a download, create a card whose EID matches the test certificate and start the reader with a signing identity. The [controlled download walkthrough](docs/design/interoperability.md#controlled-download) covers the card, test server and LPA. The database contains decrypted test profiles. Keep it and the identity directory private.
+To try a download, create a card whose EID matches the test certificate and start the reader with a signing identity. The [controlled download walkthrough](docs/design/interoperability.md#controlled-download) covers the card, test server and LPA. The database and anonymous download staging files contain decrypted test profiles. Use a trusted temporary filesystem. Keep it and the identity directory private.
 
 ## What has been tested
 
@@ -48,6 +50,21 @@ VESTA_TEST_LAB="$lab_parent/lab" \
 VESTA_TS48_DER="$lab_parent/lab/smdpp-data/upp/VESTA.der" \
     cargo test --locked --workspace --no-default-features --features rsp-v3 -- --include-ignored
 ```
+
+## Measure a single card with 5,000 Profiles
+
+After preparing the public fixtures above, run the [directory and APDU benchmark](crates/vesta-host/src/restart_tests/scale.rs).
+
+```sh
+VESTA_TS48_DER="$lab_parent/lab/smdpp-data/upp/VESTA.der" \
+    cargo test --release --locked -p vesta-host single_card_scale -- --ignored --nocapture
+```
+
+The release benchmark seeds SQLite with 1, 100, 1,000 and 5,000 TS.48 packages with unique ICCIDs and ISD-P AIDs. The debug fixture suite stops at 1,000. To preload your own test packages on one card, repeat [`--factory-test-profile`](docs/configuration.md) for each distinct ICCID when running `vesta init`.
+
+The test renames the last Profile, switches to it when possible and checks the selection through ES10c after reopening the card. It reads the ICCIDs in installation order using GET RESPONSE. At 5,000 entries the list exceeds 64 KiB. For each directory with multiple entries, it deletes a middle entry and checks the list again after restart.
+
+At each size, the test reports database reopen time and Linux process RSS. It checks that the SQL statement counts for first power-on and for a single read stay constant as the directory grows. The release build measures throughput and latency percentiles over 2,000 in-process READ BINARY commands against EF.ICCID. Timings exclude provisioning, USB/IP and PC/SC. [Capacity and query limits](docs/design/architecture.md#large-profile-directories)
 
 ## Documentation
 

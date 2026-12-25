@@ -112,13 +112,17 @@ fn key_centre_authorization_eviction_and_interrupted_replacement() {
     let path = temp("local-key");
     let platform = "706c6174666f726d";
     let rule = gba::local::Rule::parse("-", platform, platform).unwrap();
-    let options = crate::personalisation::Personalisation {
+    let options = crate::runtime::personalisation::Personalisation {
         gba_local_key_slots: std::num::NonZeroU8::new(2),
         gba_local_rules: &[rule],
         ..Default::default()
     };
-    crate::personalisation::personalise(&path, vesta_card::Eid::EXAMPLE.into_bytes(), options)
-        .unwrap();
+    crate::runtime::personalisation::personalise(
+        &path,
+        vesta_card::Eid::EXAMPLE.into_bytes(),
+        options,
+    )
+    .unwrap();
     let mut host = install_card(&path, &package);
     select(&mut host);
     const FIRST: &str = "78c33e5a1ef38a656f0df119a50666dd";

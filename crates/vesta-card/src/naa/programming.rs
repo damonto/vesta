@@ -182,7 +182,7 @@ impl<'a> Request<'a> {
 struct ProgrammingFiles<'a> {
     image: &'a InstalledProfile,
     path: &'a [u8],
-    channels: &'a [Option<Channel>],
+    channels: &'a [crate::ChannelSlot],
     origin: usize,
     channel: &'a Channel,
     pins: Option<&'a PinSet>,
@@ -199,13 +199,13 @@ enum FilePart {
 impl<'a> ProgrammingFiles<'a> {
     fn selected(
         profile: &'a crate::CardProfile,
-        channels: &'a [Option<Channel>],
+        channels: &'a [crate::ChannelSlot],
         origin: usize,
         cla: u8,
-        pin_sets: &'a [PinSet],
+        pins: Option<&'a PinSet>,
     ) -> Result<Self> {
         let channel = channels[origin].as_ref().ok_or(Sw::CONDITIONS)?;
-        let adf = verified_adf(profile, channel, pin_sets)?;
+        let adf = verified_adf(profile, channel, pins)?;
         if !matches!(adf.life_cycle, 5 | 7) {
             return Err(Sw::CONDITIONS);
         }
@@ -215,9 +215,7 @@ impl<'a> ProgrammingFiles<'a> {
             channel,
             channels,
             origin,
-            pins: pin_sets
-                .iter()
-                .find(|pins| pins.iccid == profile.wire_iccid()),
+            pins,
             cla,
         })
     }
@@ -627,17 +625,16 @@ impl Card {
         rsp: &mut impl crate::CardBackend,
     ) -> Result<Vec<u8>> {
         let request = Request::parse(c, self.transport)?;
-        let profile = self
+        let (profile, pins) = self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
+            .active_with_pins(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
         let files = ProgrammingFiles::selected(
             profile,
             self.port.channels.file_contexts(),
             i,
             c.cla,
-            &self.pin_sets,
+            Some(pins),
         )?;
         let ch = files.channel;
         let session = self

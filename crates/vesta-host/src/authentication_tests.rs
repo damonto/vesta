@@ -2,9 +2,9 @@
 mod multiple_servers;
 use super::*;
 use crate::cli::parse_eid;
-use crate::host::Host;
 use crate::identity::Identity;
-use crate::personalisation::init;
+use crate::runtime::personalisation::init;
+use crate::runtime::Host;
 use rusqlite::Connection;
 use vesta_card::Card;
 use vesta_ccid::ReaderCard;
@@ -217,7 +217,7 @@ fn exercise_signed_session(
         .unwrap();
     let (used, list, crl_error) = stapling.unwrap_or_default();
     let mut session = rsp::Session::default();
-    let mut backend = rsp::Handler {
+    let mut backend = crate::backend::Backend {
         file_control: Default::default(),
         port: 0,
         clock: None,
@@ -302,7 +302,7 @@ fn exercise_signed_session(
         )
     };
     let request_with_keys =
-        |backend: &mut rsp::Handler<'_>, legacy: Option<&[u8]>, v3: Option<&[u8]>| {
+        |backend: &mut crate::backend::Backend<'_>, legacy: Option<&[u8]>, v3: Option<&[u8]>| {
             let response = backend.exchange(&wrap(0xbf2e, &[])).unwrap();
             let mut challenge = next(&mut response.as_slice(), 0xbf2e).unwrap().value;
             let challenge = next(&mut challenge, 0x80).unwrap().value;

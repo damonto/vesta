@@ -1,33 +1,21 @@
 mod aka;
 mod ara;
-mod bsp;
-mod cell_broadcast;
+mod backend;
 mod cli;
 mod crl;
 mod csim_packet;
-mod der;
-mod download;
 mod enterprise;
-mod host;
 mod identity;
 mod logging;
-mod memory_reset;
-mod mms;
-mod personalisation;
-mod port_state;
+mod messaging;
 mod prose;
-mod rfm_chain;
-mod rpm_switch;
 mod rsp;
-mod schema;
-mod scp03;
-mod scp80;
-mod scp81;
-mod sms_pp;
+mod runtime;
+mod scp;
+mod storage;
 mod suci;
-mod suspension;
-mod ussd;
-mod ussd_submit;
+
+use vesta_rsp::{der, download};
 
 type Error = Box<dyn std::error::Error>;
 

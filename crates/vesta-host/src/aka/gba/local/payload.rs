@@ -1,9 +1,9 @@
 //! Application-to-application encrypted APDU objects (ETSI TS 102 484 §10).
 use crate::{
-    bsp::crypt,
     der::{next, put_length, single, wrap, Result},
     identity::crypto,
-    scp03::cmac,
+    scp::bsp::crypt,
+    scp::scp03::cmac,
 };
 use openssl::{
     memcmp,

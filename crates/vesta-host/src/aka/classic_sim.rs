@@ -1,7 +1,7 @@
 //! Offline assignment of a Profile's GSM-context USIM to its native DF.GSM.
 use super::{applications, STORE};
 use crate::cli::{parse_hex_octets, parse_iccid};
-use crate::host::Host;
+use crate::runtime::Host;
 use crate::{der::Result, Error};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;

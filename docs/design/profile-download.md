@@ -15,9 +15,9 @@ Start with an empty single-port card and a test order containing known USIM file
 
 [SGP.22 v3.1](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf) §4.3 and Annex M distinguish the RSP version from the Profile Package versions. The default build uses the [SGP.22 v2.1](https://www.gsma.com/newsroom/wp-content/uploads/SGP.22_v2.1.pdf#page=166) download encoding and reports SVN 2.1.0. EUICCInfo1 contains the SVN and the two legacy CI key identifier lists. EUICCInfo2 carries the v2 RSP capabilities and is also used for the signed AuthenticateServer response. With the `rsp-v3` feature, the [card](../../crates/vesta-card/src/es10.rs) reports RSP `lowestSvn` 2.1.0 and `highestSvn` 3.1.0. In EUICCInfo2, `baseProfilePackageVersion` stays at 2.3.1 for existing servers. The single entry in `additionalProfilePackageVersions` is 3.3.1 (`AF 05 04 03 03 03 01`). See the [Annex K installation results](tca-annex-k.md#reproduce-the-installation-checks) for coverage and exceptions.
 
-The [Linux configuration](../../crates/vesta-host/src/host/configuration.rs) sets `UICCCapability` to `7F BA FF FF` by default or `7F BE FF FF` with configured [EAP-MD5](sim-coverage.md#eap-md5) or [EAP-SIM](sim-coverage.md#eap-sim) credentials, in ASN.1 bit order, excluding the DER unused-bit count. Under the TCA 3.3.1 definition, bit 31 advertises IoT Minimal. Bit 30 advertises enhanced AKA. EF.eAKA selects enhanced resynchronisation per USIM using [TS 35.249 §§8–9](https://www.etsi.org/deliver/etsi_ts/135200_135299/135249/19.01.00_60/ts_135249v190100p.pdf).
+The [Linux configuration](../../crates/vesta-host/src/runtime/configuration.rs) sets `UICCCapability` to `7F BA FF FF` by default or `7F BE FF FF` with configured [EAP-MD5](sim-coverage.md#eap-md5) or [EAP-SIM](sim-coverage.md#eap-sim) credentials, in ASN.1 bit order, excluding the DER unused-bit count. Under the TCA 3.3.1 definition, bit 31 advertises IoT Minimal. Bit 30 advertises enhanced AKA. EF.eAKA selects enhanced resynchronisation per USIM using [TS 35.249 §§8–9](https://www.etsi.org/deliver/etsi_ts/135200_135299/135249/19.01.00_60/ts_135249v190100p.pdf).
 
-For Milenage, the simulator follows the MSB-first bit numbering in §§5.1.2 and 8.2.2. The [Milenage regression](../../crates/vesta-host/src/aka/algorithm.rs) checks that convention for all six §11.1 inputs. For test set 1, those clauses yield `A2C9AB4819C2`. The printed result `4EDD7FBDC382` corresponds to toggling the two least significant bits of the first octet. An independent OpenSSL calculation reproduced all six published §11.1 results with the low-bit convention. All six §11.2 TUAK vectors match, including the 256-bit MAC and double-iteration cases. [TS 35.249 v19.1.0](https://www.etsi.org/deliver/etsi_ts/135200_135299/135249/19.01.00_60/ts_135249v190100p.pdf)
+For Milenage, the simulator follows the MSB-first bit numbering in §§5.1.2 and 8.2.2. The [Milenage regression](../../crates/vesta-aka/src/algorithm.rs) checks that convention for all six §11.1 inputs. For test set 1, those clauses yield `A2C9AB4819C2`. The printed result `4EDD7FBDC382` corresponds to toggling the two least significant bits of the first octet. An independent OpenSSL calculation reproduced all six published §11.1 results with the low-bit convention. All six §11.2 TUAK vectors match, including the 256-bit MAC and double-iteration cases. [TS 35.249 v19.1.0](https://www.etsi.org/deliver/etsi_ts/135200_135299/135249/19.01.00_60/ts_135249v190100p.pdf)
 
 ### SCP11 and S16
 
@@ -40,12 +40,18 @@ python3 crates/vesta-testkit/tools/check-scp11.py --vesta target/debug/vesta --l
 
 With `rsp-v3`, EUICCInfo1 and EUICCInfo2 carry the same `euiccRspCapability` for a given card state. Bits 15–18 and 20–23 stay set even when the configured server list contains only a pinned Variant O SM-DP+. They describe protocol support. The [server trust policy](../../crates/vesta-host/src/identity/servers.rs) still controls which peers can authenticate. Linux sets bit 24 (push service registration) when the identity has an SM-DS peer or accepts presented chains under its configured roots.
 
-During AuthenticateServer, the [RSP handler](../../crates/vesta-host/src/rsp.rs) signs the received `ctxParams1` encoding as part of `euiccSigned1` (§5.7.13). It checks the Device Change ICCID when required. It does not cache `DeviceInfo` capability flags for installation. The card reads the two installation flags from the first octet of TERMINAL CAPABILITY tag `83` on the command port (§3.4.2, Table 7).
+During AuthenticateServer, the [RSP handler](../../crates/vesta-rsp/src/authentication.rs) signs the received `ctxParams1` encoding as part of `euiccSigned1` (§5.7.13). It checks the Device Change ICCID when required. It does not cache `DeviceInfo` capability flags for installation. The card reads the two installation flags from the first octet of TERMINAL CAPABILITY tag `83` on the command port (§3.4.2, Table 7).
 
 | Mask | Installation check when the bit is clear |
 | --- | --- |
 | `0x20` | Reject Enterprise Rules with `enterpriseRulesNotAllowed`. Other enterprise policy checks still apply. |
 | `0x80` | Reject a Profile carrying an LPA Proxy configuration with `lprNotSupported`. |
+
+## Linux download staging
+
+The [Linux download stage](../../crates/vesta-host/src/rsp/stage.rs) keeps authenticated UPPs up to 64 KiB in memory and parses them directly. Larger packages spill to an anonymous file in the system temporary directory. The [installer](../../crates/vesta-host/src/rsp/installation.rs) reads one Profile Element at a time and copies a successful UPP into SQLite in 64 KiB chunks within the APDU transaction. Use a private, trusted temporary filesystem because the file holds plaintext and closing it does not guarantee erasure.
+
+The [SAIP interpreter](../../crates/vesta-profile/src/stream.rs) accepts up to 8 MiB per UPP. The [delivery handler](../../crates/vesta-host/src/rsp/delivery.rs) separately limits authenticated StoreMetadata to 8 MiB. Both limits stay fixed as card capacity increases. Installation also checks the available space on the card.
 
 ## Fault and recovery cases
 

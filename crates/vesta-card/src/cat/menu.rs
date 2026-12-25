@@ -225,7 +225,7 @@ impl MenuState {
 
 impl Card {
     pub(super) fn next_menu(&mut self) -> Option<SetupMenu> {
-        let active = crate::CardProfile::active_on(&self.profiles, self.port.number)?;
+        let active = self.profiles.active(self.port.number)?;
         let profile = &active.image;
         let owner = self.ecat_endpoint.as_ref().and_then(|e| e.owner(active));
         self.port

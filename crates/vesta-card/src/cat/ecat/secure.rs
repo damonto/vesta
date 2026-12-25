@@ -124,9 +124,8 @@ impl Card {
             || client.len() > 127
             || terminal.len() + client.len() + aid.len() > 219
             || !self
-                .profiles
-                .iter()
-                .any(|p| p.wire_iccid() == iccid && Endpoint::installed(p, aid))
+                .profile_by_iccid(&iccid)
+                .is_some_and(|p| Endpoint::installed(p, aid))
         {
             return Err(Sw::DATA);
         }
@@ -148,7 +147,12 @@ impl Card {
         let Some(endpoint) = &self.ecat_endpoint else {
             return;
         };
-        let Some(profile) = self.profiles.iter().find(|p| endpoint.owner(p).is_some()) else {
+        let Some(profile) = self
+            .profiles
+            .by_iccid(&endpoint.iccid)
+            .map(|i| &self.profiles[i])
+            .filter(|p| endpoint.owner(p).is_some())
+        else {
             self.ecat_endpoint = None;
             return;
         };
@@ -306,7 +310,9 @@ impl Card {
         data: &[u8],
         backend: &mut impl CardBackend,
     ) -> Result<()> {
-        let profile = crate::CardProfile::active_on(&self.profiles, self.port.number)
+        let profile = self
+            .profiles
+            .active(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
         let endpoint = self
             .ecat_endpoint

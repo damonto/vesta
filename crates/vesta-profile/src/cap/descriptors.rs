@@ -16,7 +16,6 @@ fn pin_signature(token: u8) -> Result<&'static [DescriptorType]> {
 }
 
 pub(super) struct DescribedFields {
-    pub(super) interfaces: InterfaceTable,
     pub(super) helper_fields: BTreeMap<u16, Vec<FieldType>>,
     pub(super) instance: Vec<FieldType>,
     pub(super) statics: Vec<(usize, FieldType)>,
@@ -268,17 +267,29 @@ pub(super) fn link_interface_methods(
     Ok(())
 }
 
+pub(super) struct DescriptorContext<'a> {
+    pub(super) pool: &'a [[u8; 4]],
+    pub(super) imported_methods: &'a InterfaceTable,
+    pub(super) import_count: u8,
+    pub(super) imports: Imports<'a>,
+}
+
 pub(super) fn check_descriptors(
     mut input: &[u8],
     class: (&ClassInfo, &BTreeMap<u16, ClassInfo>),
     starts: &mut Vec<(usize, Entry)>,
     component: &MethodComponent,
-    pool: (&[[u8; 4]], &InterfaceTable, u8),
-    imports: Imports,
+    context: DescriptorContext<'_>,
+    table: &mut InterfaceTable,
     modules: &[(&[u8], usize)],
 ) -> Result<DescribedFields> {
     let (applet, helpers) = class;
-    let (pool, imported_methods, import_count) = pool;
+    let DescriptorContext {
+        pool,
+        imported_methods,
+        import_count,
+        imports,
+    } = context;
     let applet_parent = applet.declared_parent;
     let class_offset = applet.offset;
     let applet_callback = |token| applet.applet_callback(token);
@@ -1291,16 +1302,13 @@ pub(super) fn check_descriptors(
         _ => Err(Error::Unsupported),
     };
     let lookup = |offset: &[u8]| signature_at(&types, offset);
-    let mut table = InterfaceTable {
-        applet_field_ranges,
-        applet_event: imports.applet_event.filter(|id| {
-            types
-                .iter()
-                .flat_map(|(_, sig)| sig)
-                .any(|ty| matches!(ty, DescriptorType::Reference { class, .. } if class == id))
-        }),
-        ..Default::default()
-    };
+    table.applet_field_ranges = applet_field_ranges;
+    table.applet_event = imports.applet_event.filter(|id| {
+        types
+            .iter()
+            .flat_map(|(_, sig)| sig)
+            .any(|ty| matches!(ty, DescriptorType::Reference { class, .. } if class == id))
+    });
     for (_, signature) in &types {
         for ty in signature {
             if let DescriptorType::Reference { array: true, class } = *ty {
@@ -1310,13 +1318,7 @@ pub(super) fn check_descriptors(
             }
         }
     }
-    link_interface_methods(
-        &mut table,
-        &classes,
-        imports.interfaces,
-        &types,
-        method_type,
-    )?;
+    link_interface_methods(table, &classes, imports.interfaces, &types, method_type)?;
     let mut constructor_signatures = BTreeSet::new();
     for (owner, desc) in descriptors.clone() {
         let offset = usize::from(u16::from_be_bytes([desc[2], desc[3]]));
@@ -2046,7 +2048,6 @@ pub(super) fn check_descriptors(
         table.helper_field_ranges.insert(owner, start..fields.len());
     }
     Ok(DescribedFields {
-        interfaces: table,
         helper_fields,
         instance: field_types,
         statics: static_fields,

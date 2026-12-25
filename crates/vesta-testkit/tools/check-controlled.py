@@ -1108,7 +1108,7 @@ def check_domain_grant_update(phase):
     if phase == "install":
         update(1, "ef088202200083021100", 0x9000)
         update(2, "ef088202010083020001", 0x6a84)
-        update(3, "ef06820400100001", 0x6a84)
+        update(3, "ef06820404000001", 0x6a84)
     query = ["80f24002164f10" + child + "5c028f90", "00c0000000"]
     entry = tca_rfm("6c7565", 1 if phase == "install" else 2, query, protocol=protocol)
     check_registry_entry(entry, "e3088f02110090022000", projected=True)

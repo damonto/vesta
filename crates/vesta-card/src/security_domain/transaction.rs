@@ -206,7 +206,7 @@ impl Card {
 
     /// Remove one persisted pending installation after a cold restart.
     pub fn rollback_pending_content(&mut self, iccid: [u8; 10], aid: &[u8]) -> Result<()> {
-        let Some(index) = self.profiles.iter().position(|p| p.wire_iccid() == iccid) else {
+        let Some(index) = self.profiles.by_iccid(&iccid) else {
             return Ok(());
         };
         let img = &self.profiles[index].image;
@@ -231,7 +231,7 @@ impl Card {
                 .flatten()
                 .filter(|ch| ch.aid == aid)
             {
-                *channel = Default::default();
+                **channel = Default::default();
             }
         }
         let profile = &mut self.profiles[index];
@@ -271,11 +271,8 @@ impl Card {
                 // A later install may reuse an AID deleted during the script.
                 let pending = self.content_transactions.channels.get_mut(&key).unwrap();
                 let n = pending.objects.len();
-                if let Some(p) = self
-                    .profiles
-                    .iter()
-                    .find(|p| p.wire_iccid() == pending.iccid)
-                {
+                if let Some(index) = self.profiles.by_iccid(&pending.iccid) {
+                    let p = &self.profiles[index];
                     pending.objects.retain(|object| {
                         let present = !p.gp_aid_available(&object.aid);
                         if !present {

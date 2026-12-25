@@ -4484,3 +4484,58 @@ fn stripped_applet_installers_select_separate_receivers_and_share_statics() {
         [2, 0x12, 1, 0x12, 0x34]
     );
 }
+
+#[test]
+fn recovery_releases_each_snapshot_before_reading_the_next() {
+    use std::cell::{RefCell, RefMut};
+    use vesta_profile::{install_with_entropy, relink_profile, ApduTransport, Error};
+
+    // A single scratch buffer backs every read, including the shared package.
+    struct Snapshot<'a>(RefMut<'a, Vec<u8>>);
+    impl AsRef<[u8]> for Snapshot<'_> {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
+    let upp = package();
+    let transport = ApduTransport::T0;
+    let image = install_with_entropy(&upp, transport, |_| panic!("unexpected entropy")).unwrap();
+    image.applets[1]
+        .process(&[0x80, 0x46, 0x73, 0xd1], false)
+        .unwrap();
+    let instances = image
+        .applets
+        .iter()
+        .map(|app| (app.aid().to_vec(), app.modified_fields().unwrap()))
+        .collect();
+    let packages = image
+        .modified_package_fields()
+        .map(|(aid, fields)| (aid.to_vec(), fields))
+        .collect();
+    let scratch = RefCell::new(Vec::new());
+    // Fail each read in turn, then verify a fresh relink recovers both instances.
+    for limit in 0..=3 {
+        let mut requests = 0;
+        let result = relink_profile(&upp, transport.into(), |_| panic!("installer repeated"))
+            .unwrap()
+            .restore_applet_state_from(transport, &instances, &packages, &[], |_, fields| {
+                let mut buf = scratch.try_borrow_mut().expect("snapshot still in use");
+                requests += 1;
+                if requests > limit {
+                    return Err(Error::InsufficientMemory);
+                }
+                buf.clone_from(fields);
+                Ok(Snapshot(buf))
+            });
+        if limit < 3 {
+            assert_eq!(result.err(), Some(Error::InsufficientMemory));
+            assert_eq!(requests, limit + 1);
+        } else {
+            assert_eq!(requests, 3);
+            for (i, app) in result.unwrap().applets.iter().enumerate() {
+                assert_eq!(read(app), [0x73, 0xd1, 0xff, 0xd1, 0, 2, (i + 1) as u8]);
+            }
+        }
+    }
+}

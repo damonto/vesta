@@ -4,12 +4,19 @@ mod messaging;
 mod network;
 mod provisioning;
 mod security_domain;
+mod sessions;
 
 pub use csim::CsimBackend;
 pub use messaging::MessagingBackend;
 pub use network::{EapSimReauth, EapSimState, NetworkBackend};
 pub use provisioning::RspBackend;
 pub use security_domain::SecurityDomainBackend;
+
+pub use sessions::{
+    AraManagement, AraSession, CsimKeyAgreement, CsimRootKeyAgreement, CsimService, CsimUak,
+    GsmDiallingNumber, IsimDigestResponse, MobileIpSession, ProseResponse, ProseUpload,
+    SmsPpOutcome, SmsPpReceiver,
+};
 
 use crate::{Card, DeferredCatTpOta, Result, Sw};
 use alloc::vec::Vec;

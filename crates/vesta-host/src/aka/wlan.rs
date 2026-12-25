@@ -6,7 +6,7 @@ use super::{
     csim_success, is_test_key, STORE,
 };
 use crate::cli::{parse_hex_octets, parse_iccid};
-use crate::host::Host;
+use crate::runtime::Host;
 use crate::{der::Result, Error};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{fs::File, io::Read, path::Path};

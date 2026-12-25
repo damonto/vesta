@@ -5,10 +5,16 @@ edition.workspace = true
 
 [features]
 default = ["rsp-v2"]
-rsp-v2 = ["vesta-card/rsp-v2"]
-rsp-v3 = ["vesta-card/rsp-v3"]
+rsp-v2 = ["vesta-card/rsp-v2", "vesta-rsp/rsp-v2", "vesta-scp/rsp-v2", "vesta-aka/rsp-v2"]
+rsp-v3 = ["vesta-card/rsp-v3", "vesta-rsp/rsp-v3", "vesta-scp/rsp-v3", "vesta-aka/rsp-v3"]
 
 [dev-dependencies]
+vesta-aka.workspace = true
 vesta-ccid.workspace = true
 vesta-card.workspace = true
 vesta-profile = { workspace = true, features = ["std"] }
+vesta-rsp.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
+vesta-scp.workspace = true
+aes.workspace = true
+cbc.workspace = true

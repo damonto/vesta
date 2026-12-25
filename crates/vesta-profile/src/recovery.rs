@@ -37,12 +37,20 @@ pub fn restore_with_gp_records(
 /// Validate and link the UPP without executing applet installers. Apply persisted
 /// file changes before replaying GP records and restoring complete VM snapshots.
 pub fn relink_profile(
-    der: &[u8],
+    mut der: &[u8],
+    session: AppletSession<'_>,
+    entropy: EntropySource,
+) -> Result<InstalledProfile> {
+    relink_package(&mut der, session, entropy)
+}
+
+pub(super) fn relink_package(
+    package: &mut dyn crate::stream::Elements,
     session: AppletSession<'_>,
     entropy: EntropySource,
 ) -> Result<InstalledProfile> {
     interpret_profile(
-        der,
+        package,
         Installation {
             grants: None,
             parameter_dap: parameter_dap::Policy::ProfilePackage,
@@ -57,11 +65,25 @@ pub fn relink_profile(
 impl InstalledProfile {
     /// Replay the GP registry against the recovered filesystem and load the VM snapshots.
     pub fn restore_applet_state(
-        mut self,
+        self,
         transport: ApduTransport,
         instances: &BTreeMap<Vec<u8>, Vec<u8>>,
         packages: &BTreeMap<Vec<u8>, Vec<u8>>,
         records: &[Vec<u8>],
+    ) -> Result<Self> {
+        self.restore_applet_state_from(transport, instances, packages, records, |_, v| Ok(v))
+    }
+
+    /// Restore from an AID index. Read one instance or package snapshot at a
+    /// time, after applying committed GP records in order. The source must
+    /// stay stable throughout recovery.
+    pub fn restore_applet_state_from<'a, T: 'a, V: AsRef<[u8]>>(
+        mut self,
+        transport: ApduTransport,
+        instances: &'a BTreeMap<Vec<u8>, T>,
+        packages: &'a BTreeMap<Vec<u8>, T>,
+        records: &[Vec<u8>],
+        mut read: impl FnMut(&[u8], &'a T) -> Result<V>,
     ) -> Result<Self> {
         let installation = Installation {
             grants: None,
@@ -105,7 +127,11 @@ impl InstalledProfile {
         let mut occupied = [false; 256];
         let mut suci_owners = BTreeSet::new();
         for applet in &mut self.applets {
-            let fields = instances.get(applet.aid()).ok_or(Error::Encoding)?;
+            let bytes = read(
+                applet.aid(),
+                instances.get(applet.aid()).ok_or(Error::Encoding)?,
+            )?;
+            let fields = bytes.as_ref();
             log::trace!(
                 "Restore applet AID={:02X?} snapshot={fields:02X?}",
                 applet.aid()
@@ -131,7 +157,9 @@ impl InstalledProfile {
         for library in [false, true] {
             for package in &self.packages {
                 if package.exports().scalar_fields.is_some() == library {
-                    if let Some(fields) = packages.get(&package.aid) {
+                    if let Some(entry) = packages.get(&package.aid) {
+                        let bytes = read(&package.aid, entry)?;
+                        let fields = bytes.as_ref();
                         log::trace!(
                             "Restore package AID={:02X?} snapshot={fields:02X?}",
                             package.aid

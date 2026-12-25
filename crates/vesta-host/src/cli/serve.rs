@@ -1,7 +1,7 @@
 mod ecat;
 
-use crate::host::{Host, IdentityConfig};
 use crate::identity::TokenConfig;
+use crate::runtime::{Host, IdentityConfig};
 use crate::Error;
 use clap::{ArgAction, ArgGroup, Args};
 use std::{

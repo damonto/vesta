@@ -1,6 +1,6 @@
 //! Optional 3G Access UAK personalization (C.S0065-C Annex E).
 use crate::cli::{parse_hex_octets, parse_iccid};
-use crate::host::Host;
+use crate::runtime::Host;
 use crate::Error;
 use rusqlite::params;
 use std::{fs::File, io::Read, path::Path};
@@ -23,7 +23,7 @@ pub(crate) fn provision(db: &Path, digits: &str, aid: &str, input: &Path) -> Res
     }
     let (family, key) = fields.split_at(4);
     let tx = host.db.transaction()?;
-    crate::schema::execute_one(
+    crate::storage::schema::execute_one(
         &tx,
         "INSERT INTO csim_uak(iccid,aid,family,key) VALUES(?,?,?,?)",
         params![iccid, aid, family, key],

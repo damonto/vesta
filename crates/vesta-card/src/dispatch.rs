@@ -4,8 +4,7 @@ pub(super) mod eap;
 use crate::wire::{put, tlv};
 use crate::{
     envelope, naa, native_sim, pin, platform_aid, security_domain, suspension, wire, ApduTransport,
-    Card, CardBackend, CardProfile, Channel, Command, PlatformDomain, Result, Sw, Unsupported,
-    ARA_M_AID,
+    Card, CardBackend, Channel, Command, PlatformDomain, Result, Sw, Unsupported, ARA_M_AID,
 };
 use alloc::{vec, vec::Vec};
 use vesta_profile::{Applet, AppletSession};
@@ -48,11 +47,7 @@ impl Card {
                 }
             }
         }
-        if let Some(profile) = self
-            .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
-        {
+        if let Some(profile) = self.profiles.active_mut(self.port.number) {
             self.port
                 .channels
                 .reconcile_record_limits(&mut profile.image, None);
@@ -236,12 +231,15 @@ impl Card {
         self.with_applets(&channels, |apps, session| {
             apps[index].select_on_channel(0, 0, session).map_err(Sw)
         })?;
-        self.port.channels[0] = Some(Channel {
-            aid,
-            applet: Some(index),
-            first_gsm_command: true,
-            ..Default::default()
-        });
+        self.port.channels.set(
+            0,
+            Channel {
+                aid,
+                applet: Some(index),
+                first_gsm_command: true,
+                ..Default::default()
+            },
+        );
         Ok(())
     }
 
@@ -411,7 +409,8 @@ impl Card {
     fn extended_applet_channel(&mut self, channel: usize) -> Option<&mut Channel> {
         let ch = self.port.channels[channel].as_mut()?;
         let selected = ch.applet?;
-        CardProfile::active_on(&self.profiles, self.port.number)?
+        self.profiles
+            .active(self.port.number)?
             .image
             .applets
             .get(selected)?
@@ -506,7 +505,7 @@ impl Card {
         // exchange on the basic channel, regardless of the selected application.
         let gsm_application = c.cla == 0xa0
             && self.port.channels[0]
-                .as_ref()
+                .as_deref()
                 .is_some_and(Channel::gsm_application_selected);
         let cat_exchange = native_sim && matches!(c.ins, 0x10 | 0x12 | 0x14 | 0xc2)
             || (c.cla == 0x80 || gsm_application)
@@ -517,7 +516,7 @@ impl Card {
                         && c.p2 == 0
                         && !c.data.is_empty()
                         && c.le.is_none());
-        let enabled = CardProfile::active_on(&self.profiles, self.port.number);
+        let enabled = self.profiles.active(self.port.number);
         // A no-data proactive poll on the basic channel is addressed to the
         // CAT runtime even when ISD-R or an applet was selected most recently.
         let cat_poll = (c.cla, c.ins, c.p1, c.p2) == (0x80, 0xf2, 0, 0x0c)
@@ -538,7 +537,7 @@ impl Card {
             None
         };
         if target.is_some() && (i < 4 || self.port.extended_channels) {
-            self.port.channels[i].get_or_insert_with(Channel::default);
+            self.port.channels[i].get_or_insert_default();
         }
         let selects_management_application = app_selection
             && (platform_aid(c.data) || self.domain(c.data).is_some() || self.ara_aid(c.data));
@@ -766,12 +765,12 @@ impl Card {
                     if !selectable {
                         if selected == target && locked {
                             self.deselect_applet(selected, i, i);
-                            self.port.channels[i] = Some(Channel::default());
+                            self.port.channels.set(i, Channel::default());
                             self.release_application(&previous);
                         }
                         return Err(Sw::CONDITIONS);
                     }
-                    self.port.channels[i] = Some(Channel::default());
+                    self.port.channels.set(i, Channel::default());
                     let reply =
                         self.with_applet_security(i, &other_channels, rsp, |apps, session| {
                             Applet::select_from(
@@ -795,13 +794,16 @@ impl Card {
                             .ok_or(Sw::CONDITIONS)?
                             .applet_scp,
                     );
-                    self.port.channels[i] = Some(Channel {
-                        applet_scp,
-                        applet: target,
-                        first_gsm_command: vesta_profile::is_gsm_application(c.data),
-                        aid: c.data.into(),
-                        ..Default::default()
-                    });
+                    self.port.channels.set(
+                        i,
+                        Channel {
+                            applet_scp,
+                            applet: target,
+                            first_gsm_command: vesta_profile::is_gsm_application(c.data),
+                            aid: c.data.into(),
+                            ..Default::default()
+                        },
+                    );
                     self.release_application(&previous);
                     reply.data
                 }
@@ -917,7 +919,7 @@ impl Card {
                     ) {
                         return Err(Sw::CONDITIONS);
                     }
-                    naa::verified_adf(profile, ch, &self.pin_sets)?;
+                    naa::verified_adf(profile, ch, self.profiles.active_pins(self.port.number))?;
                     ch.auth_blocks = Default::default();
                     let (data, sw) = eap.ok_or(Sw::CONDITIONS)?.authenticate(
                         &c,
@@ -960,7 +962,7 @@ impl Card {
                         return Err(Sw::LENGTH);
                     }
                     let profile = enabled.ok_or(Sw::CONDITIONS)?;
-                    naa::verified_adf(profile, ch, &self.pin_sets)?;
+                    naa::verified_adf(profile, ch, self.profiles.active_pins(self.port.number))?;
                     naa::require_csim_service(profile, &ch.aid, service)?;
                     if service == 15 {
                         // A new RRQ uses committed credentials. Its continuation

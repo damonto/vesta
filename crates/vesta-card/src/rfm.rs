@@ -243,7 +243,7 @@ impl FileScope<'_> {
     fn check_target(
         &self,
         image: &InstalledProfile,
-        channels: &[Option<Channel>],
+        channels: &[crate::ChannelSlot],
         path: &[u8],
         fid: Option<u16>,
         ins: u8,
@@ -392,7 +392,7 @@ impl Session {
     fn check_target(
         &self,
         image: &InstalledProfile,
-        channels: &[Option<Channel>],
+        channels: &[crate::ChannelSlot],
         path: &[u8],
         fid: Option<u16>,
         ins: u8,
@@ -661,7 +661,7 @@ impl Session {
             return self.select(card, index, cmd);
         }
         if pin::is_instruction(cmd.ins) {
-            let profile = &card.profiles[index];
+            let (profile, pins) = card.profiles.for_pin_command(index);
             let path = &self.channel.directory;
             self.check_target(
                 &profile.image,
@@ -671,11 +671,7 @@ impl Session {
                 cmd.ins,
             )?;
             let scope = profile.image.pin_scope_for_path(path).ok_or(Sw::DATA)?;
-            let pins = card
-                .pin_sets
-                .iter_mut()
-                .find(|p| p.iccid == profile.wire_iccid())
-                .ok_or(Sw::UNKNOWN)?;
+
             pins.remote_command(scope, cmd, &mut self.channel, &mut card.port.channels)?;
             return Ok((0x9000, Vec::new()));
         }
@@ -991,8 +987,7 @@ impl Card {
         }
         let index = self
             .profiles
-            .iter()
-            .position(|p| p.enabled_on(self.port.number))
+            .active_index(self.port.number)
             .ok_or(Sw::NOT_FOUND)?;
         Ok((index, Session::open(&self.profiles[index], tar)?))
     }

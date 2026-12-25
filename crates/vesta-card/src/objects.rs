@@ -23,7 +23,7 @@ fn object_error(error: ber_file::ObjectError) -> Sw {
 }
 
 pub(super) fn transfers(
-    channels: &[Option<Channel>],
+    channels: &[crate::ChannelSlot],
     released_channel: Option<usize>,
     id: usize,
 ) -> impl Clone + Iterator<Item = &Transfer> {
@@ -137,7 +137,7 @@ impl Transfer {
 }
 
 pub(super) fn object_sizes(
-    channels: &[Option<Channel>],
+    channels: &[crate::ChannelSlot],
     channel: Option<usize>,
     tree: ProfileFiles<'_>,
     id: usize,
@@ -337,12 +337,9 @@ impl Card {
         if self.current_factory_file(ch, c.p2 & 31).is_some() {
             return Err(Sw(0x6981)); // Transparent EF
         }
-        let (p, fid) =
+        let (p, pins, fid) =
             files::selected_profile_file(&mut self.profiles, self.port.number, ch, c.p2 & 31)?;
-        let pins = self
-            .pin_sets
-            .iter()
-            .find(|pins| pins.iccid == p.wire_iccid());
+
         let quota = write
             .then(|| FileQuota::new(p, 0, self.free_nvm_bytes))
             .transpose()?;
@@ -369,7 +366,7 @@ impl Card {
             image,
             &ch.directory,
             file,
-            pins,
+            Some(pins),
             c,
             if write { 2 } else { 1 },
         )?;
@@ -436,11 +433,7 @@ impl Card {
     /// A nonvolatile RFM selection survives reset. Rebind its BER transfer to
     /// the same backing EF after the profile compacts its file table.
     pub(super) fn reclaim_port_files(&mut self) {
-        let Some(profile) = self
-            .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
-        else {
+        let Some(profile) = self.profiles.active_mut(self.port.number) else {
             return;
         };
         profile.image.reclaim_deleted_files_on_reset();
@@ -468,45 +461,35 @@ impl Card {
 
     /// A running RFM script temporarily owns its channel outside the port slots.
     pub(super) fn reconcile_active_ber_transfers(&mut self, mut remote: Option<&mut Channel>) {
-        for profile in &mut self.profiles {
-            if profile.enabled && !profile.enabled_on(self.port.number) {
-                // Its channel reservations belong to another LSE.
-                continue;
-            }
+        if let Some(profile) = self.profiles.active_mut(self.port.number) {
             for file in profile.image.take_erased_ber_files() {
-                if profile.enabled {
-                    for channel in self
-                        .port
-                        .channels
-                        .file_contexts_mut()
-                        .iter_mut()
-                        .flatten()
-                        .chain(remote.as_deref_mut())
+                for channel in self
+                    .port
+                    .channels
+                    .file_contexts_mut()
+                    .iter_mut()
+                    .filter_map(Option::as_deref_mut)
+                    .chain(remote.as_deref_mut())
+                {
+                    if channel
+                        .object
+                        .as_ref()
+                        .is_some_and(|transfer| transfer.file == file)
                     {
-                        if channel
-                            .object
-                            .as_ref()
-                            .is_some_and(|transfer| transfer.file == file)
-                        {
-                            channel.object = None;
-                        }
+                        channel.object = None;
                     }
                 }
             }
             let released = profile.image.release_ber_reservations(|id| {
-                if profile.enabled {
-                    transfers(self.port.channels.file_contexts(), None, id)
-                        .chain(
-                            remote
-                                .as_deref()
-                                .and_then(|ch| ch.object.as_ref())
-                                .filter(|t| t.file == id),
-                        )
-                        .map(Transfer::reservation)
-                        .sum()
-                } else {
-                    0
-                }
+                transfers(self.port.channels.file_contexts(), None, id)
+                    .chain(
+                        remote
+                            .as_deref()
+                            .and_then(|ch| ch.object.as_ref())
+                            .filter(|t| t.file == id),
+                    )
+                    .map(Transfer::reservation)
+                    .sum()
             });
             profile.details.size -= released;
             self.free_nvm_bytes = self.free_nvm_bytes.saturating_add(released);

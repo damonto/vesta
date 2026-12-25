@@ -321,8 +321,7 @@ impl crate::Card {
             } else {
                 0
             };
-        let profile =
-            crate::CardProfile::active_on(&self.profiles, self.port.number).ok_or(Sw(0x9863))?;
+        let profile = self.profiles.active(self.port.number).ok_or(Sw(0x9863))?;
         let ch = self.port.channels[index].as_mut().ok_or(Sw::CONDITIONS)?;
         let slot = &mut ch.gba_connections.slots[session];
         let active = slot

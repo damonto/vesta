@@ -65,10 +65,7 @@ impl Card {
             .filter(|p| p.channels.checkpoint_modified)
             .map(|p| {
                 let saved = p.channels.persistent().and_then(|(aid, channel)| {
-                    let profile = self
-                        .profiles
-                        .iter()
-                        .find(|profile| profile.enabled_on(p.number))?;
+                    let profile = self.profiles.active(p.number)?;
                     Some(RfmCheckpoint {
                         iccid: profile.wire_iccid(),
                         context: encode(aid, channel),
@@ -83,16 +80,14 @@ impl Card {
         if self.powered || self.port.terminated || !self.port.channels.can_retain() {
             return Err(Sw::CONDITIONS);
         }
-        let profile = self
+        let index = self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number) && p.wire_iccid() == iccid)
+            .active_index(self.port.number)
             .ok_or(Sw::DATA)?;
-        let pins = self
-            .pin_sets
-            .iter()
-            .find(|p| p.iccid == iccid)
-            .ok_or(Sw::DATA)?;
+        let (profile, pins) = self.profiles.with_pins(index);
+        if profile.wire_iccid() != iccid {
+            return Err(Sw::DATA);
+        }
         let (aid, channel) = decode(profile, pins, context)?;
         if let Some(transfer) = &channel.object {
             let pending = transfer.reservation();

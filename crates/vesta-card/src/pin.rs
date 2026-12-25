@@ -114,7 +114,7 @@ impl FileSecurity {
 
     /// TS 102 221 §§8.5.4, 9.3.2: resetting the active application evaluates
     /// its SE again and preserves security inherited in the same session.
-    pub(super) fn reactivate(mut self, channels: &mut [Option<Channel>]) -> Self {
+    pub(super) fn reactivate(mut self, channels: &mut [crate::ChannelSlot]) -> Self {
         for channel in channels.iter_mut().flatten() {
             if self.shares_group(channel.file_security) {
                 channel.file_security.disabled_snapshot = None;
@@ -124,7 +124,7 @@ impl FileSecurity {
         self
     }
 
-    pub(super) fn inherit(channels: &mut [Option<Channel>], origin: usize) -> Result<Self> {
+    pub(super) fn inherit(channels: &mut [crate::ChannelSlot], origin: usize) -> Result<Self> {
         // At most 20 live channels. Using a free group number lets the
         // originating channel close and reopen while its descendants remain.
         let used = channels
@@ -679,46 +679,41 @@ impl Card {
         Ok(zeroize::Zeroizing::new(PinSet::load(image)?.state()))
     }
 
-    /// Encode one Profile's PIN state at a time for the host's APDU transaction.
-    pub fn pin_states(&self) -> impl Iterator<Item = ([u8; 10], Vec<u8>)> + '_ {
-        self.pin_sets.iter().map(|set| (set.iccid, set.state()))
+    /// Check a durable PIN snapshot without generating a new ADM code.
+    pub fn validate_pin_state(image: &InstalledProfile, bytes: &[u8]) -> Result<()> {
+        PinSet::validated(image)
+            .map_err(|_| Sw::DATA)?
+            .restore(bytes)
     }
 
     pub fn pin_state(&self, iccid: [u8; 10]) -> Option<Vec<u8>> {
-        self.pin_sets
-            .iter()
-            .find(|p| p.iccid == iccid)
-            .map(PinSet::state)
+        Some(self.profiles.pins(self.profiles.by_iccid(&iccid)?).state())
     }
+
     pub fn restore_pin_state(&mut self, iccid: [u8; 10], bytes: &[u8]) -> Result<()> {
         if self.powered {
             return Err(Sw::CONDITIONS);
         }
-        self.pin_sets
-            .iter_mut()
-            .find(|p| p.iccid == iccid)
-            .ok_or(Sw::NOT_FOUND)?
-            .restore(bytes)
+        let index = self.profiles.by_iccid(&iccid).ok_or(Sw::NOT_FOUND)?;
+        self.profiles.pins_mut(index).restore(bytes)
     }
     pub(super) fn pin_command(&mut self, i: usize, c: &Command) -> Result<Vec<u8>> {
         let ch = self.port.channels[i].as_ref().ok_or(Sw::CONDITIONS)?;
         if ch.platform.is_some() {
             return Err(Sw::CONDITIONS);
         }
-        let profile =
-            crate::CardProfile::active_on(&self.profiles, self.port.number).ok_or(Sw::UNKNOWN)?;
-        let iccid = profile.wire_iccid();
+        let index = self
+            .profiles
+            .active_index(self.port.number)
+            .ok_or(Sw::UNKNOWN)?;
+        let (profile, pins) = self.profiles.for_pin_command(index);
         let scope = profile
             .image
             .pin_scope_for_path(&ch.directory)
             .ok_or(Sw::DATA)?;
-        let pins = self
-            .pin_sets
-            .iter_mut()
-            .find(|p| p.iccid == iccid)
-            .ok_or(Sw::UNKNOWN)?;
-        let before = pins.disabled_applications();
         let applicable = FileSecurity::application_pins(&profile.image, &ch.aid);
+
+        let before = pins.disabled_applications();
         let source = ch.file_security;
         pins.command(scope, c, self.transport, |index, pin, verified| {
             pin.verified = verified;

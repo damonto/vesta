@@ -38,10 +38,7 @@ impl super::Card {
     fn port_occupied_or_reserved(&self, port: &super::PortState) -> bool {
         port.pending_refresh.is_some_and(|(_, enable)| enable)
             || port.pending_rpm.is_some_and(|plan| plan.enable.is_some())
-            || self
-                .profiles
-                .iter()
-                .any(|profile| profile.enabled_on(port.number))
+            || self.profiles.active_index(port.number).is_some()
     }
 
     pub(super) fn profile_limit_reached(&self) -> bool {

@@ -243,18 +243,7 @@ fn refresh_switch_and_test_memory_reset_queue_signed_notifications() {
     let mut host = Host::open(&path, Some(identity)).unwrap();
     open_isdr(&mut host);
     let list = |host: &mut Host, tag, criteria: &[u8]| {
-        let mut block = command(host, tag, criteria);
-        let mut reply = Vec::new();
-        loop {
-            let (data, status) = block.split_at(block.len() - 2);
-            assert!(data.len() <= 256, "short notification response APDU");
-            reply.extend_from_slice(data);
-            match status {
-                [0x61, le] => block = host.transmit(&[1, 0xc0, 0, 0, *le]),
-                [0x90, 0] => break,
-                other => panic!("notification query {tag:04x} returned {other:02x?}"),
-            }
-        }
+        let reply = chained_command(host, tag, criteria);
         // SGP.22 §§5.7.9–10 permit any response order. Compare the original
         // records in sequence-number order, including numbers wider than u32.
         let body = der::single(&reply, tag).unwrap();
@@ -743,7 +732,7 @@ fn memory_reset_recovers_after_process_loss_and_cancels_on_storage_error() {
     personalise(
         &path,
         eid,
-        crate::personalisation::Personalisation {
+        crate::runtime::personalisation::Personalisation {
             factory_dp: Some(("factory.example", Some([1; 20]))),
             ..Default::default()
         },
@@ -873,7 +862,7 @@ fn memory_reset_recovers_each_mep_layout() {
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
                 .unwrap()
         };
-        assert_eq!(version(), crate::schema::VERSION);
+        assert_eq!(version(), crate::storage::schema::VERSION);
         let mut host = Host::open(&path, None).unwrap();
         assert_eq!(host.card.profiles()[0].assigned_port(), Some(1));
         // MEP-B permits port 1 to be the Command Port. A1/A2 have a dedicated ISD-R.
@@ -886,11 +875,11 @@ fn memory_reset_recovers_each_mep_layout() {
             })
             .is_err());
         drop(host);
-        assert_eq!(version(), crate::schema::VERSION);
+        assert_eq!(version(), crate::storage::schema::VERSION);
         let host = Host::open(&path, None).unwrap();
         assert!(host.card.profiles().is_empty());
         assert_eq!(host.card.current_port(), 0);
-        assert_eq!(version(), crate::schema::VERSION);
+        assert_eq!(version(), crate::storage::schema::VERSION);
         drop(host);
         drop(db);
         std::fs::remove_file(path).unwrap();
@@ -1084,7 +1073,7 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
     personalise(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
-        crate::personalisation::Personalisation {
+        crate::runtime::personalisation::Personalisation {
             ports: Some((1, vesta_card::lsi::MepMode::B)),
             ..Default::default()
         },
@@ -1217,7 +1206,7 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
     personalise(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
-        crate::personalisation::Personalisation {
+        crate::runtime::personalisation::Personalisation {
             ports: Some((1, vesta_card::lsi::MepMode::B)),
             ..Default::default()
         },
@@ -1256,22 +1245,20 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
     ).unwrap();
     {
         let tx = host.db.transaction().unwrap();
-        assert!(Host::sync(
+        assert!(crate::storage::sync(
             &host.card,
             &tx,
-            &[old_id, new_id, other_id],
-            &Host::enabled_profiles(&host.card),
+            &crate::storage::enabled_profiles(&host.card),
             host.id.as_ref()
         )
         .is_err());
     }
     host.db.execute_batch("DROP TRIGGER skip_plan").unwrap();
     let tx = host.db.transaction().unwrap();
-    Host::sync(
+    crate::storage::sync(
         &host.card,
         &tx,
-        &[old_id, new_id, other_id],
-        &Host::enabled_profiles(&host.card),
+        &crate::storage::enabled_profiles(&host.card),
         host.id.as_ref(),
     )
     .unwrap();
@@ -1440,7 +1427,7 @@ fn enterprise_reference_transfer_is_atomic_and_survives_reopen() {
                 .unwrap();
         }
         let tx = host.db.transaction().unwrap();
-        let result = Host::sync(&host.card, &tx, &[first, second], &[], None);
+        let result = crate::storage::sync(&host.card, &tx, &[], None);
         if fail {
             assert!(result.is_err());
             tx.rollback().unwrap();
@@ -1463,7 +1450,7 @@ fn enterprise_reference_transfer_is_atomic_and_survives_reopen() {
             ).unwrap();
         }
         let tx = host.db.transaction().unwrap();
-        let result = Host::sync(&host.card, &tx, &[first, second], &[], None);
+        let result = crate::storage::sync(&host.card, &tx, &[], None);
         if skip_delete {
             assert!(result.is_err());
             tx.rollback().unwrap();

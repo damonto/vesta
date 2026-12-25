@@ -1,4 +1,5 @@
 use super::*;
+use crate::messaging::ussd_submit;
 
 const SUBMIT_REPORT: &str =
     "027100002412b0ff01965e654749974c6fc260237632f9a0b1972bb73f93b2be03462ade49ce82cf45";

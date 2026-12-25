@@ -2,7 +2,7 @@
 //! The parent row and MSA_ID suffice to reconstruct MS without storing a second secret.
 use super::{hmac, Identifier, STORE};
 use crate::der::{end, next, single, take, wrap, Result};
-use crate::schema::execute_one;
+use crate::storage::schema::execute_one;
 use openssl::{memcmp, rand::rand_bytes};
 use rusqlite::{params, Connection, OptionalExtension};
 use vesta_card::{CardProfile, Sw};
@@ -72,7 +72,7 @@ pub(crate) fn remove_endpoints(
     if removed.is_empty() {
         return Ok(());
     }
-    let mut delete = crate::schema::DeleteRows::prepare(db,
+    let mut delete = crate::storage::schema::DeleteRows::prepare(db,
         "gba_local_key WHERE iccid=? AND last_use IN (SELECT parent FROM gba_applet_key WHERE endpoint=?)")?;
     for aid in removed {
         delete.execute(params![iccid, aid])?;

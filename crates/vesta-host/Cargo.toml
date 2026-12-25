@@ -9,21 +9,22 @@ path = "src/main.rs"
 
 [features]
 default = ["rsp-v2"]
-rsp-v2 = ["vesta-card/rsp-v2"]
-rsp-v3 = ["vesta-card/rsp-v3"]
+rsp-v2 = ["vesta-card/rsp-v2", "vesta-rsp/rsp-v2", "vesta-aka/rsp-v2", "vesta-scp/rsp-v2"]
+rsp-v3 = ["vesta-card/rsp-v3", "vesta-rsp/rsp-v3", "vesta-aka/rsp-v3", "vesta-scp/rsp-v3"]
 
 [dependencies]
+vesta-platform.workspace = true
 log.workspace = true
 clap = { workspace = true, features = ["std", "derive", "help", "usage", "error-context"] }
 vesta-card.workspace = true
 vesta-profile = { workspace = true, features = ["std"] }
 vesta-ccid.workspace = true
-rusqlite = { version = "0.37", features = ["bundled", "trace"] }
+rusqlite = { version = "0.37", features = ["bundled", "trace", "blob"] }
 openssl = "0.10"
-httparse = "1.10"
 roxmltree = "0.20"
-keccak = { version = "0.2.4", default-features = false }
 zeroize = { workspace = true, default-features = true, features = ["alloc"] }
 cryptoki = "0.12.1"
-iri-string.workspace = true
-oxilangtag = { version = "0.1.6", default-features = false }
+vesta-rsp.workspace = true
+tempfile.workspace = true
+vesta-aka.workspace = true
+vesta-scp = { workspace = true, features = ["scp81"] }

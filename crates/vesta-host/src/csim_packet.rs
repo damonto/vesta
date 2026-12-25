@@ -38,7 +38,7 @@ pub(super) fn write(
          ON CONFLICT(iccid,aid,block_id) DO UPDATE SET data=excluded.data",
         params![iccid, aid, kind as u8, data],
     )?;
-    crate::schema::expect_one(changed)?;
+    crate::storage::schema::expect_one(changed)?;
     Ok(())
 }
 

@@ -5,7 +5,7 @@ mod payload;
 
 use super::{derive_key, hmac, Files, STORE};
 use crate::der::{end, next, single, wrap, Result};
-use crate::schema::execute_one;
+use crate::storage::schema::execute_one;
 use openssl::memcmp;
 use rusqlite::{params, Connection, OptionalExtension};
 use vesta_card::{CardProfile, Sw};

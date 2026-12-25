@@ -422,7 +422,7 @@ impl Card {
             || self.port.terminated
             || self.profile_change_pending()
             || self.port.clock.is_none()
-            || !self.profiles.iter().any(|p| p.enabled_on(self.port.number))
+            || self.active_profile().is_none()
             || !terminal_supports_cat_tp(terminal)
         {
             return Err(Sw::CONDITIONS);

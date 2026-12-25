@@ -206,12 +206,11 @@ impl Card {
         }
         let req = Request::parse(c.p1, c.data)?;
         let ch = self.port.channels[channel].as_ref().ok_or(Sw::CONDITIONS)?;
-        let profile = self
+        let (profile, pins) = self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
+            .active_with_pins(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
-        let adf = verified_adf(profile, ch, &self.pin_sets)?;
+        let adf = verified_adf(profile, ch, Some(pins))?;
         let aid = &ch.aid;
         require_csim_service(profile, aid, 18)?;
         let path = adf.path.clone();

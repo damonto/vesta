@@ -1,7 +1,7 @@
 //! TS 31.102 §7.1.2.2. A8_V is operator specific (TS 43.020 Annex F.4.4.1).
 use super::{applications, count_authentication, STORE};
 use crate::cli::{parse_hex_octets, parse_iccid};
-use crate::host::Host;
+use crate::runtime::Host;
 use crate::{der::Result, Error};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{fs::File, io::Read, path::Path};
@@ -116,7 +116,7 @@ pub(super) fn authenticate(
     ).optional().map_err(|_| STORE)?.ok_or(MISSING)?;
     let (_, limit) = applications(&profile.image).map_err(|_| Sw::DATA)?;
     count_authentication(db, &iccid, limit)?;
-    let vstk = Zeroizing::new(crate::scp03::cmac(key.as_slice(), random)?);
+    let vstk = Zeroizing::new(crate::scp::scp03::cmac(key.as_slice(), random)?);
     let mut response = Vec::with_capacity(18);
     response.extend([0xdb, 16]);
     response.extend_from_slice(vstk.as_slice());

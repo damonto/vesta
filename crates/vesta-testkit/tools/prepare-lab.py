@@ -1024,7 +1024,7 @@ for version in (2, 3):
     for label, tag in (("constructed", 0xab), ("private", 0xcb), ("multos", 0x8c), ("eap", 0x8a)):
         adjusted = header.replace(services, services[:4] + bytes([tag, 0]))
         (upp / f"TCA-8.2.2.4-v{version}-{label}.der").write_bytes(adjusted + service_base[len(header):])
-    # The Linux card has 1 MiB of RAM. The published minimum fits.
+    # The Linux card has 64 MiB of RAM. The published minimum fits.
     # Request one byte more than capacity in separately named refusal orders.
     for case in (2, 8):
         name = f"TCA-8.2.7.{case}-v{version}"
@@ -1032,7 +1032,7 @@ for version in (2, 3):
         minimum = bytes.fromhex("c704000fffff")
         assert package.count(minimum) == 1
         (upp / f"{name}-over-capacity.der").write_bytes(
-            package.replace(minimum, bytes.fromhex("c70400100001")))
+            package.replace(minimum, bytes.fromhex("c70404000001")))
     hashed = (template_dir / f"8.2.7.14-v{version}.der").read_bytes()
     digest = bytes.fromhex("D6349C09E6A7C93D81F6E2D439D466774747E9A0")
     assert hashed.count(digest) == 1

@@ -1,6 +1,6 @@
 use super::{parse_ci_identifier, parse_eid, parse_hex_octets};
 use crate::aka::gba::local::Rule;
-use crate::personalisation::{personalise, Personalisation};
+use crate::runtime::personalisation::{personalise, Personalisation};
 use crate::Error;
 use clap::{ArgAction, Args};
 use std::{num::NonZeroU8, path::PathBuf};

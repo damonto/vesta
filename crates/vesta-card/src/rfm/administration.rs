@@ -44,11 +44,7 @@ impl Session {
             return Err(Sw(0x6982));
         }
         let factory_fids = card.factory_fids();
-        let profile = &mut card.profiles[index];
-        let pins = card
-            .pin_sets
-            .iter()
-            .find(|p| p.iccid == profile.wire_iccid());
+        let (profile, pins) = card.profiles.with_pins(index);
         let created = profile
             .image
             .create_file_with_platform(

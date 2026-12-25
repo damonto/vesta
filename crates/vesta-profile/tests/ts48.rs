@@ -4619,7 +4619,7 @@ fn mf_file_view_preserves_record_pointer_on_absolute_reads_errors_and_reopen() {
     assert_eq!(file_view_command(&restored, 0, record(0, 4)), Ok(original));
     // Two distinct records expose transitions and failed partial reads at each end.
     let dir = profile.files.iter_mut().find(|f| f.fid == 0x2f00).unwrap();
-    dir.descriptor = vec![0x42, 0x21, 0, 3];
+    dir.descriptor = vesta_profile::FileDescriptor::Record([0x42, 0x21, 0, 3]);
     dir.data = vec![0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc];
     for (n, mode, expected) in [
         (0, 3, Err(0x6f09)),             // before first, linear
@@ -4673,7 +4673,7 @@ fn mf_file_view_search_sets_first_match_and_journals_output_and_pointer() {
     upp.extend(end);
     let mut profile = install(&upp).unwrap();
     let dir = profile.files.iter_mut().find(|f| f.fid == 0x2f00).unwrap();
-    dir.descriptor = vec![0x42, 0x21, 0, 3];
+    dir.descriptor = vesta_profile::FileDescriptor::Record([0x42, 0x21, 0, 3]);
     dir.data = vec![1, 0xaa, 0xaa, 2, 0xaa, 3, 3, 0xbb, 0xaa];
     let search = |num: u8, mode: u8, ind: u16, cap: u8, pattern: &[u8]| {
         let [hi, lo] = ind.to_be_bytes();

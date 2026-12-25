@@ -1,0 +1,25 @@
+[package]
+name = "vesta-scp"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["rsp-v2"]
+scp81 = ["dep:httparse", "dep:iri-string", "dep:hmac"]
+rsp-v2 = ["vesta-card/rsp-v2", "vesta-rsp/rsp-v2"]
+rsp-v3 = ["vesta-card/rsp-v3", "vesta-rsp/rsp-v3"]
+
+[dependencies]
+vesta-card.workspace = true
+vesta-profile.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
+vesta-platform.workspace = true
+vesta-rsp.workspace = true
+aes.workspace = true
+cbc.workspace = true
+cmac.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+iri-string = { workspace = true, optional = true }
+httparse = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }

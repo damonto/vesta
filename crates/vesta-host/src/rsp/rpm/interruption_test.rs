@@ -1,7 +1,8 @@
 use super::*;
 use crate::cli::parse_eid;
-use crate::host::Host;
-use crate::personalisation::personalise;
+use crate::rsp::Authenticated;
+use crate::runtime::personalisation::personalise;
+use crate::runtime::Host;
 use openssl::{ecdsa::EcdsaSig, pkey::PKey, sha::sha256};
 use std::{fs, path::PathBuf, process};
 use vesta_ccid::ReaderCard;
@@ -32,7 +33,7 @@ fn power_loss_exposes_only_the_signed_interruption() {
             authenticated: Some(Authenticated::primary(host.id.as_ref().unwrap())),
             ..Default::default()
         };
-        let mut handler = Handler {
+        let mut handler = Backend {
             file_control: Default::default(),
             port: 0,
             db: &host.db,
@@ -65,7 +66,7 @@ fn power_loss_exposes_only_the_signed_interruption() {
     personalise(
         &path,
         eid,
-        crate::personalisation::Personalisation {
+        crate::runtime::personalisation::Personalisation {
             factory_tests: &[&profile],
             ..Default::default()
         },

@@ -1,12 +1,16 @@
 # Architecture
 
-An external local profile assistant (LPA) connects to the SM-DP+ over ES9+. On Linux it reaches Vesta through PC/SC, the system CCID driver and an imported USB/IP device. The workspace divides responsibility at two Rust interfaces.
+An external local profile assistant (LPA) connects to the SM-DP+ over ES9+. On Linux it reaches Vesta through PC/SC, the system CCID driver and an imported USB/IP device. The reader and card communicate through Rust interfaces.
 
 | Component | Input | Responsibility |
 | --- | --- | --- |
 | `vesta-ccid` | USB/IP transfers and CCID frames | Reader descriptors, power events and APDU transport through `ReaderCard` |
-| `vesta-card` | Reader events and command APDUs | Card state, ports, logical channels and command dispatch |
+| `vesta-card` | Reader events and command APDUs | Card state, channels, dispatch, DER, ARA rule edits and SMS-PP encoding and reassembly |
 | `vesta-profile` | Profile Elements, CAP components and applet calls | Installed files, application objects and Java Card execution |
+| `vesta-platform` | Platform callbacks and signing handles | Entropy, monotonic clock, ECDSA signing and BSP AES key operations |
+| `vesta-aka` | Network authentication requests and Profile credentials | AKA, Milenage, TUAK, SQN windows and SUCI formatting |
+| `vesta-scp` | Protected messages and session state | BSP, SCP03, SCP11 access rules, SCP80 and optional SCP81 over a TLS adapter |
+| `vesta-rsp` | DER and ES10b segments | Authentication, download admission, staged delivery, RPM, device change, notifications and CRL processing |
 | `vesta-host` | CLI configuration and requests for `CardBackend` services | Test identities, host services, SQLite transactions and reopening |
 
 The host supplies the card implementation to the reader. Card and Profile tests can exercise the same command handlers without attaching a USB device.
@@ -26,10 +30,22 @@ MANAGE LSI selects the logical SE for subsequent commands. A targeted reset clea
 
 ## Transactions and recovery
 
-The host commits a Profile switch together with port assignment and the resulting notifications. If REFRESH defers a switch, the committed state records what the next reset must complete. Reopening a database validates factory configuration, reconstructs installed Profiles and reapplies committed GlobalPlatform records and VM snapshots. Repeating an applet installer could allocate objects twice or repeat external effects. [Factory configuration](../../crates/vesta-host/src/host/configuration.rs) · [Profile recovery](../../crates/vesta-profile/src/recovery.rs)
+The [reader adapter](../../crates/vesta-host/src/runtime/reader.rs) translates power, transport and response events. The [runtime](../../crates/vesta-host/src/runtime/transaction.rs) opens a transaction and lends the [Linux backend](../../crates/vesta-host/src/backend.rs) to the card for one command. The backend handles services such as [messaging](../../crates/vesta-host/src/messaging.rs) and [secure channels](../../crates/vesta-host/src/scp.rs). The [RSP session](../../crates/vesta-host/src/rsp.rs) keeps download state across commands.
 
-The host accepts only the database format declared in the schema. Opening an incompatible database fails and preserves the file. Restart tests use temporary databases to exercise successful commits, rollback and recovery. [Database schema](../../crates/vesta-host/src/schema.rs) · [Restart tests](../../crates/vesta-host/src/restart_tests/)
+[Storage](../../crates/vesta-host/src/storage.rs) releases old port assignments before saving changed Profiles, PINs and deletions. An accepted [memory reset](../../crates/vesta-host/src/runtime/memory_reset.rs) commits a marker first so [startup recovery](../../crates/vesta-host/src/runtime/recovery.rs) can resume it after power loss.
 
-## Portability and validation
+The host commits a Profile switch together with port assignment and the resulting notifications. If REFRESH defers a switch, the committed state records what the next reset must complete. Reopening a database validates factory configuration, reconstructs installed Profiles and reapplies committed GlobalPlatform records and VM snapshots. Repeating an applet installer could allocate objects twice or repeat external effects. [Factory configuration](../../crates/vesta-host/src/runtime/configuration.rs) · [Profile recovery](../../crates/vesta-profile/src/recovery.rs)
 
-The card and Profile crates use `core` and `alloc`. The embedded build checks that they compile for a Cortex-M0 target without default features. Actual SE deployment still requires a supported loader and measurements of stack, peak RAM, signature latency, NVM writes and power-loss behavior on the selected chip. Linux is the host with recorded end-to-end PC/SC runs. Native reader enumeration on Windows and macOS remains a separate acceptance step. [Linux interoperability](interoperability.md)
+The host accepts only the database format declared in the schema. Opening an incompatible database fails and preserves the file. Restart tests use temporary databases to exercise successful commits, rollback and recovery. [Database schema](../../crates/vesta-host/src/storage/schema.rs) · [Restart tests](../../crates/vesta-host/src/restart_tests/)
+
+## Large Profile directories
+
+The Linux host accounts for 256 MiB of nonvolatile storage and 64 MiB of simulated card RAM. Actual process RSS and SQLite file size depend on the installed files, applications and runtime state. Each UPP is limited to 8 MiB. Downloads stay in memory through 64 KiB and spill to an anonymous temporary file above that threshold. [Download staging](profile-download.md)
+
+The [directory](../../crates/vesta-card/src/directory.rs) keeps each Profile aligned with its PIN state in installation order and indexes ICCIDs, ISD-P slots and active ports. GetProfilesInfo can select one ICCID or ISD-P AID directly. For large lists, request only the required tags and follow GET RESPONSE until the final status. Unfiltered requests build the full response in memory. The local BF2D value must fit in three length octets (16,777,215 bytes). Clients may impose smaller limits.
+
+The host checks active Profiles and entries touched by each transaction, including disabled Profiles targeted by management commands. Applets can change persistent state through shared references, so enabled Profiles remain in scope even without a directory edit. When a caller obtains a shared directory view, the host also checks disabled VMs for changes. Restored records start clean. During operation the card clears change markers only after commit. Deletion compacts the directory and rebuilds its indexes. Reopening validates and reconstructs every installed Profile, so startup time and resident memory grow with the directory. [Single-card benchmark](../../README.md#measure-a-single-card-with-5000-profiles)
+
+## Linux validation
+
+The protocol libraries use `core` and `alloc`. Linux supplies the runtime, SQLite storage and reader integration. [Linux interoperability](interoperability.md)

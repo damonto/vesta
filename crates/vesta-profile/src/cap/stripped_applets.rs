@@ -5,6 +5,59 @@ pub(super) mod arguments;
 pub(super) mod fields;
 mod signatures;
 
+// The framework exports fix these signatures when the Descriptor component
+// is absent (§6.14). Applet overrides are optional. Declared callbacks must
+// have an entry in the virtual method table.
+pub(super) fn callbacks(
+    applet: &ClassInfo,
+    shareable: u16,
+    starts: &mut Vec<(usize, Entry)>,
+) -> Result<()> {
+    use MethodType::{Aid, Buffer, Interface, Object, Short, This};
+    let mut register = |slot, offset, arguments: &[MethodType], result| {
+        starts.push((
+            offset,
+            Entry::Method(MethodSignature {
+                invocation: Invocation::Virtual(slot),
+                arguments: arguments.into(),
+                result,
+            }),
+        ));
+    };
+    if let Some((slot, offset)) = applet.callback(0) {
+        register(slot, offset, &[This, Object], Some(Short));
+    }
+    if let Some((slot, offset)) = applet.callback(5) {
+        register(
+            slot,
+            offset,
+            &[This, Aid, Short],
+            Some(Interface(shareable)),
+        );
+    }
+    let offset = |slot| applet.virtual_offset(slot).ok_or(Error::Encoding);
+    let interfaces = &applet.interfaces;
+    if let Some([select, deselect]) = interfaces.multi {
+        register(select, offset(select)?, &[This, Short], Some(Short));
+        register(deselect, offset(deselect)?, &[This, Short], None);
+    }
+    if let Some(slot) = interfaces.process_data[0] {
+        register(slot, offset(slot)?, &[This, Buffer, Short, Short], None);
+    }
+    if let Some(slot) = interfaces.process_data[1] {
+        register(
+            slot,
+            offset(slot)?,
+            &[This, Buffer, Short, Short, Buffer, Short],
+            Some(Short),
+        );
+    }
+    if let Some(slot) = interfaces.uninstall {
+        register(slot, offset(slot)?, &[This], None);
+    }
+    Ok(())
+}
+
 fn handler_targets(methods: &[u8]) -> Result<BTreeSet<usize>> {
     let mut data = methods;
     let count = usize::from(bytes(&mut data, 1)?[0]);

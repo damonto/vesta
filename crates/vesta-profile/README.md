@@ -1,6 +1,12 @@
 # vesta-profile
 
-`vesta_profile::install` takes the DER bytes of an unprotected SAIP Profile Package and returns an in-memory `InstalledProfile`. The crate builds the file tree, personalizes applications and links supported Java Card CAPs. It uses `core` and `alloc`. During an RSP download the host checks the installed EF.ICCID against the SM-DP+ metadata, applies ES8+.StoreMetadata policy and persists the profile. [Installer](src/lib.rs) · [Download procedure](../../docs/design/profile-download.md)
+`vesta_profile::install` takes the DER bytes of an unprotected SAIP Profile Package and returns an in-memory `InstalledProfile`. The crate builds the file tree, personalizes applications and links supported Java Card CAPs. It uses `core` and `alloc`. During an RSP download the host checks the installed EF.ICCID against the SM-DP+ metadata, applies ES8+.StoreMetadata policy and persists the profile. [SAIP interpreter](src/saip.rs) · [Download procedure](../../docs/design/profile-download.md)
+
+For a staged package, use [interpret_stream](src/stream.rs) with a bounded Profile Element buffer. Recover with `relink_profile_stream` and apply saved file and VM state before serving commands. [Linux recovery](../vesta-host/src/storage/profiles.rs)
+
+`InstalledFile::descriptor` stores the EF descriptor inline. Read it as a slice with `as_slice()`. A basic descriptor contains two bytes and a record descriptor contains four. The [file initializer](src/tree/definition.rs) resolves `FileDescriptor::Inherited` against the target before publishing a linked EF. The current record count is computed by SELECT.
+
+Follow [file placement](src/tree/placement.rs) for directory and template handling. For Java Card applications, start with [instance installation](src/application/installation.rs), [CAP linking](src/cap/link.rs) and [VM entry points](src/jcvm/entrypoints.rs).
 
 ## Package acceptance
 

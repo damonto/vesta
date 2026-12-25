@@ -124,12 +124,9 @@ impl Card {
         profile.class == 2
             && self
                 .profiles
-                .iter()
-                .filter_map(|p| p.details.enterprise.as_ref())
-                .all(|old| {
-                    old.oid() == next.oid()
-                        && !(reference && old.rules().is_some_and(EnterpriseRules::is_reference))
-                })
+                .enterprise_oid()
+                .is_none_or(|oid| oid == next.oid())
+            && (!reference || self.profiles.enterprise_reference().is_none())
     }
 
     // Count a port once even if both its active and reserved Profiles qualify.
@@ -145,9 +142,10 @@ impl Card {
                     port.pending_refresh
                         .and_then(|(id, enable)| enable.then_some(id))
                 });
-                self.profiles.iter().any(|p| {
-                    applies(p) && (p.enabled_on(port.number) || reserved == Some(p.wire_iccid()))
-                })
+                self.profile_on_port(port.number).is_some_and(&applies)
+                    || reserved
+                        .and_then(|id| self.profile_by_iccid(&id))
+                        .is_some_and(&applies)
             })
             .count()
     }
@@ -161,16 +159,15 @@ impl Card {
         if target.class == 0 {
             return true;
         }
-        let Some((reference, rule)) = self.profiles.iter().find_map(|p| {
-            p.details
-                .enterprise
-                .as_ref()?
-                .rules()
-                .filter(|r| r.is_reference())
-                .map(|r| (p, r))
-        }) else {
+        let Some(reference) = self.profiles.enterprise_reference() else {
             return true;
         };
+        let rule = reference
+            .details
+            .enterprise
+            .as_ref()
+            .and_then(EnterpriseConfiguration::rules)
+            .expect("indexed enterprise reference");
         if !enable {
             return reference.wire_iccid() != target.wire_iccid()
                 || !rule.priority()

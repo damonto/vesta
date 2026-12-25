@@ -1,7 +1,7 @@
 //! Store validated EnterpriseConfiguration values with the Profile directory.
 use crate::{
+    backend::sql,
     download::{Metadata, Reason},
-    rsp::sql,
     Error,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -33,7 +33,7 @@ pub(super) fn save(
     iccid: &[u8; 10],
     config: &EnterpriseConfiguration,
 ) -> rusqlite::Result<()> {
-    crate::schema::execute_one(
+    crate::storage::schema::execute_one(
         db,
         "INSERT INTO profile_enterprise_configuration(iccid,configuration) VALUES(?1,?2)
          ON CONFLICT(iccid) DO UPDATE SET configuration=?2",
@@ -42,57 +42,88 @@ pub(super) fn save(
     Ok(())
 }
 
-pub(super) fn reject_install(
-    db: &Connection,
-    data: &Metadata,
-    capable: bool,
-) -> vesta_card::Result<Option<Reason>> {
-    let candidate = data.enterprise.as_ref();
-    if let Some(config) = candidate {
-        if data.class != 2 {
-            return Ok(Some(Reason::Class));
-        }
-        if config.rules().is_some() && !capable {
-            return Ok(Some(Reason::EnterpriseRulesNotAllowed));
-        }
-        if sql(db.query_row(
+pub(super) struct Directory<'a>(pub(super) &'a Connection);
+
+impl vesta_rsp::policy::Directory for Directory<'_> {
+    fn contains(&self, iccid: &[u8; 10]) -> vesta_card::Result<bool> {
+        sql(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM profiles WHERE iccid=?)",
+            [iccid.as_slice()],
+            |r| r.get(0),
+        ))
+    }
+    fn isdp_in_use(&self, aid: &[u8; 16]) -> vesta_card::Result<bool> {
+        sql(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM profiles WHERE aid=?)",
+            [aid.as_slice()],
+            |r| r.get(0),
+        ))
+    }
+    fn rat(&self) -> vesta_card::Result<std::borrow::Cow<'_, vesta_card::RulesAuthorisationTable>> {
+        crate::runtime::configuration::factory_rat(self.0)
+            .map(std::borrow::Cow::Owned)
+            .map_err(|_| Sw(0x6581))
+    }
+    fn has_operational(&self) -> vesta_card::Result<bool> {
+        sql(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM profiles WHERE class=2)",
+            [],
+            |r| r.get(0),
+        ))
+    }
+    fn has_ppr1(&self) -> vesta_card::Result<bool> {
+        sql(self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM profiles WHERE (policy & ?) != 0)",
             [ProfilePolicyRules::PPR1],
-            |r| r.get::<_, bool>(0),
-        ))? {
-            return Ok(Some(Reason::EnterpriseProfileNotAllowed));
-        }
+            |r| r.get(0),
+        ))
     }
-    let mut stmt = sql(db.prepare("SELECT configuration FROM profile_enterprise_configuration"))?;
-    let mut rows = sql(stmt.query([]))?;
-    while let Some(row) = sql(rows.next())? {
-        let bytes: Vec<u8> = sql(row.get(0))?;
-        let current = EnterpriseConfiguration::parse(&bytes).map_err(|_| Sw(0x6581))?;
-        if candidate.is_some_and(|config| config.oid() != current.oid()) {
-            return Ok(Some(Reason::EnterpriseOidMismatch));
-        }
-        if candidate.is_none()
-            && current
-                .rules()
-                .is_some_and(|rule| rule.is_reference() && rule.enterprise_only())
-        {
-            return Ok(Some(Reason::EnterpriseProfilesOnly));
-        }
-    }
-    if candidate
-        .and_then(EnterpriseConfiguration::rules)
-        .is_some_and(|r| r.is_reference())
-    {
-        return Ok(Some(Reason::EnterpriseRulesError));
-    }
-    Ok(None)
-}
+    fn scan_enterprise(
+        &self,
+        mut check: impl FnMut(&EnterpriseConfiguration) -> Option<Reason>,
+    ) -> vesta_card::Result<Option<Reason>> {
+        let db = self.0;
+        let mut stmt =
+            sql(db.prepare("SELECT configuration FROM profile_enterprise_configuration"))?;
+        let mut rows = sql(stmt.query([]))?;
+        while let Some(row) = sql(rows.next())? {
+            let bytes: Vec<u8> = sql(row.get(0))?;
+            let current = EnterpriseConfiguration::parse(&bytes).map_err(|_| Sw(0x6581))?;
 
+            if let Some(reason) = check(&current) {
+                return Ok(Some(reason));
+            }
+        }
+        Ok(None)
+    }
+}
+use vesta_rsp::provisioning::DeviceCapabilities;
+pub(super) fn metadata_rejection(
+    db: &Connection,
+    data: &Metadata,
+    capabilities: DeviceCapabilities,
+) -> vesta_card::Result<Option<Reason>> {
+    vesta_rsp::policy::metadata_rejection(&Directory(db), data, capabilities)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::der::wrap;
 
+    fn reject_install(
+        db: &Connection,
+        data: &Metadata,
+        enterprise: bool,
+    ) -> vesta_card::Result<Option<Reason>> {
+        metadata_rejection(
+            db,
+            data,
+            DeviceCapabilities {
+                enterprise,
+                lpa_proxy: false,
+            },
+        )
+    }
     fn config(oid: u8, flags: Option<u8>) -> EnterpriseConfiguration {
         let mut fields = [wrap(0x80, &[42, oid]), wrap(0x81, b"Enterprise")].concat();
         if let Some(flags) = flags {

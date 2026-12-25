@@ -7,7 +7,7 @@ use vesta_profile::InstalledProfile;
 use zeroize::Zeroizing;
 
 pub(super) fn installed_csim<'a>(
-    host: &'a crate::host::Host,
+    host: &'a crate::runtime::Host,
     iccid: &[u8; 10],
     aid: &[u8],
 ) -> std::result::Result<&'a CardProfile, crate::Error> {
@@ -71,7 +71,7 @@ pub(crate) fn chap(
         return Err(Sw::LENGTH);
     }
     let key = index.map_or(CsimPacketKey::Hrpd, CsimPacketKey::Simple);
-    let stored = crate::rsp::sql(crate::csim_packet::read(
+    let stored = crate::backend::sql(crate::csim_packet::read(
         db,
         &profile.wire_iccid(),
         aid,

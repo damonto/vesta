@@ -491,7 +491,7 @@ fn factory_default_dp_and_ci_restore_after_clear_and_restart() {
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::personalisation::Personalisation {
+        crate::runtime::personalisation::Personalisation {
             roots: &["discovery.example"],
             factory_dp: Some((server, Some(key))),
             ..Default::default()
@@ -619,7 +619,7 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
     assert!(personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::personalisation::Personalisation {
+        crate::runtime::personalisation::Personalisation {
             factory_tests: &[&source, &source],
             ..Default::default()
         }
@@ -629,7 +629,7 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::personalisation::Personalisation {
+        crate::runtime::personalisation::Personalisation {
             factory_tests: &[&source],
             factory_dp: Some(("factory.example", Some([0x42; 20]))),
             ..Default::default()
@@ -795,7 +795,7 @@ fn configured_root_ds_order_survives_reopen() {
     assert!(personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::personalisation::Personalisation {
+        crate::runtime::personalisation::Personalisation {
             roots: &["ds.test", "DS.TEST."],
             ..Default::default()
         }
@@ -805,7 +805,7 @@ fn configured_root_ds_order_survives_reopen() {
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::personalisation::Personalisation {
+        crate::runtime::personalisation::Personalisation {
             roots: &["first.test", "second.test", "third.test"],
             ..Default::default()
         },

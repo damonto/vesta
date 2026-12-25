@@ -2,8 +2,8 @@
 use super::NS;
 use crate::{
     aka::gba,
-    rsp::sql,
-    scp81::{http::Decoder, Records},
+    backend::sql,
+    scp::scp81::{http::Decoder, Records},
 };
 use openssl::ssl::{ErrorCode, Ssl, SslContext, SslMethod, SslOptions, SslStream, SslVersion};
 use roxmltree::{Document, ParsingOptions};
@@ -43,7 +43,7 @@ pub(crate) fn confirm(
     server: &[u8],
     row: i64,
 ) -> Result<()> {
-    sql(crate::schema::execute_one(
+    sql(crate::storage::schema::execute_one(
         db,
         "DELETE FROM cat_prose_reports WHERE id=? AND iccid=? AND aid=? AND server=?
          AND transaction_id IS NOT NULL",
@@ -83,7 +83,7 @@ pub(crate) fn next(
         |r| r.get(0),
     ))?;
     let client = Client::new(&host, key.btid, key.key, tid, body)?;
-    sql(crate::schema::execute_one(
+    sql(crate::storage::schema::execute_one(
         db,
         "INSERT INTO cat_prose_attempts(report,retry_after) VALUES(?,unixepoch()+60)
          ON CONFLICT(report) DO UPDATE SET retry_after=excluded.retry_after",

@@ -283,7 +283,7 @@ impl Card {
             &[u8::from(p.extended_channels), p.lpa_capabilities],
         );
         wire::put(&mut out, 0x84, &p.terminal_profile);
-        let pins = self.pin_sets.iter().find(|pins| Some(pins.iccid) == owner);
+        let pins = self.profiles.active_pins(self.port.number);
         wire::put(
             &mut out,
             0x85,
@@ -387,12 +387,9 @@ impl Card {
             return Err(Sw::DATA);
         }
         let flags = wire::field(&mut saved, 0x85)?;
-        let pins = self
-            .pin_sets
-            .iter()
-            .position(|pins| Some(pins.iccid) == owner);
+        let pins = self.profiles.active_index(self.port.number);
         if !pins.map_or(flags.is_empty(), |i| {
-            self.pin_sets[i].accepts_checkpoint(flags)
+            self.profiles.pins(i).accepts_checkpoint(flags)
         }) {
             return Err(Sw::DATA);
         }
@@ -494,11 +491,7 @@ impl Card {
             {
                 app.append_remote_ids(&mut other_ids);
             }
-            let profile = self
-                .profiles
-                .iter_mut()
-                .find(|p| p.enabled_on(0))
-                .ok_or(Sw::DATA)?;
+            let profile = self.profiles.active_mut(0).ok_or(Sw::DATA)?;
             let quota = FileQuota::new(profile, 0, self.free_nvm_bytes)?;
             let ram_pool = self
                 .free_ram_bytes
@@ -524,11 +517,11 @@ impl Card {
             quota.settle(profile, &mut self.free_nvm_bytes);
         }
         if let Some(i) = pins {
-            self.pin_sets[i].restore_verifications(flags);
+            self.profiles.pins_mut(i).restore_verifications(flags);
         }
         self.port.channels.fill_with(|| None);
         for (index, ch) in channels {
-            self.port.channels[index] = Some(ch);
+            self.port.channels.set(index, ch);
         }
         self.port.last_available_subscriber = context.last_available_subscriber;
         self.port.event_list = context.event_list;

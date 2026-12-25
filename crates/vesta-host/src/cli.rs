@@ -2,7 +2,7 @@ mod init;
 mod provision;
 mod serve;
 
-use crate::{host::profile_image, Error};
+use crate::{runtime::profile_image, Error};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::fmt::Write;
 use std::path::PathBuf;

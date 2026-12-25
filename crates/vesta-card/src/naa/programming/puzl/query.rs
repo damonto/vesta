@@ -28,11 +28,7 @@ struct Page {
 pub(in crate::naa) struct Pages(BTreeMap<(usize, u8), Page>);
 
 impl Pages {
-    pub(in crate::naa) fn retain_selected(
-        &mut self,
-        channels: &[Option<crate::Channel>],
-        aid: &[u8],
-    ) {
+    pub(in crate::naa) fn retain_selected(&mut self, channels: &[crate::ChannelSlot], aid: &[u8]) {
         self.0.retain(|&(channel, _), _| {
             channels
                 .get(channel)

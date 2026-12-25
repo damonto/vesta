@@ -1,6 +1,6 @@
 use crate::cli::parse_eid;
-use crate::host::Host;
-use crate::personalisation::init;
+use crate::runtime::personalisation::init;
+use crate::runtime::Host;
 use rusqlite::Connection;
 use vesta_ccid::ReaderCard;
 

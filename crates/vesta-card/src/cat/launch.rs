@@ -394,8 +394,8 @@ impl Card {
                 && (self.cat_tp_channel() == Some(id)
                     || self
                         .profiles
-                        .iter()
-                        .filter(|p| p.enabled_on(self.port.number))
+                        .active(self.port.number)
+                        .into_iter()
                         .flat_map(|p| &p.image.applets)
                         .any(|a| a.bip_channels().contains(id)))
         {

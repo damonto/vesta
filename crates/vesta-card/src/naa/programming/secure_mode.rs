@@ -1,7 +1,7 @@
 //! OTASP secure mode (C.S0016-D §3.3.8 and C.S0023-D §§4.5.14–15).
 use super::derivation::f3;
 use crate::naa::ProgrammingSession;
-use crate::{ApduTransport, CardProfile, Channel, Command, CsimBackend, Result, Sw};
+use crate::{ApduTransport, CardProfile, Command, CsimBackend, Result, Sw};
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use subtle::ConstantTimeEq;
@@ -197,7 +197,7 @@ impl SecureMode {
         Ok(fresh)
     }
 
-    pub(in crate::naa) fn retain_selected(&mut self, channels: &[Option<Channel>], aid: &[u8]) {
+    pub(in crate::naa) fn retain_selected(&mut self, channels: &[crate::ChannelSlot], aid: &[u8]) {
         self.messages.retain(|&i, _| {
             channels
                 .get(i)

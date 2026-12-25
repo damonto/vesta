@@ -37,7 +37,7 @@ The host reads optional issuer settings from the identity directory on each open
 
 ## Personalize a new card
 
-Use a fresh database path. After an incompatible format change, preserve the original database and initialize a new one. [Database schema](../crates/vesta-host/src/schema.rs)
+Use a fresh database path. After an incompatible format change, preserve the original database and initialize a new one. [Database schema](../crates/vesta-host/src/storage/schema.rs)
 
 | Option | Effect |
 | --- | --- |

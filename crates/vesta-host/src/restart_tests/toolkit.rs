@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    messaging::{sms_pp, ussd_submit},
+    scp::scp81,
+};
 
 #[test]
 fn scp81_reopen_only_charges_an_attempt_when_bip_is_ready() {

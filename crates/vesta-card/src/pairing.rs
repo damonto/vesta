@@ -190,8 +190,7 @@ impl Card {
         let identity = value.and_then(|bytes| from_terminal(kind, bytes));
         let image = &mut self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
+            .active_mut(self.port.number)
             .ok_or(Sw::CONDITIONS)?
             .image;
         let path = image

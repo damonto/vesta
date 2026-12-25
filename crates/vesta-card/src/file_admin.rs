@@ -44,7 +44,7 @@ pub(super) fn delete_entry_path<'a>(
 }
 
 pub(super) fn supports_child_pins(
-    pins: Option<&super::pin::PinSet>,
+    pins: &super::pin::PinSet,
     tree: ProfileFiles<'_>,
     path: &[u8],
     refs: &[u8],
@@ -53,8 +53,7 @@ pub(super) fn supports_child_pins(
         .administrative_parent(path)
         .ok()
         .and_then(|parent| tree.pin_scope_for_path(parent));
-    pins.zip(scope)
-        .is_some_and(|(pins, scope)| refs.iter().all(|&key| pins.enabled(scope, key).is_some()))
+    scope.is_some_and(|scope| refs.iter().all(|&key| pins.enabled(scope, key).is_some()))
 }
 
 pub(super) fn create_error(err: Error) -> Sw {
@@ -147,29 +146,23 @@ impl Card {
         if command.ins == 0xe8 && self.current_factory_file(ch, 0).is_some() {
             return Err(Sw(0x6982));
         }
-        let profile = self
+        let (profile, pins) = self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
+            .active_with_pins(self.port.number)
             .ok_or(Sw(0x6982))?;
         let tree = profile.image.file_tree();
-        let pins = self
-            .pin_sets
-            .iter()
-            .find(|pins| pins.iccid == profile.wire_iccid());
+
         let path = match command.ins {
             0xfe => &[][..],
             0xe6 if ch.directory.is_empty() => return Err(Sw(0x6900)),
             _ => ch.directory.as_slice(),
         };
-        let se = pins.and_then(|pins| {
-            let aid = if command.ins == 0xfe {
-                &[]
-            } else {
-                ch.aid.as_slice()
-            };
-            ch.file_security.se(&profile.image, aid, pins)
-        });
+        let aid = if command.ins == 0xfe {
+            &[]
+        } else {
+            ch.aid.as_slice()
+        };
+        let se = ch.file_security.se(&profile.image, aid, pins);
         let (fid, rule) = if command.ins == 0xe8 {
             let fid = ch.fid.ok_or(Sw(0x6986))?;
             let file = tree.entry(path, fid).ok_or(Sw(0x6986))?;
@@ -180,7 +173,7 @@ impl Card {
         } else {
             (None, tree.directory_rule(path, se))
         };
-        files::check_access_rule(tree, path, rule, pins, command, 0x20)?;
+        files::check_access_rule(tree, path, rule, Some(pins), command, 0x20)?;
         if command.ins == 0xfe {
             self.finish_card_termination();
             return Ok(Vec::new());
@@ -231,12 +224,10 @@ impl Card {
         }
         let profile_index = self
             .profiles
-            .iter()
-            .position(|p| p.enabled_on(self.port.number))
+            .active_index(self.port.number)
             .ok_or(Sw::NOT_FOUND)?;
         let factory_fids = self.factory_fids();
-        let (other_before, selected_and_after) = self.profiles.split_at_mut(profile_index);
-        let (profile, other_after) = selected_and_after.split_first_mut().ok_or(Sw::NOT_FOUND)?;
+        let (profile, pins, is_isdp) = self.profiles.for_file_admin(profile_index);
         let path = &channel.directory;
         let protects_factory_file = |parent: &[u8], fid| {
             if parent.is_empty() && factory_fids.contains(&fid) {
@@ -251,11 +242,8 @@ impl Card {
         if terminated_parent && command.ins != 0xe4 {
             return Err(Sw(0x6900));
         }
-        let pins = self
-            .pin_sets
-            .iter()
-            .find(|pins| pins.iccid == profile.wire_iccid());
-        let se = pins.and_then(|pins| channel.file_security.se(&profile.image, &channel.aid, pins));
+
+        let se = channel.file_security.se(&profile.image, &channel.aid, pins);
         let quota = FileQuota::new(profile, 0, self.free_nvm_bytes)?;
         let (directory, fid, record) = if command.ins == 0xe0 {
             let (fcp, mask, fid) = create_parameters(command.data)?;
@@ -268,12 +256,11 @@ impl Card {
                     tree,
                     parent,
                     tree.directory_rule(parent, se),
-                    pins,
+                    Some(pins),
                     command,
                     mask,
                 )?;
             }
-            let isdp = &profile.isdp_aid;
             let ara = profile.details.ara.as_ref();
             let created = profile
                 .image
@@ -286,11 +273,7 @@ impl Card {
                         platform_aid(name)
                             || name == ARA_M_AID
                             || ara.is_some_and(|rules| rules.has_client(name))
-                            || name == isdp
-                            || other_before
-                                .iter()
-                                .chain(other_after.iter())
-                                .any(|p| p.isdp_aid == name)
+                            || is_isdp(name)
                     },
                     |tree, refs| supports_child_pins(pins, tree, path, refs),
                 )
@@ -310,7 +293,7 @@ impl Card {
                 return Err(Sw::CONDITIONS);
             };
             let mode = resize_mode(command.p1, ef)?;
-            channel.check_file_access(&profile.image, path, ef, pins, command, 0)?;
+            channel.check_file_access(&profile.image, path, ef, Some(pins), command, 0)?;
             files::check_sharing(
                 self.port.channels.file_contexts(),
                 i,
@@ -369,7 +352,7 @@ impl Card {
                 } else {
                     tree.directory_rule(path, se)
                 };
-                files::check_access_rule(tree, path, rule, pins, command, 0x40)?;
+                files::check_access_rule(tree, path, rule, Some(pins), command, 0x40)?;
             }
             let adf = tree
                 .directory(&target)

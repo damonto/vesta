@@ -1,7 +1,7 @@
 //! Factory assignment of CSIM-provisioned IMS and eHRPD credentials to a network application.
 use super::{applications, Algorithm, STORE};
 use crate::cli::{parse_hex_octets, parse_iccid};
-use crate::host::Host;
+use crate::runtime::Host;
 use crate::{der::Result, Error};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -97,7 +97,7 @@ pub(crate) fn store_ehrpd(
     key: Option<&[u8; 16]>,
     operator: Option<&[u8; 17]>,
 ) -> rusqlite::Result<()> {
-    crate::schema::execute_one(
+    crate::storage::schema::execute_one(
         db,
         "INSERT INTO csim_ehrpd(iccid,aid,root_key,operator) VALUES(?,?,?,?)
          ON CONFLICT(iccid,aid) DO UPDATE SET

@@ -14,12 +14,9 @@ impl Card {
         if self.current_factory_file(ch, sfi).is_some() {
             return Err(Sw(0x6981)); // Transparent EF
         }
-        let (profile, fid) =
+        let (profile, pins, fid) =
             files::selected_profile_file(&mut self.profiles, self.port.number, ch, sfi)?;
-        let pins = self
-            .pin_sets
-            .iter()
-            .find(|p| p.iccid == profile.wire_iccid());
+
         let image = &mut profile.image;
         let ef = image.entry(&ch.directory, fid).ok_or(Sw::NOT_FOUND)?;
         files::check_sharing(
@@ -47,7 +44,7 @@ impl Card {
             image,
             &ch.directory,
             ef,
-            pins,
+            Some(pins),
             access_command,
             if increase { 0 } else { 1 },
         )?;

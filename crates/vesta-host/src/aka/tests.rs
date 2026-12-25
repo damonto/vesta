@@ -1,7 +1,7 @@
 use super::*;
 use crate::der::{take, wrap};
-use crate::host::Host;
-use crate::personalisation::init as init_card;
+use crate::runtime::personalisation::init as init_card;
+use crate::runtime::Host;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -10,31 +10,12 @@ use vesta_ccid::ReaderCard;
 
 const USIM: [u8; 12] = [0xa0, 0, 0, 0, 0x87, 0x10, 2, 0xff, 0x49, 0xff, 5, 0x89];
 
-#[test]
-fn test_imsi_matches_ts_34_108_suffix_ranges_and_ef_encoding() {
-    for (first, second) in [(0x09, 0x10), (0x49, 0x24)] {
-        let mut imsi = [0x08, first, second, 0x10, 0x23, 0x45, 0x67, 0, 0];
-        for suffix in 0..1000 {
-            let hundreds = (suffix / 100) as u8;
-            let tens = (suffix / 10 % 10) as u8;
-            let units = (suffix % 10) as u8;
-            imsi[7] = hundreds << 4 | 8;
-            imsi[8] = units << 4 | tens;
-            // The eight ranges occupy alternate blocks of 63 decimal suffixes.
-            assert_eq!(test_imsi(&imsi), suffix / 63 % 2 == 1, "{imsi:02x?}");
-        }
-        assert!(!test_imsi(&imsi[..8]));
-        assert!(!test_imsi(&[&imsi[..], &[0]].concat()));
-        for byte in 4..9 {
-            for invalid in [0xfa, 0xa0, 0x0a] {
-                let mut malformed = imsi;
-                malformed[byte] = invalid;
-                assert!(!test_imsi(&malformed), "{malformed:02x?}");
-            }
-        }
-    }
+use vesta_aka::algorithm::Milenage;
+use vesta_card::der::next;
+use vesta_profile::PeStatus;
+fn bytes6(n: u64) -> [u8; 6] {
+    n.to_be_bytes()[2..].try_into().unwrap()
 }
-
 fn archived() -> Vec<u8> {
     let zip = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
@@ -371,7 +352,7 @@ fn milenage_replay_state_commits_before_reply_and_survives_reopen() {
     assert_eq!(validate_profile(&host.card.profiles()[0].image, 0), Ok(()));
     // A 256-bit operational key outside the TS 34.108 IMSI range is only
     // legal in a non-test profile.
-    let mut image = crate::host::profile_image(&custom).unwrap();
+    let mut image = crate::runtime::profile_image(&custom).unwrap();
     let fields = [
         wrap(0x80, &[2]),
         wrap(0x81, &[1]),
@@ -404,7 +385,7 @@ fn controlled_suci_apdu_selection_pin_and_reset() {
     let upp = std::fs::read(lab.join("smdpp-data/upp/VESTA-SUCI.der")).unwrap();
     // Exercise service 142 on the same installed tree. The TS.48 fixture
     // predates its UST octet. Service 146 additionally requires EF.NID.
-    let mut image = crate::host::profile_image(&upp).unwrap();
+    let mut image = crate::runtime::profile_image(&upp).unwrap();
     let root = &image.adf(&USIM).unwrap().path;
     let ust = image.content_id(root, 0x6f38).unwrap();
     image.files[ust].data.resize(19, 0);
@@ -445,7 +426,7 @@ fn controlled_suci_apdu_selection_pin_and_reset() {
 
 #[test]
 fn aka_personalization_reports_the_source_element() {
-    let mut image = crate::host::profile_image(&archived()).unwrap();
+    let mut image = crate::runtime::profile_image(&archived()).unwrap();
     let index = image
         .provisioning
         .iter()
@@ -534,7 +515,7 @@ fn mbms_file_installation_preserves_the_isim_file_with_the_same_fid() {
         let result = interpret_with_entropy(
             &package_with_msk(mandated),
             ApduTransport::T0,
-            crate::host::platform_entropy,
+            crate::runtime::platform_entropy,
             |s| statuses.push(s),
         );
         assert_eq!(statuses.len(), 1);
@@ -551,10 +532,10 @@ fn mbms_file_installation_preserves_the_isim_file_with_the_same_fid() {
     std::fs::write(&source, &optional).unwrap();
     for ports in [0, 1] {
         let path = temp("mbms");
-        crate::personalisation::personalise(
+        crate::runtime::personalisation::personalise(
             &path,
             vesta_card::Eid::EXAMPLE.into_bytes(),
-            crate::personalisation::Personalisation {
+            crate::runtime::personalisation::Personalisation {
                 factory_tests: &[&source],
                 ports: Some((ports, vesta_card::lsi::MepMode::B)),
                 ..Default::default()
@@ -805,7 +786,7 @@ fn mbms_in_header_or_usim_service_table_survives_reopen() {
         let result = interpret_with_entropy(
             &package,
             ApduTransport::T0,
-            crate::host::platform_entropy,
+            crate::runtime::platform_entropy,
             |s| statuses.push(s),
         );
         let image = result.unwrap();

@@ -46,7 +46,7 @@ pub fn suci_service_table<'a>(
 pub(super) fn verified_adf<'a>(
     profile: &'a CardProfile,
     channel: &Channel,
-    pin_sets: &[PinSet],
+    pins: Option<&PinSet>,
 ) -> Result<&'a Directory> {
     let aid = &channel.aid;
     let adf = profile
@@ -54,26 +54,18 @@ pub(super) fn verified_adf<'a>(
         .adf(aid)
         .filter(|adf| adf.is_provisioned() && channel.directory.starts_with(&adf.path))
         .ok_or(Sw::CONDITIONS)?;
-    verify_application_pin(profile, adf, pin_sets)?;
+    verify_application_pin(adf, pins)?;
     Ok(adf)
 }
 
-pub(super) fn verify_application_pin(
-    profile: &CardProfile,
-    adf: &Directory,
-    pin_sets: &[PinSet],
-) -> Result<()> {
+pub(super) fn verify_application_pin(adf: &Directory, pins: Option<&PinSet>) -> Result<()> {
     let reference = adf
         .references
         .iter()
         .copied()
         .find(|k| (1..=8).contains(k))
         .ok_or(Sw(0x6982))?;
-    if !pin_sets
-        .iter()
-        .find(|p| p.iccid == profile.wire_iccid())
-        .is_some_and(|pins| pins.permits(&adf.application, reference))
-    {
+    if !pins.is_some_and(|pins| pins.permits(&adf.application, reference)) {
         return Err(Sw(0x6982));
     }
     Ok(())
@@ -168,7 +160,7 @@ impl ProgrammingSession {
         }
     }
 
-    pub(super) fn retain_query_channels(&mut self, channels: &[Option<Channel>]) {
+    pub(super) fn retain_query_channels(&mut self, channels: &[crate::ChannelSlot]) {
         self.zone_pages.retain_selected(channels, &self.aid);
         if let Some(mode) = &mut self.secure_mode {
             mode.retain_selected(channels, &self.aid);
@@ -287,12 +279,11 @@ impl Card {
             return Err(Sw::LENGTH);
         }
         let ch = self.port.channels[i].as_ref().ok_or(Sw::CONDITIONS)?;
-        let profile = self
+        let (profile, pins) = self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
+            .active_with_pins(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
-        let adf = verified_adf(profile, ch, &self.pin_sets)?;
+        let adf = verified_adf(profile, ch, Some(pins))?;
         require_csim_service(profile, &ch.aid, 16)?;
         if c.p2 == 0x82 {
             // EF.3GCIK and CONFIRM_KEYS belong to 3G Access AKA (§5.2.70).
@@ -398,12 +389,11 @@ impl Card {
         id[0] = length;
         let end = 1 + usize::from(length);
         id[end..].fill(0);
-        let profile = self
+        let (profile, pins) = self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
+            .active_with_pins(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
-        let adf = verified_adf(profile, ch, &self.pin_sets)?;
+        let adf = verified_adf(profile, ch, Some(pins))?;
         if !matches!(adf.life_cycle, 5 | 7) {
             return Err(Sw::CONDITIONS);
         }

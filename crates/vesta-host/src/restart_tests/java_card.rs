@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn disabled_applet_lock_survives_reopen_after_shared_access() {
+    let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.7.11-v3.der");
+    let path = database_with_upp("disabled-vm", upp, None);
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE profiles SET esim_port=NULL", [])
+        .unwrap();
+    let mut host = Host::open(&path, None).unwrap();
+    assert_eq!(host.power_on(), vesta_card::ATR);
+    assert!(host.card.touched_profiles().next().is_none());
+    assert!(host.card.profiles()[0].image.applets[0].set_locked(true));
+    assert_eq!(host.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+    assert!(host.card.touched_profiles().next().is_none());
+    drop(host);
+    let host = Host::open(&path, None).unwrap();
+    assert!(host.card.profiles()[0].image.applets[0].is_locked());
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn global_service_changes_commit_with_the_applet_snapshot() {
     let base = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.5-v3.der");
     let (prefix, end) = base.split_at(base.len() - 10);

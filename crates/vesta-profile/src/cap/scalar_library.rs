@@ -206,15 +206,15 @@ pub(super) fn link(
     let mut classes = BTreeMap::new();
     let mut parents = BTreeMap::new();
     let mut interface_ids = Vec::new();
-    let mut interfaces = InterfaceTable {
-        framework,
-        io_exception_class,
-        java_lang,
-        shareable: u16::MAX,
-        imported: imported.imported.clone(),
-        parents: imported.parents.clone(),
-        ..Default::default()
-    };
+    // Build the exported table in its final allocation. Keep only class
+    // and field bindings on the import side during method linking.
+    let mut interfaces = alloc::boxed::Box::<InterfaceTable>::default();
+    interfaces.framework = framework;
+    interfaces.io_exception_class = io_exception_class;
+    interfaces.java_lang = java_lang;
+    interfaces.shareable = u16::MAX;
+    interfaces.imported = core::mem::take(&mut imported.imported);
+    interfaces.parents = core::mem::take(&mut imported.parents);
     while !class_data.is_empty() {
         let offset = u16::try_from(class_size - class_data.len()).map_err(|_| Error::Encoding)?;
         if class_data[0] & 0x80 != 0 {
@@ -226,7 +226,7 @@ pub(super) fn link(
                 offset,
                 None,
                 InterfaceImports {
-                    imported_parents: Some(&imported.parents),
+                    imported_parents: Some(&interfaces.parents),
                     ..Default::default()
                 },
             )?;
@@ -1291,58 +1291,54 @@ pub(super) fn link(
     }
     Program::link_peer_calls(&mut programs, &interfaces, None)?;
     let programs: Shared<[_]> = programs.into();
-    let mut table = InterfaceTable {
-        library_resources: Some(resources),
-        field_exports,
-        library_class_tokens: Shared::new(class_tokens),
-        bound_static_calls: dependencies.bound_static_calls.clone(),
-        library_type_imports: external
-            .iter()
-            // Bound scalar fields need no class token in the eventual applet.
-            // Superclasses and constructor or virtual targets need runtime type bindings.
-            .filter(|&(&package, _)| {
-                dependencies.fields.is_empty()
-                    || exported_classes.values().any(|class| {
-                        class
-                            .interface_slots
-                            .keys()
-                            .any(|id| id.to_be_bytes()[0] == package)
-                    })
-                    || parents.values().any(|p| p.to_be_bytes()[0] == package)
-                    || dependencies
-                        .virtuals
+    interfaces.library_resources = Some(resources);
+    interfaces.field_exports = field_exports;
+    interfaces.library_class_tokens = Shared::new(class_tokens);
+    interfaces.library_type_imports = external
+        .iter()
+        // Bound scalar fields need no class token in the eventual applet.
+        // Superclasses and constructor or virtual targets need runtime type bindings.
+        .filter(|&(&package, _)| {
+            dependencies.fields.is_empty()
+                || exported_classes.values().any(|class| {
+                    class
+                        .interface_slots
                         .keys()
-                        .chain(dependencies.constructors.keys())
-                        .chain(dependencies.bound_static_calls.iter())
-                        .any(|(owner, _)| owner.to_be_bytes()[0] == package)
-                    || referenced_types
-                        .range(
-                            u16::from_be_bytes([package, 0])
-                                ..=u16::from_be_bytes([package, u8::MAX]),
-                        )
-                        .next()
-                        .is_some()
-            })
-            .map(|(&token, (id, _))| (token, id.clone()))
-            .collect(),
-        library_array_covariance: true,
-        constructed_dependencies: dependencies
-            .constructors
-            .keys()
-            .map(|&(class, _)| class)
-            .collect(),
-        virtual_dependencies: dependencies
-            .virtuals
-            .keys()
-            .filter(|(owner, _)| *owner >= 0x8000)
-            .copied()
-            .collect(),
-        static_dependencies: external.values().map(|(id, _)| id.clone()).collect(),
-        library_class_array_signatures,
-        library_interface_signatures: !interface_ids.is_empty(),
-        scalar_fields,
-        ..interfaces
-    };
+                        .any(|id| id.to_be_bytes()[0] == package)
+                })
+                || parents.values().any(|p| p.to_be_bytes()[0] == package)
+                || dependencies
+                    .virtuals
+                    .keys()
+                    .chain(dependencies.constructors.keys())
+                    .chain(dependencies.bound_static_calls.iter())
+                    .any(|(owner, _)| owner.to_be_bytes()[0] == package)
+                || referenced_types
+                    .range(
+                        u16::from_be_bytes([package, 0])..=u16::from_be_bytes([package, u8::MAX]),
+                    )
+                    .next()
+                    .is_some()
+        })
+        .map(|(&token, (id, _))| (token, id.clone()))
+        .collect();
+    interfaces.library_array_covariance = true;
+    interfaces.constructed_dependencies = dependencies
+        .constructors
+        .keys()
+        .map(|&(class, _)| class)
+        .collect();
+    interfaces.virtual_dependencies = dependencies
+        .virtuals
+        .keys()
+        .filter(|(owner, _)| *owner >= 0x8000)
+        .copied()
+        .collect();
+    interfaces.static_dependencies = external.values().map(|(id, _)| id.clone()).collect();
+    interfaces.library_class_array_signatures = library_class_array_signatures;
+    interfaces.library_interface_signatures = !interface_ids.is_empty();
+    interfaces.scalar_fields = scalar_fields;
+    interfaces.bound_static_calls = dependencies.bound_static_calls;
     {
         // The caller may receive the array through Object[] without naming its
         // allocated component anywhere in its own CAP.
@@ -1361,7 +1357,7 @@ pub(super) fn link(
             if package == lang && (1..=11).contains(&token)
                 || Some(package) == framework && framework_api::LIBRARY_CLASSES.contains(&token)
             {
-                table
+                interfaces
                     .array_components
                     .insert(class, field_imports.reference_type(class, 0)?);
             }
@@ -1369,7 +1365,7 @@ pub(super) fn link(
     }
     let class_refs = Some({
         Shared::new(crate::jcvm::LibraryClassRefs {
-            tokens: table.library_class_tokens.clone(),
+            tokens: interfaces.library_class_tokens.clone(),
             ..Default::default()
         })
     });
@@ -1388,7 +1384,7 @@ pub(super) fn link(
                 .constructors
                 .insert(token.1, Some(method));
         } else if flags & 8 != 0 {
-            table.static_exports.insert(token, method);
+            interfaces.static_exports.insert(token, method);
         } else {
             let class = hidden_layouts
                 .get_mut(&owner)
@@ -1412,17 +1408,17 @@ pub(super) fn link(
         }
         (token, Shared::new(class))
     };
-    table.hidden_classes = hidden_layouts
+    interfaces.hidden_classes = hidden_layouts
         .into_iter()
-        .map(|(offset, class)| (table.library_class_tokens[&offset], class))
+        .map(|(offset, class)| (interfaces.library_class_tokens[&offset], class))
         .map(bind_fields)
         .collect();
-    table.class_exports = exported_classes.into_iter().map(bind_fields).collect();
-    table.type_only_exports = type_only_exports.into_iter().map(bind_fields).collect();
+    interfaces.class_exports = exported_classes.into_iter().map(bind_fields).collect();
+    interfaces.type_only_exports = type_only_exports.into_iter().map(bind_fields).collect();
     Ok((
         header.package.into(),
         header.version,
-        PackageCode::Library(alloc::boxed::Box::new(table)),
+        PackageCode::Library(interfaces),
     ))
 }
 

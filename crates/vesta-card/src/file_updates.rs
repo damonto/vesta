@@ -60,11 +60,7 @@ impl Card {
 
     fn deliver_file_update(&mut self, iccid: [u8; 10], aid: &[u8], path: &[u8], info: &[&[u8]]) {
         let event = ToolkitEvent::ExternalFileUpdate;
-        let Some(profile) = self
-            .profiles
-            .iter()
-            .find(|p| p.enabled_on(self.port.number) && p.wire_iccid() == iccid)
-        else {
+        let Some(profile) = self.active_profile().filter(|p| p.wire_iccid() == iccid) else {
             return;
         };
         let mut apps: Vec<_> = profile
@@ -180,7 +176,7 @@ impl Card {
 
     pub fn restore_file_update(&mut self, marker: PendingFileUpdate) -> Result<()> {
         if marker.channel >= 20
-            || !self.profiles.iter().any(|p| p.wire_iccid() == marker.iccid)
+            || self.profiles.by_iccid(&marker.iccid).is_none()
             || !(4..=12).contains(&marker.path.len())
             || !marker.path.starts_with(&[0x3f, 0])
             || !marker.path.len().is_multiple_of(2)

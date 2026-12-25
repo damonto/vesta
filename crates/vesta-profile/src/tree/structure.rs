@@ -248,6 +248,7 @@ impl StructurePlan {
                 references: directory.references,
                 pin_objects: Some(directory.pin_objects.to_vec()),
                 identification: parent.identification,
+                fields_offset: parent.fields_offset,
                 arr: parameters.arr.to_vec(),
                 life_cycle: parameters.life_cycle,
                 descriptor: [directory.kind, 0x21],

@@ -108,17 +108,16 @@ impl Card {
         if c.le.is_some_and(|n| n < 2) {
             return Err(Sw::correct_length(2));
         }
-        let profile = self
+        let (profile, pins) = self
             .profiles
-            .iter_mut()
-            .find(|profile| profile.enabled_on(self.port.number))
+            .active_with_pins(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
         let files = ProgrammingFiles::selected(
             profile,
             self.port.channels.file_contexts(),
             index,
             c.cla,
-            &self.pin_sets,
+            Some(pins),
         )?;
         let &[nam] = files.binary(EF_NAMLOCK, false)? else {
             return Err(Sw::DATA);

@@ -340,10 +340,9 @@ impl Card {
             // TS 31.103 §7.1.2: the GSM context is reserved for an ISIM.
             return Err(Sw(0x9864));
         }
-        let profile = self
+        let (profile, pins) = self
             .profiles
-            .iter_mut()
-            .find(|p| p.enabled_on(self.port.number))
+            .active_with_pins(self.port.number)
             .ok_or(Sw::CONDITIONS)?;
         if !identity && !crate::pairing::permits(&profile.image, aid, &self.port.pairing_identities)
         {
@@ -359,7 +358,7 @@ impl Card {
         {
             return Err(Sw::LENGTH);
         }
-        verified_adf(profile, ch, &self.pin_sets)?;
+        verified_adf(profile, ch, Some(pins))?;
         if c.ins == 0x89 {
             if c.p2 == 0x85 && !is_usim_aid(aid) {
                 return Err(Sw(0x9864));
