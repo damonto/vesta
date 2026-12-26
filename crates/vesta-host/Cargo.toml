@@ -22,7 +22,7 @@ vesta-profile = { workspace = true, features = ["std"] }
 vesta-ccid.workspace = true
 rusqlite = { version = "0.37", features = ["bundled", "trace", "blob"] }
 openssl = "0.10"
-roxmltree = "0.20"
+roxmltree = "0.21"
 zeroize = { workspace = true, default-features = true, features = ["alloc"] }
 cryptoki = "0.12.1"
 vesta-rsp.workspace = true
