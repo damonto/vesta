@@ -20,7 +20,7 @@ clap = { workspace = true, features = ["std", "derive", "help", "usage", "error-
 vesta-card.workspace = true
 vesta-profile = { workspace = true, features = ["std"] }
 vesta-ccid.workspace = true
-rusqlite = { version = "0.37", features = ["bundled", "trace", "blob"] }
+rusqlite = { version = "0.44", features = ["bundled", "trace", "blob"] }
 openssl = "0.10"
 roxmltree = "0.20"
 zeroize = { workspace = true, default-features = true, features = ["alloc"] }
