@@ -18,7 +18,7 @@ case "$target" in
     *) echo "Unsupported target: $target" >&2; exit 2 ;;
 esac
 case "$edition" in
-    rsp-v2) sgp_version=2.1.0 ;;
+    rsp-v2) sgp_version=2.5.0 ;;
     rsp-v3) sgp_version=3.1.0 ;;
     *) echo "Unsupported RSP edition: $edition" >&2; exit 2 ;;
 esac
