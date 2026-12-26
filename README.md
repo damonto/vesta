@@ -1,6 +1,6 @@
 # Vesta
 
-Vesta is a consumer eUICC emulator written in Rust. Use a Local Profile Assistant (LPA) to download, install and manage test eSIM profiles on Linux. It exposes a virtual USB smart-card reader over USB/IP and saves card state across restarts.
+Vesta is a consumer eUICC emulator written in Rust. Use a Local Profile Assistant (LPA) to download, install and manage test eSIM profiles on Linux. It serves the card over USB/IP or directly to a Qualcomm modem using Remote UIM, and saves card state across restarts.
 
 ## Quick start
 
@@ -24,6 +24,7 @@ Recorded Linux runs cover test-profile download, installation, enablement and re
 ## Documentation
 
 - [Run Vesta](docs/running.md) and [configure a card](docs/configuration.md).
+- [Use a Qualcomm modem with Remote UIM](docs/reader.md#offer-the-card-to-a-qualcomm-modem).
 - [Browse all documentation](docs/README.md) for usage guides, design and coverage.
 - [Contribute](CONTRIBUTING.md) for development conventions and required checks.
 

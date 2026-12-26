@@ -16,7 +16,17 @@ pub(super) struct Serve {
     db: PathBuf,
     /// Bind the USB/IP reader (for example 127.0.0.1:3240).
     #[arg(long, value_name = "LOOPBACK:PORT", help_heading = "Reader")]
-    listen_address: String,
+    #[cfg_attr(target_os = "linux", arg(required_unless_present = "uim_remote"))]
+    #[cfg_attr(not(target_os = "linux"), arg(required = true))]
+    listen_address: Option<String>,
+    /// Offer the card to this Qualcomm QMI device (qmi-proxy when available, otherwise direct).
+    #[cfg(target_os = "linux")]
+    #[arg(long, value_name = "DEVICE", conflicts_with_all = ["listen_address", "reader_pin_file"], help_heading = "Reader")]
+    uim_remote: Option<String>,
+    /// Modem slot for Remote UIM (default 1).
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "uim_remote", conflicts_with = "listen_address", value_parser = clap::value_parser!(u32).range(1..=3), help_heading = "Reader")]
+    slot: Option<u32>,
     /// Bind a protected eCAT endpoint for this run using a private TSV file with a fresh PSK.
     #[arg(long, value_name = "FILE", help_heading = "Reader")]
     ecat_endpoint: Option<PathBuf>,
@@ -74,8 +84,16 @@ impl Serve {
         if let Some(path) = &self.ecat_endpoint {
             ecat::bind(&mut host.card, path)?;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(device) = &self.uim_remote {
+            return crate::uim_remote::serve(host, device, self.slot.unwrap_or(1));
+        }
+        let address = self
+            .listen_address
+            .as_deref()
+            .ok_or("missing reader address")?;
         let pin = self.reader_pin_file.as_deref().map(read_pin).transpose()?;
-        Ok(vesta_ccid::serve(&self.listen_address, host, pin)?)
+        Ok(vesta_ccid::serve(address, host, pin)?)
     }
 }
 
@@ -133,6 +151,19 @@ mod tests {
         };
         assert!(parse(&[]).is_err());
         assert!(parse(&["addr", "dir", "peer"]).is_err());
+        #[cfg(target_os = "linux")]
+        {
+            assert!(parse(&["--uim-remote", "/dev/cdc-wdm0", "--slot", "2"]).is_ok());
+            for args in [
+                &["--slot", "2", "--listen-address", "addr"][..],
+                &["--uim-remote", "dev", "--slot", "0"],
+                &["--uim-remote", "dev", "--slot", "4"],
+                &["--uim-remote", "dev", "--listen-address", "addr"],
+                &["--uim-remote", "dev", "--reader-pin-file", "pin"],
+            ] {
+                assert!(parse(args).is_err(), "{args:?}");
+            }
+        }
         let parse_with_listener = |args: &[&str]| {
             Cli::try_parse_from(
                 ["vesta", "serve", "card.db", "--listen-address", "addr"]

@@ -60,3 +60,15 @@ Identify the Vesta import in `usbip port`. Replace `PORT` with the displayed por
 usbip port
 sudo usbip detach -p PORT
 ```
+
+## Offer the card to a Qualcomm modem
+
+On Linux, Vesta can serve an existing card database directly over QMI UIM Remote (service 0x32). Use a modem with Remote UIM enabled in its firmware and a native QMI control port. Vesta probes the Linux abstract `qmi-proxy` socket at startup and on reconnect. When the socket has no listener, Vesta opens the device directly and synchronizes the QMI control point. Direct access requires read/write permission and exclusive use of the control port. When Sigmo provides the shared proxy, start Sigmo first and wait for it to discover the target modem before starting Vesta. The availability message should then show `qmi-proxy`. When using a standalone proxy with ModemManager, start the proxy before either client opens the device. A reachable proxy's handshake or service errors are reported to the caller. Select the modem's active physical slot (1–3, default 1).
+
+```sh
+target/debug/vesta serve card.db --uim-remote /dev/cdc-wdm0 --slot 1
+```
+
+The message `Remote UIM available` means the modem accepted the offer. The same line identifies the selected transport (`qmi-proxy` or `direct`). When the modem connects, Vesta returns the card's current ATR and processes its T=0 commands. In Sigmo, check the active slot's card type, then open its eSIM profiles and compare the EID and ICCIDs with those of the served database. For a first test, use a card with an enabled test USIM profile. To query eUICCInfo2 or perform a download, supply the usual [download identity options](configuration.md#download-identities).
+
+This mode uses one modem slot per process and one QMI control port. Initial proxy, service allocation and offer failures are reported at startup. After an accepted offer, Vesta reconnects on modem or proxy loss. Encrypted command APDUs receive a failure response for that command and leave the session available for subsequent commands. On Ctrl-C or SIGTERM, Vesta waits for acknowledgement of the active APDU response, including its remaining segments, before withdrawing the offer. Target firmware must expose the remote ATR and route ordinary UIM logical-channel commands to the remote card for Sigmo to manage profiles. MBIM-only ports and firmware requiring a vendor-specific activation sequence are outside the tested path.

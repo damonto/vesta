@@ -1,0 +1,216 @@
+//! Linux Qualcomm Remote UIM reader. The modem originates card commands.
+#[cfg(test)]
+mod direct_tests;
+mod endpoint;
+mod session;
+mod transport;
+mod wire;
+
+use crate::{runtime::Host, Error};
+use session::{Request, Session};
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use transport::Transport;
+use vesta_ccid::ReaderCard;
+use wire::{Event, Indication};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(250);
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn stop(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn serve(mut host: Host, device: &str, slot: u32) -> Result<(), Error> {
+    if !std::path::Path::new(device).is_absolute() {
+        return Err("Remote UIM requires an absolute QMI device path".into());
+    }
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        // This standalone command owns the handlers until process exit.
+        if unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) } == libc::SIG_ERR
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    let mut connected_once = false;
+    let mut delay = 1;
+    // A shared proxy can retain outstanding transactions after releasing a CID.
+    let mut transaction = 0u16;
+    while !STOP.load(Ordering::Relaxed) {
+        let result = Transport::open(device).and_then(|mut transport| {
+            let mode = transport.mode();
+            run(
+                &mut transport,
+                &mut host,
+                slot,
+                &STOP,
+                &mut transaction,
+                || {
+                    eprintln!("Remote UIM available on {device}, slot {slot} ({mode})");
+                    connected_once = true;
+                    delay = 1;
+                },
+            )
+        });
+        if host.failed {
+            return Err("Remote UIM card storage failure".into());
+        }
+        if let Err(e) = result {
+            if STOP.load(Ordering::Relaxed) {
+                return Err(format!("Remote UIM shutdown on {device}: {e}").into());
+            }
+            if !connected_once {
+                return Err(format!("Remote UIM on {device}: {e}").into());
+            }
+            eprintln!("Remote UIM on {device}: {e}. Reconnecting in {delay}s");
+            for _ in 0..delay * 4 {
+                if STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(POLL);
+            }
+            delay = (delay * 2).min(30);
+        }
+    }
+    Ok(())
+}
+
+struct Pending {
+    transaction: u16,
+    message: u16,
+    deadline: Instant,
+}
+
+fn run(
+    transport: &mut Transport,
+    card: &mut impl ReaderCard,
+    slot: u32,
+    stop: &AtomicBool,
+    transaction: &mut u16,
+    mut available: impl FnMut(),
+) -> io::Result<()> {
+    let mut session = Session::new(card, slot);
+    let mut pending: Option<Pending> = None;
+    let mut offered = false;
+    let mut request = Some(Request {
+        message: wire::EVENT,
+        body: wire::event(slot, Event::Available)?,
+    });
+    let drain_result = loop {
+        // A sent response belongs to the card until the modem acknowledges it.
+        if stop.load(Ordering::Relaxed) && !session.has_active_exchange() {
+            break Ok(());
+        }
+        if pending.is_none() {
+            if request.is_none() {
+                request = session.next()?;
+            }
+            if let Some(req) = request.take() {
+                *transaction = transaction.wrapping_add(1).max(1);
+                transport.send(*transaction, req.message, &req.body)?;
+                log::debug!(
+                    "Remote UIM slot={slot} request={:#06x} transaction={transaction}",
+                    req.message
+                );
+                pending = Some(Pending {
+                    transaction: *transaction,
+                    message: req.message,
+                    deadline: Instant::now() + REQUEST_TIMEOUT,
+                });
+            }
+        }
+        let now = Instant::now();
+        let deadline = pending
+            .as_ref()
+            .map_or(now + POLL, |p| p.deadline.min(now + POLL));
+        if deadline <= now {
+            break Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Remote UIM acknowledgement timed out",
+            ));
+        }
+        let Some(frame) = transport.receive(deadline)? else {
+            continue;
+        };
+        match frame.flags {
+            2 => {
+                if pending.as_ref().is_none_or(|p| {
+                    (p.transaction, p.message) != (frame.transaction, frame.message)
+                }) {
+                    continue;
+                }
+                if let Err(error) = wire::check_result(&frame.body) {
+                    break Err(error);
+                }
+                pending = None;
+                if !offered {
+                    available();
+                    offered = true;
+                }
+                if frame.message == wire::APDU {
+                    session.acknowledged();
+                }
+            }
+            4 => {
+                let Some(ind) = wire::parse_indication(frame.message, &frame.body, slot)? else {
+                    continue;
+                };
+                log::debug!("Remote UIM slot={slot} indication={:#06x}", frame.message);
+                if let Indication::Apdu { id, command } = ind {
+                    if !stop.load(Ordering::Relaxed) {
+                        session.enqueue(id, command)?;
+                    }
+                    continue;
+                }
+                // CONNECT may arrive before the modem acknowledges the initial offer.
+                if offered {
+                    pending = None;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    break Ok(());
+                }
+                request = match ind {
+                    Indication::Disconnect | Indication::PowerDown => {
+                        session.down();
+                        None
+                    }
+                    _ => Some(session.power_up(matches!(ind, Indication::Reset))?),
+                };
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unexpected QMI service flags",
+                ))
+            }
+        }
+    };
+    if stop.load(Ordering::Relaxed) {
+        *transaction = transaction.wrapping_add(1).max(1);
+        withdraw(transport, slot, *transaction)?;
+    }
+    drain_result
+}
+
+fn withdraw(transport: &mut Transport, slot: u32, withdraw: u16) -> io::Result<()> {
+    transport.send(
+        withdraw,
+        wire::EVENT,
+        &wire::event(slot, Event::Unavailable)?,
+    )?;
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    while let Some(frame) = transport.receive(deadline)? {
+        if frame.flags == 2 && frame.transaction == withdraw && frame.message == wire::EVENT {
+            return wire::check_result(&frame.body);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "Remote UIM withdrawal timed out",
+    ))
+}
+
+#[cfg(test)]
+mod tests;

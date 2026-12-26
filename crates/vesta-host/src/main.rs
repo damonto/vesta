@@ -14,6 +14,8 @@ mod runtime;
 mod scp;
 mod storage;
 mod suci;
+#[cfg(target_os = "linux")]
+mod uim_remote;
 
 use vesta_rsp::{der, download};
 

@@ -8,6 +8,7 @@ New to Vesta? Start with the [quick start](../README.md#quick-start).
 | --- | --- |
 | Install a release, build from source or capture debug logs | [Run Vesta on Linux](running.md) |
 | Attach the reader and connect an LPA | [Linux reader setup](reader.md) |
+| Offer a card to a Qualcomm modem | [Native Remote UIM](reader.md#offer-the-card-to-a-qualcomm-modem) |
 | Set card options, download credentials or server trust | [Card configuration](configuration.md) |
 | Download and enable a test profile | [Controlled download walkthrough](design/interoperability.md#controlled-download) |
 | Configure access rules, eCAT or simulator updates | [Access rules](design/ara-m.md) · [eCAT](design/ecat.md) · [OS updates](design/os-update.md) |

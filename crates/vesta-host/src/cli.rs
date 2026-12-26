@@ -27,7 +27,7 @@ struct Cli {
 enum Command {
     /// Create a card database.
     Init(Box<init::Init>),
-    /// Expose a card as a CCID reader over USB/IP.
+    /// Serve a card over USB/IP or Qualcomm Remote UIM.
     Serve(serve::Serve),
     /// Print the ICCID of an unprotected profile package.
     Inspect {
