@@ -7,25 +7,25 @@ version = "0.1.0"
 edition = "2021"
 
 [workspace.dependencies]
-log = { version = "0.4", default-features = false }
-clap = { version = "4", default-features = false }
-aes = { version = "0.9", default-features = false, features = ["zeroize"] }
-cbc = { version = "0.2", default-features = false, features = ["block-padding", "zeroize"] }
-hmac = { version = "0.13", default-features = false }
-cmac = { version = "0.8", default-features = false, features = ["zeroize"] }
-iri-string = { version = "0.7", default-features = false }
-sha1 = { version = "0.11", default-features = false }
-sha2 = { version = "0.11", default-features = false }
+log = { version = "0.4.35", default-features = false }
+clap = { version = "4.6.10", default-features = false }
+aes = { version = "0.9.4", default-features = false, features = ["zeroize"] }
+cbc = { version = "0.2.1", default-features = false, features = ["block-padding", "zeroize"] }
+hmac = { version = "0.13.0", default-features = false }
+cmac = { version = "0.8.0", default-features = false, features = ["zeroize"] }
+iri-string = { version = "0.7.16", default-features = false }
+sha1 = { version = "0.11.0", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
 subtle = { version = "2.6.1", default-features = false }
-zeroize = { version = "1", default-features = false }
+zeroize = { version = "1.9.2", default-features = false }
 vesta-card = { path = "crates/vesta-card", default-features = false }
 vesta-ccid = { path = "crates/vesta-ccid" }
 vesta-profile = { path = "crates/vesta-profile" }
 vesta-platform = { path = "crates/vesta-platform" }
 vesta-rsp = { path = "crates/vesta-rsp", default-features = false }
-tempfile = { version = "3.27", default-features = false }
+tempfile = { version = "3.27.0", default-features = false }
 oxilangtag = { version = "0.1.6", default-features = false }
 vesta-aka = { path = "crates/vesta-aka", default-features = false }
 vesta-scp = { path = "crates/vesta-scp", default-features = false }
 keccak = { version = "0.2.4", default-features = false }
-httparse = { version = "1.10", default-features = false }
+httparse = { version = "1.10.1", default-features = false }

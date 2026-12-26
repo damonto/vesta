@@ -30,6 +30,7 @@ fn transaction_id(data: &[u8]) -> Option<u8> {
         ParsingOptions {
             allow_dtd: false,
             nodes_limit: 10000,
+            entity_resolver: None,
         },
     )
     .ok()?;

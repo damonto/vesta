@@ -296,7 +296,7 @@ fn publish(
         }
         let file = options.open(&source)?;
         let mut db = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        crate::logging::trace_database(&db);
+        crate::logging::trace_database(&mut db)?;
         db.pragma_update(None, "foreign_keys", true)?;
         let tx = db.transaction()?;
         initialise(&tx)?;
@@ -366,12 +366,12 @@ mod tests {
 
     #[test]
     fn isdp_allocation_scans_a_dense_prefix_once_and_skips_conflicting_aids() {
-        use rusqlite::trace::TraceEventCodes;
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
         use std::cell::Cell;
         thread_local! {
             static STATEMENTS: Cell<usize> = const { Cell::new(0) };
         }
-        let db = Connection::open_in_memory().unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE profiles(aid BLOB UNIQUE NOT NULL)")
             .unwrap();
         let aid = |index| vesta_card::isdp_aid(vesta_card::FIRST_ISDP_SLOT + index).unwrap();
@@ -384,10 +384,12 @@ mod tests {
         STATEMENTS.set(0);
         db.trace_v2(
             TraceEventCodes::SQLITE_TRACE_STMT,
-            Some(|_| STATEMENTS.set(STATEMENTS.get() + 1)),
-        );
+            Some(|_: TraceEvent<'_>| STATEMENTS.set(STATEMENTS.get() + 1)),
+        )
+        .unwrap();
         let found = available_isdp_aid(&db, 0, |id| *id != aid(1000)).unwrap();
-        db.trace_v2(TraceEventCodes::empty(), None);
+        db.trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
         assert_eq!(found, Some(aid(1002)));
         assert_eq!(STATEMENTS.get(), 1);
     }

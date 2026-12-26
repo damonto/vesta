@@ -102,6 +102,7 @@ fn response(xml: &[u8], transaction: u8) -> Option<ProseResponse> {
             ParsingOptions {
                 allow_dtd: false,
                 nodes_limit: 1024,
+                entity_resolver: None,
             },
         )
         .ok()

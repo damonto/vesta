@@ -48,11 +48,11 @@ pub(crate) fn init(debug: bool) -> Result<(), crate::Error> {
     Ok(())
 }
 
-pub(crate) fn trace_database(db: &rusqlite::Connection) {
+pub(crate) fn trace_database(db: &mut rusqlite::Connection) -> rusqlite::Result<()> {
     if log::log_enabled!(log::Level::Trace) {
         db.trace_v2(
             TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_PROFILE,
-            Some(|event| match event {
+            Some(|event: TraceEvent<'_>| match event {
                 // SQLite uses SQL comments for trigger invocation and trigger steps.
                 TraceEvent::Stmt(_, sql) if sql.starts_with("--") => {
                     log::trace!("SQLite {sql}");
@@ -72,6 +72,7 @@ pub(crate) fn trace_database(db: &rusqlite::Connection) {
                 }
                 _ => {}
             }),
-        );
+        )?;
     }
+    Ok(())
 }

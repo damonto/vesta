@@ -56,11 +56,11 @@ impl Host {
         let lock = OpenOptions::new().read(true).write(true).open(path)?;
         lock.try_lock()?;
         let lock = CardLock(lock);
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         // Keep the per-Profile recovery queries and common APDU statements
         // resident together, independently of the size of the directory.
         db.set_prepared_statement_cache_capacity(64);
-        crate::logging::trace_database(&db);
+        crate::logging::trace_database(&mut db)?;
         schema::check_format(&db)?;
         let (highest_port, mode) = ports::layout(&db)?;
         if !allow_multiple_ports && highest_port != 0 {

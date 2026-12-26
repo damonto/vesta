@@ -1,6 +1,6 @@
 //! Single-card TS.48 directory, switch and steady-state EF.ICCID reads.
 use super::*;
-use rusqlite::trace::TraceEventCodes;
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::cell::Cell;
 use std::time::Instant;
 
@@ -111,12 +111,16 @@ fn count_statements(host: &mut Host, run: impl FnOnce(&mut Host)) -> usize {
         static STATEMENTS: Cell<usize> = const { Cell::new(0) };
     }
     STATEMENTS.set(0);
-    host.db.trace_v2(
-        TraceEventCodes::SQLITE_TRACE_STMT,
-        Some(|_| STATEMENTS.set(STATEMENTS.get() + 1)),
-    );
+    host.db
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(|_: TraceEvent<'_>| STATEMENTS.set(STATEMENTS.get() + 1)),
+        )
+        .unwrap();
     run(host);
-    host.db.trace_v2(TraceEventCodes::empty(), None);
+    host.db
+        .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+        .unwrap();
     let sql = STATEMENTS.get();
     assert!(sql > 0);
 

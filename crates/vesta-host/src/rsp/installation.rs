@@ -245,7 +245,7 @@ impl Backend<'_> {
                 data.provider,
                 data.name,
                 data.class,
-                rusqlite::blob::ZeroBlob(der.len() as i32),
+                rusqlite::blob::ZeroBlob(der.len() as u64),
                 data.policy.mask()
             ],
         ))?;
