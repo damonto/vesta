@@ -277,12 +277,8 @@ fn vendor_metadata_and_domain_reservations_share_installation_space() {
         0xbf22,
         &wrap(0x30, &[0x80, 3, 0x88, 0x37, 16, 0xa1, 2, 5, 0]),
     );
-    let fields = if vesta_card::RSP_V3 {
-        vendor.as_slice()
-    } else {
-        &[]
-    };
-    check_installation_space(&lab, &upp, fields, "vendor");
+    let transient = wrap(0xbf23, &wrap(0x30, &[0x80, 1, 42, 0xa1, 3, 4, 1, 5]));
+    check_installation_space(&lab, &upp, &[vendor, transient].concat(), "vendor");
 }
 
 #[test]
@@ -327,6 +323,8 @@ fn compact_iot_profile_fits_the_advertised_capacity_boundary() {
     let image = crate::runtime::profile_image(&upp).unwrap();
     assert_eq!(image.file_tree().file_growth(), 0);
     assert_eq!(image.profile_memory_charge(), Default::default());
+    // Retain the v2.1-compatible admission policy despite reporting v2.5.
+    assert!(image.security_domains().next().is_none());
     check_installation_space(&lab, &upp, &[], "iot");
 }
 
@@ -407,6 +405,10 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
     let host = Host::open(&path, None).unwrap();
     assert!(!host.card.installation_receipt_available);
     assert_eq!(host.card.profiles().len(), 1);
+    assert_eq!(
+        host.card.profiles()[0].details.vendor_services,
+        metadata().vendor_services
+    );
     assert_eq!(host.card.profiles()[0].details.size, required);
     assert_eq!(
         host.card.free_nvm_bytes,

@@ -136,7 +136,8 @@ pub fn server_options(mut fields: &[u8]) -> Result<ServerOptions<'_>> {
     end(fields)?;
     Ok(options)
 }
-// SGP.22 v2.1 §§4.5.2, 5.7.13 and Annex A.
+// Keep the SGP.22 v2.1 validation baseline when advertising v2.5.
+// Later DeviceInfo fields remain opaque, well-formed DER extensions.
 pub fn legacy_authentication_context(mut common: &[u8]) -> Result<()> {
     if common.first() == Some(&0x80) {
         core::str::from_utf8(next(&mut common, 0x80)?.value).map_err(|_| Sw::DATA)?;
@@ -211,4 +212,38 @@ pub fn installation_result(
         .concat(),
     );
     (meta, pir)
+}
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    fn context(capabilities: &[u8]) -> Vec<u8> {
+        wrap(
+            0xa1,
+            &[wrap(0x80, &[1, 2, 3, 4]), wrap(0xa1, capabilities)].concat(),
+        )
+    }
+
+    #[test]
+    fn v25_declaration_keeps_v21_device_info_validation() {
+        // v2.1 does not interpret these later release and NAI fields.
+        for extension in [
+            wrap(0x88, &[17]),
+            wrap(0x89, &[]),
+            wrap(0x8a, &[17, 0, 0, 0]),
+            wrap(0xae, &wrap(0x80, &[17])),
+            wrap(0x9f20, &[1, 2]),
+        ] {
+            assert_eq!(legacy_authentication_context(&context(&extension)), Ok(()));
+        }
+        // Existing known-field and DER framing checks still apply.
+        assert_eq!(
+            legacy_authentication_context(&context(&wrap(0x80, &[17]))),
+            Err(Sw::DATA)
+        );
+        assert_eq!(
+            legacy_authentication_context(&context(&[0x88, 3, 17])),
+            Err(Sw::DATA)
+        );
+    }
 }

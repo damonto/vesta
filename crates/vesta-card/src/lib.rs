@@ -52,11 +52,11 @@ mod switching;
 mod uri;
 mod wire;
 
-/// Whether the compiled card protocol is SGP.22 v3.1. The default is v2.1.
+/// Whether the compiled card protocol is SGP.22 v3.1. The default is v2.5.
 pub const RSP_V3: bool = cfg!(feature = "rsp-v3");
 
-/// The v2 interface version and the lowest SVN supported by v3.
-pub(crate) const RSP_SVN: [u8; 3] = [2, 1, 0];
+/// The v2 interface version, or the v3 compatibility SVN required by Annex M.
+pub(crate) const RSP_SVN: [u8; 3] = if RSP_V3 { [2, 1, 0] } else { [2, 5, 0] };
 
 pub use addresses::Addresses;
 pub use ara::{AraClientRegistry, ARA_M_AID};
@@ -275,7 +275,7 @@ pub struct Card {
     pp_version: Option<[u8; 3]>,
     additional_euicc_info: Option<Vec<u8>>,
     tre: Option<TreInfo>,
-    certification: certification::CertificationData,
+    certification: Option<certification::CertificationData>,
     pub verification_ids: Vec<[u8; 20]>,
     pub signing_ids: Vec<[u8; 20]>,
     /// Active firmware version when the platform provides a signed OS update mechanism.

@@ -105,7 +105,7 @@ impl Card {
         }
         let include = |tag, default| {
             let supported = RSP_V3
-                || matches!(tag, 0x4f | 0x5a | 0x90..=0x95 | 0x99 | 0xb6..=0xb8 | 0x9f70 | 0xbf76);
+                || matches!(tag, 0x4f | 0x5a | 0x90..=0x95 | 0x99 | 0xb6..=0xb8 | 0x9f70 | 0xbf22 | 0xbf76);
             supported && tags.as_ref().map_or(default, |q| q.contains(tag))
         };
         if include(0x9f70, true)
@@ -185,7 +185,7 @@ impl Card {
             {
                 let mut config = Vec::new();
                 for (stored_mask, address) in subscriptions {
-                    // v2.1 NotificationEvent defines install, enable, disable and delete.
+                    // v2.5 NotificationEvent defines install, enable, disable and delete.
                     let mask = if RSP_V3 {
                         *stored_mask
                     } else {

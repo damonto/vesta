@@ -284,11 +284,6 @@ fn uicc_capability_encodes_named_bits_and_rejects_reserved_positions() {
         ([0, 0, 0, 2], &[0x85, 5, 1, 0, 0, 0, 2]),
         ([0, 0, 0, 4], &[0x85, 5, 2, 0, 0, 0, 4]),
     ] {
-        let field = if cfg!(feature = "rsp-v2") && bits[3] != 0 {
-            &[0x85, 1, 0][..]
-        } else {
-            field
-        };
         card.set_uicc_capabilities(bits).unwrap();
         assert!(card
             .info2()
@@ -349,7 +344,7 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
     } else {
         // The legacy InitiateAuthentication grammar ends after its two CI lists.
         let expected = [
-            &[0xbf, 0x20, 53, 0x82, 3, 2, 1, 0, 0xa9, 22, 4, 20][..],
+            &[0xbf, 0x20, 53, 0x82, 3, 2, 5, 0, 0xa9, 22, 4, 20][..],
             &[0x45; 20],
             &[0xaa, 22, 4, 20],
             &[0x23; 20],
@@ -373,12 +368,12 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
             } else if tag == 0x20 {
                 assert_eq!(response, info1);
             } else {
-                // In SGP.22 v2.1, rpmSupport is reserved and the last named
-                // bit is testProfileSupport. Only additionalProfile can vary.
-                let capability = if available { 0x90 } else { 0x10 };
+                // In SGP.22 v2.5, rpmSupport remains reserved; DeviceInfo
+                // extensions and service-specific metadata are supported.
+                let capability = if available { 0x9c } else { 0x1c };
                 assert!(response
                     .windows(4)
-                    .any(|field| field == [0x88, 2, 4, capability]));
+                    .any(|field| field == [0x88, 2, 2, capability]));
             }
         }
     }

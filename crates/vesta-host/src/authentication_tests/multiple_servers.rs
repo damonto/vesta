@@ -41,6 +41,7 @@ fn legacy_server_receives_the_same_info2_as_the_lpa() {
         }
         next(&mut fields, 4).unwrap();
         next(&mut fields, 0x0c).unwrap();
+        assert_eq!(next(&mut fields, 0xaf).unwrap().value, [4, 3, 3, 3, 1]);
         end(fields).unwrap();
     }
     let signer = Arc::clone(host.id.as_ref().unwrap().signers.primary());

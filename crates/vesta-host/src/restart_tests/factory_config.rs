@@ -287,19 +287,9 @@ fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
                         actual.push((field.tag, field.value));
                     }
                 }
-                if tag == 0xbf20 || !vesta_card::RSP_V3 {
+                if tag == 0xbf20 {
                     assert!(actual.is_empty());
                 } else {
-                    let (tag, mut certification) = actual[0];
-                    assert_eq!(tag, 0xac);
-                    let label = der::next(&mut certification, 0x80).unwrap().value;
-                    assert_eq!(label, b"1.3.6.1.4.1.32473/Vesta simulator");
-                    assert!(der::next(&mut certification, 0x81)
-                        .unwrap()
-                        .value
-                        .is_empty());
-                    assert!(certification.is_empty());
-                    assert_eq!(actual.last(), Some(&(0x90, &[0][..])));
                     let mut expected = Vec::new();
                     if let Some(bits) = &bits {
                         expected.push((0x8d, bits.as_slice()));
@@ -307,7 +297,10 @@ fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
                     if let Some(reference) = reference {
                         expected.push((0x8e, reference.as_bytes()));
                     }
-                    assert_eq!(actual[1..actual.len() - 1], expected);
+                    if vesta_card::RSP_V3 {
+                        expected.push((0x90, &[0][..]));
+                    }
+                    assert_eq!(actual, expected);
                     assert_eq!(outer.raw, host.card.info2().unwrap());
                 }
             }
@@ -352,14 +345,10 @@ fn factory_certification_data_survives_each_layout_and_validates_on_reopen() {
                     assert!(cert.replace(field.value).is_none());
                 }
             }
-            if vesta_card::RSP_V3 {
-                let mut cert = cert.unwrap();
-                assert_eq!(der::next(&mut cert, 0x80).unwrap().value, label.as_bytes());
-                assert_eq!(der::next(&mut cert, 0x81).unwrap().value, url.as_bytes());
-                der::end(cert).unwrap();
-            } else {
-                assert!(cert.is_none());
-            }
+            let mut cert = cert.unwrap();
+            assert_eq!(der::next(&mut cert, 0x80).unwrap().value, label.as_bytes());
+            assert_eq!(der::next(&mut cert, 0x81).unwrap().value, url.as_bytes());
+            der::end(cert).unwrap();
             if mode.is_none() {
                 open_isdr(&mut host);
                 let reply = command(&mut host, 0xbf22, &[]);
@@ -463,14 +452,9 @@ fn euicc_info2_advertises_csim_and_java_card() {
         der::next(&mut fields, tag).unwrap();
     }
     let capabilities = der::next(&mut fields, 0x85).unwrap().value;
-    if vesta_card::RSP_V3 {
-        assert_eq!(capabilities.len(), 5);
-        assert_eq!(capabilities[0], 0); // iotMinimal(31) uses the final bit.
-        assert_eq!(capabilities[4] & 0x1f, 0x1f);
-    } else {
-        assert_eq!(capabilities.len(), 4);
-        assert_eq!(capabilities[3] & 0x1f, 0);
-    }
+    assert_eq!(capabilities.len(), 5);
+    assert_eq!(capabilities[0], 0); // iotMinimal(31) uses the final bit.
+    assert_eq!(capabilities[4] & 0x1f, 0x1f);
     assert_ne!(capabilities[1] & 0x10, 0); // csimSupport(3)
     assert_ne!(capabilities[2] & 0x02, 0); // javacard(14)
     drop(host);

@@ -115,6 +115,9 @@ const ORDER: &[u16] = &[
     0x91, 0x92, 0x93, 0x94, 0x99, 0xbf22, 0xb6, 0x5c, 0xba, 0x9b, 0xbc, 0xbd, 0xbf20,
 ];
 
+// ES6 v2.5 has its own ordered field set and no deletion tag list.
+const V2_ES6_ORDER: &[u16] = &[0x91, 0x92, 0x93, 0x94, 0x99, 0xbf22];
+
 /// Changed metadata on one port, coalesced while CAT is busy.
 #[derive(Clone, Copy, Default)]
 pub(super) struct MetadataTags(u16);
@@ -213,9 +216,9 @@ fn edits(
 ) -> core::result::Result<(Vec<Edit>, MetadataTags), UpdateMetadataError> {
     let mut changes = Vec::new();
     let mut deleted = Vec::new();
-    // RPM authorisation is checked by its caller. Only ES6 has a v2.1 wire format.
+    // RPM authorisation is checked by its caller. Only ES6 has a v2.5 wire format.
     let legacy_es6 = !RSP_V3 && allowed.is_none();
-    let mut order = if legacy_es6 { &ORDER[..5] } else { ORDER };
+    let mut order = if legacy_es6 { V2_ES6_ORDER } else { ORDER };
     if fields.is_empty() {
         return Err(CommandError);
     }
@@ -324,7 +327,11 @@ fn edits(
                 if let Some(v) = value {
                     validate_vendor_services(v).map_err(|_| CommandError)?;
                 }
-                Edit::Services(value.map(Vec::from))
+                Edit::Services(
+                    value
+                        .filter(|v| !legacy_es6 || !v.is_empty())
+                        .map(Vec::from),
+                )
             }
             0xb6 => Edit::Subscriptions {
                 recipients: value
@@ -627,9 +634,25 @@ mod tests {
                 [Edit::IconType(None), Edit::Icon(None)]
             ));
         }
-        for fields in [&[0x5c, 2, 0x93, 0x94][..], &[0xb6, 0], &[0xbf, 0x22, 0]] {
+        for fields in [&[0x5c, 2, 0x93, 0x94][..], &[0xb6, 0]] {
             assert_eq!(parse(fields).is_ok(), RSP_V3);
         }
+    }
+
+    #[test]
+    fn es6_service_specific_metadata_validates_and_deletes_by_edition() {
+        let details = ProfileDetails::default();
+        let services = [0x30, 7, 0x80, 1, 42, 0xa1, 2, 4, 0];
+        let request = wire::tlv(0xbf22, &services);
+        let (changes, _) = edits(&request, None, None, &details).unwrap();
+        assert!(matches!(changes.as_slice(), [Edit::Services(Some(value))] if value == &services));
+        let malformed = wire::tlv(0xbf22, &[0x30, 3, 0x80, 1, 42]);
+        assert_eq!(
+            edits(&malformed, None, None, &details).err(),
+            Some(CommandError)
+        );
+        let (changes, _) = edits(&[0xbf, 0x22, 0], None, None, &details).unwrap();
+        assert!(matches!(changes.as_slice(), [Edit::Services(value)] if value.is_some() == RSP_V3));
     }
 
     #[test]

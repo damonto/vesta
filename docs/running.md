@@ -4,7 +4,7 @@ Choose a release binary or build from source, then connect your LPA through the 
 
 ## Download a build
 
-[GitHub Releases](https://github.com/damonto/vesta/releases) provide Linux binaries for x86_64 (`x86_64-unknown-linux-gnu`) and ARM64 (`aarch64-unknown-linux-gnu`). Each architecture has separate `rsp-v2` (SGP.22 v2.1) and `rsp-v3` (SGP.22 v3.1) archives. Choose the edition required by your LPA and test environment; `./vesta --version` reports it.
+[GitHub Releases](https://github.com/damonto/vesta/releases) provide Linux binaries for x86_64 (`x86_64-unknown-linux-gnu`) and ARM64 (`aarch64-unknown-linux-gnu`). Each architecture has separate `rsp-v2` (SGP.22 v2.5) and `rsp-v3` (SGP.22 v3.1) archives. Choose the edition required by your LPA and test environment; `./vesta --version` reports it.
 
 Install compatible glibc, GCC runtime and OpenSSL libraries for your distribution. Check the archive’s `BUILD-INFO.txt` for its build OS and dynamic dependencies; compatibility with older distributions is not guaranteed. USB/IP and PC/SC setup is described in the [Linux reader guide](reader.md). Token-backed signing additionally requires your PKCS#11 provider.
 
@@ -31,7 +31,7 @@ target/debug/vesta init card.db 89049032123451234512345678901235
 target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
-The default feature is `rsp-v2` (SGP.22 v2.1). Select exactly one RSP edition per binary. Build v3.1 in a separate target directory to keep both executables. [Card protocol differences](design/rsp-editions.md)
+The default feature is `rsp-v2` (SGP.22 v2.5). Select exactly one RSP edition per binary. Build v3.1 in a separate target directory to keep both executables. [Card protocol differences](design/rsp-editions.md)
 
 ```sh
 cargo build --locked -p vesta-host --no-default-features --features rsp-v3 --target-dir target/rsp-v3

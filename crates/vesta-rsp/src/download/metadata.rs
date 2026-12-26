@@ -118,9 +118,8 @@ impl Metadata {
         } else {
             ProfilePolicyRules::default()
         };
-        if !vesta_card::RSP_V3 && !f.is_empty() && !f.starts_with(&[0xbf, 0x76]) {
-            return Err(Reason::Input);
-        }
+        // SGP.22 v2.5 §5.5.3 includes both service-specific fields. Only
+        // the first is retained; neither enables the later v3 metadata.
         let vendor_services = if f.starts_with(&[0xbf, 0x22]) {
             let value = next(&mut f, 0xbf22)?.value;
             validate_vendor_services(value)?;
@@ -130,6 +129,9 @@ impl Metadata {
         };
         if f.starts_with(&[0xbf, 0x23]) {
             validate_vendor_services(next(&mut f, 0xbf23)?.value)?;
+        }
+        if !vesta_card::RSP_V3 && !f.is_empty() && !f.starts_with(&[0xbf, 0x76]) {
+            return Err(Reason::Input);
         }
         let rpm_configuration = if f.first() == Some(&0xba) {
             Some(vesta_card::RpmConfiguration::parse(
@@ -429,10 +431,6 @@ mod tests {
         let list = [entry(&oid, &[0xc1, 2, 3, 4]), entry(&[42, 3], &long)].concat();
         for valid in [&[][..], list.as_slice()] {
             let fields = [wrap(0xbf22, valid), wrap(0xbf23, valid)].concat();
-            if !vesta_card::RSP_V3 {
-                assert!(matches!(with_optional_fields(&fields), Err(Reason::Input)));
-                continue;
-            }
             let meta = with_optional_fields(&fields).unwrap();
             assert_eq!(meta.vendor_services.as_deref(), Some(valid));
         }
@@ -450,6 +448,44 @@ mod tests {
                     with_optional_fields(&wrap(tag, &invalid)),
                     Err(Reason::Input)
                 ));
+            }
+        }
+    }
+
+    #[test]
+    fn service_specific_metadata_stores_only_the_persistent_field() {
+        let stored = wrap(
+            0x30,
+            &[wrap(0x80, &[42, 3]), wrap(0xa1, &[4, 1, 1])].concat(),
+        );
+        let transient = wrap(
+            0x30,
+            &[wrap(0x80, &[42, 4]), wrap(0xa1, &[4, 1, 2])].concat(),
+        );
+        let stored_field = wrap(0xbf22, &stored);
+        let transient_field = wrap(0xbf23, &transient);
+        assert_eq!(
+            with_optional_fields(&transient_field)
+                .unwrap()
+                .vendor_services,
+            None
+        );
+        let fields = [stored_field.clone(), transient_field.clone()].concat();
+        let meta = with_optional_fields(&fields).unwrap();
+        assert_eq!(meta.vendor_services, Some(stored));
+        for invalid in [
+            [stored_field.clone(), stored_field.clone()].concat(),
+            [transient_field.clone(), stored_field].concat(),
+            [transient_field.clone(), transient_field].concat(),
+        ] {
+            assert_eq!(with_optional_fields(&invalid).err(), Some(Reason::Input));
+        }
+        if !vesta_card::RSP_V3 {
+            for v3_field in [wrap(0x9b, b"hri.example"), wrap(0x9f21, &[0])] {
+                assert_eq!(
+                    with_optional_fields(&[fields.clone(), v3_field].concat()).err(),
+                    Some(Reason::Input)
+                );
             }
         }
     }

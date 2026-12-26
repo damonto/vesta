@@ -7,16 +7,6 @@ pub(super) struct CertificationData {
     discovery_url: String,
 }
 
-impl Default for CertificationData {
-    fn default() -> Self {
-        Self {
-            // RFC 5612 reserves enterprise number 32473 for examples.
-            label: "1.3.6.1.4.1.32473/Vesta simulator".into(),
-            discovery_url: String::new(),
-        }
-    }
-}
-
 impl CertificationData {
     pub(super) fn encode(&self, data: &mut Vec<u8>) {
         let mut fields = wire::tlv(0x80, self.label.as_bytes());
@@ -49,14 +39,15 @@ impl Card {
 
     /// Set the DLOA platform label and optional discovery base URL. SGP.22
     /// encodes an absent alternate registrar as an empty UTF8String.
+    /// Cards omit certification data until explicitly configured.
     pub fn set_certification_data(&mut self, label: &str, discovery_url: &str) -> Result<()> {
         if !valid_platform_label(label) || !valid_discovery_url(discovery_url) {
             return Err(Sw::DATA);
         }
-        self.certification = CertificationData {
+        self.certification = Some(CertificationData {
             label: label.into(),
             discovery_url: discovery_url.into(),
-        };
+        });
         Ok(())
     }
 }

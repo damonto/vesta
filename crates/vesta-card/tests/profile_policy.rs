@@ -478,8 +478,8 @@ fn isdr_select_reports_enabled_profiles_across_mep_ports() {
                     assert_eq!(response, [0x6a, 0x82]);
                 } else {
                     let (len, template): (u8, &[u8]) = if !cfg!(feature = "rsp-v3") {
-                        // v2.1 has optional LPAe support here. This card uses LPAd.
-                        (31, &[0xe0, 5, 0x82, 3, 2, 1, 0])
+                        // v2.5 has optional LPAe support here. This card uses LPAd.
+                        (31, &[0xe0, 5, 0x82, 3, 2, 5, 0])
                     } else if enabled {
                         (35, &[0xe0, 9, 0x82, 3, 2, 1, 0, 3, 2, 5, 0x20])
                     } else {
@@ -943,7 +943,7 @@ fn deleting_a_disabled_profile_during_test_mode_depends_on_rsp_edition() {
     );
     manage(&mut card, 0x31, 2, 0);
     if cfg!(feature = "rsp-v2") {
-        // v2.1 §5.7.17 explicitly permits deletion of the previous profile.
+        // v2.5 §5.7.17 explicitly permits deletion of the previous profile.
         manage(&mut card, 0x33, 1, 0);
         manage(&mut card, 0x32, 2, 0);
         assert_eq!(card.profiles().len(), 1);

@@ -22,6 +22,46 @@ fn cat_tp_package(mno: bool, parameters: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+#[cfg(feature = "rsp-v2")]
+fn v25_service_metadata_update_is_atomic_queryable_and_deletable() {
+    let mut card = Card::new(crate::Eid::EXAMPLE);
+    card.add_profile(profile_with_domains(&[])).unwrap();
+    card.power_on();
+    assert_eq!(
+        card.transmit(&[0x80, 0xaa, 0, 0, 5, 0xa9, 3, 0x83, 1, 7]),
+        [0x90, 0]
+    );
+    let select = [&[0, 0xa4, 4, 12, 16][..], &crate::ISDR].concat();
+    assert_eq!(card.transmit(&select), [0x90, 0]);
+    card.free_nvm_bytes = 1024;
+    let services = [0x30, 7, 0x80, 1, 42, 0xa1, 2, 4, 0];
+    let command = tlv(0xbf22, &services);
+    let query = [
+        0x80, 0xe2, 0x91, 0, 7, 0xbf, 0x2d, 4, 0x5c, 2, 0xbf, 0x22, 0,
+    ];
+    let original = card.transmit(&query);
+    assert_eq!(original, [0xbf, 0x2d, 4, 0xa0, 2, 0xe3, 0, 0x90, 0]);
+    assert_eq!(
+        card.update_operator_metadata(0, &command, |_| Err(Sw(0x6581)))
+            .err(),
+        Some(Sw(0x6581))
+    );
+    assert_eq!(card.free_nvm_bytes, 1024);
+    assert_eq!(card.transmit(&query), original);
+    card.update_operator_metadata(0, &command, |_| Ok(()))
+        .unwrap();
+    assert_eq!(card.free_nvm_bytes, 1024 - services.len() as u32);
+    assert_eq!(
+        card.transmit(&query),
+        [tlv(0xbf2d, &tlv(0xa0, &tlv(0xe3, &command))), vec![0x90, 0]].concat()
+    );
+    card.update_operator_metadata(0, &[0xbf, 0x22, 0], |_| Ok(()))
+        .unwrap();
+    assert_eq!(card.free_nvm_bytes, 1024);
+    assert_eq!(card.transmit(&query), original);
+}
+
+#[test]
 fn operator_metadata_storage_error_restores_fields_and_capacity_before_retry() {
     let mut card = Card::new(crate::Eid::EXAMPLE);
     let mut profile = profile_with_domains(&[]);

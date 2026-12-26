@@ -190,7 +190,7 @@ impl Card {
             return Ok(tlv(0x80, &[1]));
         };
         if !RSP_V3 {
-            // SGP.22 v2.1 §§5.7.16–18 operate on a single enabled profile.
+            // SGP.22 v2.5 §§5.7.16–18 operate on a single enabled profile.
             // A persisted MEP layout may require a v3 command to change it.
             if tag != 0xbf33
                 && (self.mep_mode.dedicated_isdr()

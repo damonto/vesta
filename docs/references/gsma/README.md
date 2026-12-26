@@ -6,6 +6,7 @@ Start with SGP.21 for the consumer RSP architecture and SGP.22 for message forma
 | --- | --- | --- |
 | SGP.02-v4.3 | ISD-R, ECASD and ISD-P AIDs (§2.2.3 and Annex H). | [GSMA](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/02/SGP.02-v4.3.docx) |
 | SGP.21-v3.1 | Consumer RSP roles, architecture and state. | [GSMA](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.21-V3.1.pdf) |
+| SGP.22-v2.5 | Default card interface, information and message structures (§§4–5). | [GSMA](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/05/SGP.22-v2.5.pdf) |
 | SGP.22-v3.1 | Download procedure (§3.1.3), interfaces and message structures (§5). | [GSMA](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf) |
 | SGP.23-1-v3.1.3 | Card-side test inputs, expected results and applicability. | [GSMA](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.23-1-eUICC-v3.1.3.pdf) |
 | SGP.23-1-v3.1.3-Annex-K | Baseline and additional package versions and the applicable TCA tests (§K.1). | [GSMA](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.23-1-v3.1.3_Annex-K-2025_03_21.pdf) |

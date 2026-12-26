@@ -10,7 +10,7 @@ use std::path::PathBuf;
 const VERSION: &str = if vesta_card::RSP_V3 {
     concat!(env!("CARGO_PKG_VERSION"), " (SGP.22 3.1.0)")
 } else {
-    concat!(env!("CARGO_PKG_VERSION"), " (SGP.22 2.1.0)")
+    concat!(env!("CARGO_PKG_VERSION"), " (SGP.22 2.5.0)")
 };
 
 #[derive(Parser)]

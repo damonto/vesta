@@ -121,13 +121,8 @@ impl Card {
             let res = extended_resources(&[0], self.free_nvm_bytes, self.free_ram_bytes);
             write_tlv(&mut data, 0x84, &res);
             // DER named bit strings end at the last set bit (X.690 §11.2.2).
-            let mut bits = self.uicc_capabilities;
-            if !RSP_V3 {
-                // SGP.22 v2.1 Annex H reserves bits 8/9 and ends at multipleCsimSupport(18).
-                bits[1] &= 0x3f;
-                bits[2] &= 0xe0;
-                bits[3] = 0;
-            }
+            // Both editions use the highest declared TCA version (3.3.1).
+            let bits = self.uicc_capabilities;
             let mut value = [0; 5];
             let count = bits.iter().rposition(|&byte| byte != 0).map_or(0, |last| {
                 value[0] = bits[last].trailing_zeros() as u8;
@@ -139,11 +134,12 @@ impl Card {
             if crate::RSP_V3 {
                 write_tlv(&mut data, 0x88, capabilities);
             } else {
-                // SGP.22 v2.1 §5.7.8: additionalProfile and testProfileSupport.
+                // SGP.22 v2.5 §5.7.8: test Profiles, extensible DeviceInfo,
+                // service-specific metadata; CRL and reserved RPM stay clear.
                 write_tlv(
                     &mut data,
                     0x88,
-                    &[4, 0x10 | (u8::from(has_profile_capacity) << 7)],
+                    &[2, 0x1c | (u8::from(has_profile_capacity) << 7)],
                 );
             }
         }
@@ -168,17 +164,19 @@ impl Card {
             }
             write_tlv(&mut data, 0x04, &self.pp_version.unwrap_or([0xff; 3]));
             write_tlv(&mut data, 0x0c, self.sas_accreditation_number.as_bytes());
-        }
-        if !crate::RSP_V3 {
-            return Ok(data);
-        }
-        if full {
-            self.certification.encode(&mut data);
+            if let Some(certification) = &self.certification {
+                certification.encode(&mut data);
+            }
             if let Some(tre) = &self.tre {
                 tre.encode(&mut data);
             }
             // §4.3: one highest minor/revision per additional major version.
             write_tlv(&mut data, 0xaf, &tlv(0x04, &[3, 3, 1]));
+        }
+        if !crate::RSP_V3 {
+            return Ok(data);
+        }
+        if full {
             write_tlv(&mut data, 0x90, &[0]);
         }
         if !self.signing_ids_v3.is_empty() {
@@ -197,5 +195,81 @@ impl Card {
         }
         write_tlv(&mut data, 0x93, &[3, 1, 0]);
         Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(mut data: &[u8]) -> Vec<(u16, &[u8])> {
+        let mut fields = Vec::new();
+        while !data.is_empty() {
+            fields.push(wire::take(&mut data).unwrap());
+        }
+        fields
+    }
+
+    #[test]
+    fn certification_is_explicit_and_only_reported_in_info2() {
+        let mut card = Card::new(crate::Eid::EXAMPLE);
+        card.signing_ids.push([1; 20]);
+        let label = "1.3.6.1.4.1.32473/Lab eUICC";
+        for configured in [false, true] {
+            if configured {
+                card.set_certification_data(label, "").unwrap();
+            }
+            for full in [false, true] {
+                let encoded = card.info(full).unwrap();
+                let entries = fields(&encoded);
+                let certification = entries.iter().find(|(tag, _)| *tag == 0xac);
+                if configured && full {
+                    assert_eq!(
+                        fields(certification.unwrap().1),
+                        [(0x80, label.as_bytes()), (0x81, &[][..])]
+                    );
+                } else {
+                    assert!(certification.is_none());
+                }
+            }
+        }
+        let original = card.info2().unwrap();
+        assert_eq!(card.set_certification_data("invalid", ""), Err(Sw::DATA));
+        assert_eq!(card.info2().unwrap(), original);
+    }
+
+    #[test]
+    fn information_reports_edition_without_losing_tca_capabilities() {
+        let mut card = Card::new(crate::Eid::EXAMPLE);
+        card.signing_ids.push([1; 20]);
+        card.verification_ids.push([2; 20]);
+        card.set_uicc_capabilities([0x80, 0x80, 0x10, 3]).unwrap();
+        card.tre = Some(TreInfo::new(Some("1.3.6.1.4.1.32473/TRE"), true).unwrap());
+        let svn = if RSP_V3 { &[2, 1, 0] } else { &[2, 5, 0] };
+        for full in [false, true] {
+            let encoded = card.info(full).unwrap();
+            let fields = fields(&encoded);
+            let get = |tag| fields.iter().find(|(t, _)| *t == tag).map(|(_, v)| *v);
+            assert_eq!(get(0x82), Some(svn.as_slice()));
+            assert_eq!(get(0x93), RSP_V3.then_some([3, 1, 0].as_slice()));
+            if full {
+                assert_eq!(get(0x85), Some([0, 0x80, 0x80, 0x10, 3].as_slice()));
+                assert_eq!(get(0xaf), Some([4, 3, 3, 3, 1].as_slice()));
+                assert_eq!(get(0x8d), Some([5, 0x60].as_slice()));
+                assert_eq!(get(0x8e), Some(b"1.3.6.1.4.1.32473/TRE".as_slice()));
+                assert_eq!(get(0x90), RSP_V3.then_some([0].as_slice()));
+                if !RSP_V3 {
+                    let capabilities = get(0x88).unwrap();
+                    assert_eq!(capabilities[0], 2);
+                    assert_eq!(capabilities[1] & 0x7f, 0x1c);
+                    assert_eq!(fields.last().unwrap().0, 0xaf);
+                }
+            } else if !RSP_V3 {
+                assert_eq!(
+                    fields.iter().map(|(tag, _)| *tag).collect::<Vec<_>>(),
+                    [0x82, 0xa9, 0xaa]
+                );
+            }
+        }
     }
 }
