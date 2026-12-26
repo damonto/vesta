@@ -2,7 +2,8 @@
 """Replay local UPPs on both card and host, using the public VESTA_TEST_LAB identity."""
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,11 +11,12 @@ import re
 import subprocess
 import tempfile
 
-from replay_inputs import EMPTY, PARTS, discover
+from replay_inputs import PARTS, discover
+import replay_report as reporting
+from replay_report import Result, TARGETS
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[2]
-TARGETS = tuple((edition, side) for edition in (2, 3) for side in ("card", "host"))
 
 
 def build(project, edition, side):
@@ -51,7 +53,7 @@ RECORDS = {
 }
 
 
-def summarize(output, code, *, scratch=False):
+def summarize(output, code, *, scratch=False) -> Result:
     records = {name: [] for name in RECORDS}
     for line in output.splitlines():
         if not line.startswith("QUEUE_"):
@@ -60,7 +62,8 @@ def summarize(output, code, *, scratch=False):
         pattern = RECORDS.get(name)
         match = pattern and pattern.fullmatch(fields)
         if not match or records["QUEUE_DONE"]:
-            return "FAILED", None, "invalid or out-of-order replay record"
+            return Result("FAILED", detail="invalid or out-of-order replay record",
+                          observation="invalid_replay_trace")
         records[name].append(match.groups())
 
     calls = records["QUEUE_CALL"]
@@ -94,7 +97,13 @@ def summarize(output, code, *, scratch=False):
         notes.append(f"exit={code}")
         if panic:
             notes.append(f"location={panic[1]}")
-    return state, counts, " ".join(notes)
+    observation = None
+    if state == "FAILED":
+        if records["QUEUE_CAP"]:
+            observation = "cap_type_rejection"
+        elif records["QUEUE_PE"] or records["QUEUE_REJECT"]:
+            observation = "installation_rejection"
+    return Result(state, counts, " ".join(notes), observation)
 
 
 def replay(binary, project, lab, inputs, *, scratch=False):
@@ -111,7 +120,7 @@ def replay(binary, project, lab, inputs, *, scratch=False):
                                  cwd=ROOT, env=env, timeout=120,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except subprocess.TimeoutExpired:
-            return "TIMEOUT", None, ""
+            return Result("TIMEOUT")
         return summarize(run.stderr.decode(errors="replace"), run.returncode, scratch=scratch)
 
 
@@ -129,40 +138,70 @@ class Case:
 
     index: int
     inputs: tuple[bytes | None, ...]
-    inventory: tuple[int, int, int] | None = None
-    strict: list[str] = field(default_factory=list)
-    comparisons: list[str] = field(default_factory=list)
+    strict: dict[str, Result] = field(default_factory=dict)
+    comparisons: dict[str, Result] = field(default_factory=dict)
+    present: bool = True
+
+    def missing(self, target):
+        edition, side = target
+        detail = "missing=" + ",".join(
+            part for part, data in zip(PARTS, self.inputs)
+            if not data and (side == "host" or part == PARTS[0])
+        )
+        if not self.present:
+            detail = "input disappeared during replay"
+        self.strict[f"v{edition}-{side}"] = Result("MISSING_INPUT", detail=detail)
+        print(f"v{edition} {side} #{self.index} MISSING_INPUT {detail}", flush=True)
+
+    def report(self, path):
+        return {**reporting.identity(path, self.inputs), "index": self.index,
+                "present": self.present,
+                "strict": {target: result.to_dict() for target, result in self.strict.items()},
+                "comparisons": {target: result.to_dict(diagnostic=True)
+                                for target, result in self.comparisons.items()}}
 
     def run(self, binary, project, lab, target, compare):
         edition, side = target
         label = f"v{edition} {side} #{self.index}"
-        state, counts, detail = replay(binary, project, lab, self.inputs)
-        if self.inventory is None:
-            self.inventory = counts
-        if counts is not None and counts != self.inventory:
-            state = "COUNT_MISMATCH"
-        self.strict.append(state)
-        print(f"{label} {state} {detail}", flush=True)
+        result = replay(binary, project, lab, self.inputs)
+        inventories = [run.inventory for run in self.strict.values() if run.inventory is not None]
+        if result.inventory is not None and inventories and result.inventory != inventories[0]:
+            result = replace(result, state="COUNT_MISMATCH", observation=None)
+        self.strict[f"v{edition}-{side}"] = result
+        print(f"{label} {result.state} {result.detail}", flush=True)
 
-        if compare and state == "REGISTERED_EXCEPTION":
-            trial, inventory, note = replay(binary, project, lab, self.inputs, scratch=True)
-            if trial == "PASS" and inventory != counts:
-                trial = "COUNT_MISMATCH"
-            self.comparisons.append(trial)
-            print(f"  isolated scratch {label} {trial} {note}", flush=True)
-
-
-def all_passed(states):
-    return len(states) == len(TARGETS) and all(state == "PASS" for state in states)
+        if compare and result.state == "REGISTERED_EXCEPTION":
+            trial = replay(binary, project, lab, self.inputs, scratch=True)
+            if trial.state == "PASS" and trial.inventory != result.inventory:
+                trial = replace(trial, state="COUNT_MISMATCH", observation=None)
+            self.comparisons[f"v{edition}-{side}"] = trial
+            print(f"  isolated scratch {label} {trial.state} {trial.detail}", flush=True)
 
 
-def run_queue(project, lab, base, cases, compare=False):
+def all_passed(runs):
+    return (set(runs) == set(reporting.TARGET_NAMES)
+            and all(result.state == "PASS" for result in runs.values()))
+
+
+def all_installations_verified(runs):
+    return (set(runs) == set(reporting.TARGET_NAMES)
+            and all(result.installation_verified for result in runs.values())
+            and len({result.inventory for result in runs.values()}) == 1)
+
+
+def run_queue(project, lab, base, cases, compare=False, *, report=None, baseline=None):
+    if report is not None and report.resolve().is_relative_to(base.resolve()):
+        raise ValueError("keep the report outside the replay input directory")
     binaries = {}
+    binary_hashes = {}
+    source = reporting.source_revision(ROOT) if report is not None else None
     results = {}
     while True:
         pending = []
-        for index, (path, inputs) in enumerate(cases.items()):
-            if path not in results or results[path].inputs != inputs:
+        for path, inputs in cases.items():
+            if (path not in results or results[path].inputs != inputs
+                    or not results[path].present):
+                index = results[path].index if path in results else len(results)
                 results[path] = Case(index, inputs)
                 pending.append(results[path])
 
@@ -170,38 +209,75 @@ def run_queue(project, lab, base, cases, compare=False):
             _, side = target
             for case in pending:
                 if not case.inputs[0] or (side == "host" and not all(case.inputs)):
+                    case.missing(target)
                     continue
                 if target not in binaries:
                     binaries[target] = build(project, *target)
+                    if report is not None:
+                        binary_hashes[f"v{target[0]}-{side}"] = hashlib.sha256(
+                            Path(binaries[target]).read_bytes()).hexdigest()
                 case.run(binaries[target], project, lab, target, compare)
 
         latest = discover(base)
         if latest == cases:
             break
-        for i, path in enumerate(cases):
+        for path in cases:
             if path not in latest:
+                i = results[path].index
                 print(f"#{i} MISSING input disappeared during replay")
-                results[path] = Case(i, EMPTY)
+                results[path] = Case(i, results[path].inputs, present=False)
+                for target in TARGETS:
+                    results[path].missing(target)
         cases = latest
         print("Inputs changed, replaying new and updated cases")
-        show(cases)
+        # Case indices remain stable even when newly discovered paths sort earlier.
+        for path in cases:
+            if path in results:
+                print(f"#{results[path].index} input present after rescan", flush=True)
 
     passed = sum(all_passed(case.strict) for case in results.values())
     print(f"strict pass {passed}/{len(results)}")
+    installed = sum(case.present and all_installations_verified(case.strict)
+                    for case in results.values())
+    print(f"installation verified {installed}/{len(results)}")
     if compare:
         trials = [case.comparisons for case in results.values() if case.comparisons]
         resolved = sum(map(all_passed, trials))
         print(f"isolated scratch reruns passed {resolved}/{len(trials)} cases on all four targets")
-    return int(not results or passed != len(results))
+    changes = []
+    if report is not None or baseline is not None:
+        current = reporting.document([case.report(path) for path, case in results.items()],
+                                     source, binary_hashes)
+        if baseline is not None:
+            changes = reporting.compare_reports(baseline, current)
+            current["baseline_changes"] = changes
+            for change in changes:
+                print(f"baseline {change['change']} case={change['case_id']} "
+                      f"target={change.get('target', 'all')}", flush=True)
+            if not changes:
+                print("baseline unchanged", flush=True)
+        if report is not None:
+            reporting.write_report(report, current)
+    return int(not results or passed != len(results) or reporting.comparison_failed(changes))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", type=Path, nargs="?", default=ROOT / ".vesta-repro")
     parser.add_argument("--dry-run", action="store_true", help="only inventory local inputs")
+    parser.add_argument("--report", type=Path, help="write a private JSON compatibility report")
+    parser.add_argument("--baseline", type=Path, help="compare with a previous JSON report")
     parser.add_argument("--compare-toolkit-scratch", action="store_true",
                         help="rerun registered exceptions with a mock scratch array in the test process")
     args = parser.parse_args()
+    if args.dry_run and (args.report or args.baseline):
+        parser.error("--report and --baseline require an actual replay")
+    if args.report and args.report.resolve().is_relative_to(args.base.resolve()):
+        parser.error("keep the report outside the replay input directory")
+    try:
+        baseline = reporting.load_baseline(args.baseline) if args.baseline else None
+    except ValueError as error:
+        parser.error(str(error))
     os.umask(0o077)
     cases = discover(args.base)
     show(cases)
@@ -214,7 +290,8 @@ def main():
         parser.error("missing test lab identity")
     with tempfile.TemporaryDirectory(prefix="vesta-replay-") as directory:
         project = Path(directory).resolve()
-        return run_queue(project, lab, args.base, cases, args.compare_toolkit_scratch)
+        return run_queue(project, lab, args.base, cases, args.compare_toolkit_scratch,
+                         report=args.report, baseline=baseline)
 
 
 if __name__ == "__main__":

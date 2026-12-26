@@ -34,6 +34,7 @@ pub struct Directory {
     pub pin_objects: Option<Vec<u8>>,
     /// Identification of the Profile Element that created this directory.
     pub identification: u16,
+    pub(super) element: u32,
     /// Start of this PE's payload for deferred PIN error reporting.
     pub(super) fields_offset: u32,
     pub arr: Vec<u8>,
@@ -44,6 +45,11 @@ pub struct Directory {
 }
 
 impl Directory {
+    /// Start of the creating PE payload for deferred personalization errors.
+    pub fn personalization_offset(&self) -> u32 {
+        self.fields_offset
+    }
+
     /// Security attribute tag and value as returned by SELECT.
     pub fn security_attributes(&self) -> Option<(u16, &[u8])> {
         if self.arr.is_empty() {
@@ -168,7 +174,7 @@ pub struct AppletFiles<'a> {
     directories: core::cell::RefCell<&'a mut Vec<Directory>>,
     install_structure: core::cell::RefCell<Option<(Vec<InstalledFile>, Vec<Directory>)>>,
     provisioning: &'a [ProvisioningRecord],
-    domain_states: Option<&'a BTreeMap<u16, u8>>,
+    domain_states: Option<&'a BTreeMap<u32, u8>>,
     domain_records: Option<[&'a BTreeMap<Vec<u8>, Vec<u8>>; 2]>,
     iccid: [u8; 10],
 }

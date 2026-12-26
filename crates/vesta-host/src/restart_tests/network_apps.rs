@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn repeated_pe_labels_keep_deferred_personalization_error_offsets() {
+    let package = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.4.1-v3.der");
+    for tag in [0xa2, 0xa4] {
+        let mut image = profile_image(package).unwrap();
+        let index = image
+            .provisioning
+            .iter()
+            .position(|p| p.tag == tag)
+            .unwrap();
+        let offset = image.provisioning[index].personalization_offset();
+        assert!(index > 0);
+        let label = image.provisioning[0].identification;
+        let record = &mut image.provisioning[index];
+        record.identification = label;
+        // An invalid deferred payload must identify this record, not the
+        // earlier record with the same diagnostic label.
+        record.encoded_fields = vec![0xff];
+        let status = if tag == 0xa2 {
+            vesta_card::Card::initial_pin_state(&image).unwrap_err()
+        } else {
+            match aka::validate_profile(&image, 2).unwrap_err() {
+                aka::ValidationError::Interpreter(status) => status,
+                error => panic!("unexpected validation failure: {error:?}"),
+            }
+        };
+        assert_eq!(status.identification, Some(label));
+        assert_eq!(status.offset, Some(offset));
+        assert_eq!(image.locate_personalization(status), status);
+        assert_eq!(status.locate_personalization(package), status);
+        let precise = vesta_profile::PeStatus {
+            offset: Some(offset + 1),
+            ..status
+        };
+        assert_eq!(image.locate_personalization(precise), precise);
+        assert_eq!(precise.locate_personalization(package), precise);
+    }
+}
+
+#[test]
+fn tca_csim_original_packages_authenticate_after_reopen() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/fixtures/tca");
+    for version in [2, 3] {
+        for case in [13, 14, 15, 20] {
+            let name = format!("8.2.4.{case}-v{version}");
+            let package = std::fs::read(fixtures.join(format!("{name}.der"))).unwrap();
+            let trace =
+                std::fs::read_to_string(fixtures.join(format!("aka-{case}.apdus"))).unwrap();
+            // Use the published packages byte for byte, including repeated PE
+            // diagnostic labels in v3. No unique-ID control replaces the input.
+            let path = database_with_upp(&name, &package, None);
+            for _ in 0..2 {
+                let mut host = Host::open(&path, None).unwrap();
+                host.power_on();
+                applet_trace(&mut host, &trace);
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+#[test]
 fn tca_extended_tuak_checks_the_whole_mac_and_restores_sequence_numbers() {
     for (name, package, install, reopen) in [
         (

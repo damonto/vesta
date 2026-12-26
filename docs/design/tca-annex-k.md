@@ -1,6 +1,6 @@
 # TCA Annex K applicability
 
-SGP.23-1 v3.1.3 Annex K selects TCA Test Specification v3.3.1.2. Vesta advertises Profile Package base version 2.3.1 and additional version 3.3.1. The matrix below identifies the procedures applicable to each version. The [installation results](#reproduce-the-installation-checks) show which orders installed or were rejected, including four discrepancies in the 3.3.1 inputs. [Card capability fields](profile-download.md#capability-negotiation-and-installation-policy)
+SGP.23-1 v3.1.3 Annex K selects TCA Test Specification v3.3.1.2. Vesta advertises Profile Package base version 2.3.1 and additional version 3.3.1. The matrix below identifies the procedures applicable to each version. The [installation results](#reproduce-the-installation-checks) show which orders installed or were rejected, including the original 3.3.1 CSIM inputs with repeated diagnostic labels. [Card capability fields](profile-download.md#capability-negotiation-and-installation-policy)
 
 Of 155 Table 2 rows for the 2.3.1 base, 102 apply to the Linux card configuration, 21 have unmet conditions, 31 target other versions and one is VOID. Versions 3.1, 3.2 and 3.3.1 have 110, 112 and 127 applicable cases respectively. The base manifest includes the twelve compatible v2 cases required by O_PP_V2.
 
@@ -41,7 +41,7 @@ Combine the clause and suffix to identify a case. For example, the first case in
 | 8.2.4 | 4, 6 | C026 | C026 | C026 | C026 | — | manifest v2/v3 |
 | 8.2.4 | 5, 7 | C028 | C028 | C028 | C028 | — | manifest v2/v3 |
 | 8.2.4 | 8 | C037 | C037 | C037 | C037 | — | manifest v2/v3 |
-| 8.2.4 | 13–15, 20 | C033 | C033 | C033 | C033 | — | manifest v2, differences in v3 source package |
+| 8.2.4 | 13–15, 20 | C033 | C033 | C033 | C033 | — | manifest v2/v3, original v3 labels preserved |
 | 8.2.4 | 16, 18 | C020 | C020 | C020 | C020 | — | manifest v2/v3 |
 | 8.2.4 | 19 | C051 | C051 | C051 | C051 | — | manifest v2/v3 |
 | 8.2.5 | 1–8, 10–11 | C009 | C009 | C009 | C009 | — | manifest v2/v3 |
@@ -104,10 +104,12 @@ The [host regression](../../crates/vesta-host/src/rsp/bpp_failures/annex_k.rs) s
 | --- | ---: | ---: | --- |
 | [2.3.1 applicable orders](annex-k-installation.tsv) | 85 | 17 | All 102 match |
 | Two C004 capacity controls in the same manifest | 2 | 0 | Outside applicability |
-| [3.3.1 orders](annex-k-v3.tsv) | 105 | 22 | 123 match, four differ |
+| [3.3.1 orders](annex-k-v3.tsv) | 109 | 18 | All 127 match |
 | [Derived v3 CSIM controls](annex-k-csim-controls.tsv) | 4 | 0 | Separate diagnostic inputs |
 
-In §§8.2.4.13–15 and 8.2.4.20 the published v3 packages assign identifier 132 to both `PE-OPT-CSIM-by-Template-2-v2` and `PE-RFM-2`. [TCA Profile Package v3.3.1](https://trustedconnectivityalliance.org/wp-content/uploads/2023/04/eUICC-Technical-Specification-v3.3.1.zip) §8.1.3 requires a unique identifier for each PE. The procedure expects installation, while Vesta reports status 3 for identifier 132 at offset 2. The v3 manifest preserves both outcomes in `procedure_installation` and `expected_installation`. Each control changes only the `PE-RFM-2` identifier to 133. The TCA v3.4 archive also assigns 132 in both ASN.1 source elements. The four discrepancies in the Annex K edition remain open. [TCA test specifications and archives](https://trustedconnectivityalliance.org/technology-library-sim-specifications/)
+In §§8.2.4.13–15 and 8.2.4.20 the published v3 packages assign identifier 132 to both `PE-OPT-CSIM-by-Template-2-v2` and `PE-RFM-2`. [TCA Profile Package v3.3.1](https://trustedconnectivityalliance.org/wp-content/uploads/2023/04/eUICC-Technical-Specification-v3.3.1.zip) §8.1.3 requires the sender to provide unique identifiers, but §7.2 leaves the handling of incorrectly defined packages unspecified, and §8.11 does not require detection and rejection of every format error. Vesta uses a separate internal element identity for object ownership and retains the original wire label for error reporting. Repeated labels therefore no longer cause rejection or alias unrelated objects. Actual file, application and domain conflicts remain errors.
+
+The v3 manifest requires the published success result for all four unchanged originals. The host regression asserts that local and published installation expectations agree on every row. The independent unique-ID controls remain diagnostic inputs; they do not substitute for the originals. The non-ignored `tca_csim_original_packages_authenticate_after_reopen` host test also executes the published authentication APDUs for all four v2 and v3 originals, then repeats them after reopening. Installation coverage and these subsequent APDUs do not constitute full TCA certification.
 
 For §8.2.3.32, the [v3 file trace](../../crates/vesta-testkit/fixtures/tca/8.2.3.32-v3.apdus) expects SFI 1 (`88 01 08`) when selecting EF.PWS_SNPN under DF.SNPN, following the template in §9.5.13.
 
@@ -119,4 +121,4 @@ VESTA_TEST_LAB="$lab_parent/lab" cargo test --locked -p vesta-host rsp::bpp_fail
 
 The [fixture checker](../../crates/vesta-testkit/tools/check-tca-csim-fixtures.py) can independently rebuild the two manifests' inputs from the published test tables with `--matrix --v2` and `--matrix`. This requires Ghostscript and pycrate with `pycrate_asn1compile.py` on PATH. Pass `--lab "$lab_parent/lab"` to compare the prepared orders byte for byte. Omit both matrix and version flags to check the four v3 CSIM originals and their controls.
 
-The separate [download checker](../../crates/vesta-testkit/tools/check-annex-k-download.py) exercises an external SM-DP+ and software USB/IP reader. It selects the base manifest by default, the additional version with `--v3` and the four controls with `--csim-controls`. Use `--require-procedure` for an acceptance run that exits nonzero on any `PROCEDURE-MISMATCH`. A loopback ES9+ and USB/IP run on build `3ac5aae5` verified the signed rejection of all four original CSIM orders and the signed acceptance of all four controls. The 32 post-install authentication checks on the controls passed. The counts for the full matrices above come from the host regression.
+The separate [download checker](../../crates/vesta-testkit/tools/check-annex-k-download.py) exercises an external SM-DP+ and software USB/IP reader. It selects the base manifest by default, the additional version with `--v3` and the four controls with `--csim-controls`. Use `--require-procedure` for an acceptance run that exits nonzero on any `PROCEDURE-MISMATCH`. A historical loopback ES9+ and USB/IP run on build `3ac5aae5` verified the signed rejection of all four original CSIM orders and the signed acceptance of all four controls. The 32 post-install authentication checks on the controls passed. That historical run predates duplicate-label support; it is not evidence of current original-package acceptance over USB/IP. The counts for the full matrices above come from the host regression.

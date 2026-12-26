@@ -165,6 +165,7 @@ pub(super) fn directory(
         references,
         pin_objects: link.and_then(|_| img.directories[children].pin_objects.clone()),
         identification,
+        element: 0,
         fields_offset: 0,
         arr,
         life_cycle,

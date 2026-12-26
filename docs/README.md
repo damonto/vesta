@@ -15,7 +15,7 @@ New to Vesta? Start with the [quick start](../README.md#quick-start).
 ## Develop and test
 
 - [Contributing](../CONTRIBUTING.md): code entry points, implementation conventions and required checks.
-- [Testing](development/testing.md): public fixtures and single-card benchmarks.
+- [Testing](development/testing.md): public fixtures, functional test framework and single-card benchmarks.
 - [CI and releases](development/releases.md): automated checks and publishing builds.
 
 ## Implementation and coverage

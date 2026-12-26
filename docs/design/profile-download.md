@@ -25,7 +25,23 @@ The tool builds two tests from the working tree with the opt-in Cargo feature `l
 - The [card test](../../crates/vesta-card/tests/queue_card_replay.rs) interprets the UPP and restores its snapshots.
 - The [host test](../../crates/vesta-host/src/rsp/bpp_failures/replay.rs) verifies the signed installation result, reopens SQLite, enables the Profile and reads EF.ICCID after another restart. On signed rejection it checks for an empty Profile directory after reopening.
 
-A strict pass requires matching file, package and applet counts on all four targets and exactly one normal return from each installer per test. `REGISTERED_EXCEPTION` means registration succeeded but an installer subsequently failed.
+A strict pass requires matching file, package and applet counts on all four targets and exactly one normal return from each installer per test. `REGISTERED_EXCEPTION` means registration succeeded but an installer subsequently raised an exception. Java Card installation can complete after successful registration even when the installer subsequently throws; this state therefore does not by itself mean installation failed. The separate `installation_verified` field and `installation verified X/N` count require ordinary replay completion, successful snapshot/database recovery checks and matching inventories on all four targets. They do not establish complete applet functionality. Strict clean-return results and their nonzero exit status remain unchanged, and diagnostic reruns never supply installation evidence.
+
+Save a reusable baseline with `--report`, then compare the same local corpus after a change:
+
+```sh
+VESTA_TEST_LAB="$lab_parent/lab" python3 crates/vesta-testkit/tools/replay_profiles.py \
+  .vesta-repro --report /tmp/vesta-baseline.json
+VESTA_TEST_LAB="$lab_parent/lab" python3 crates/vesta-testkit/tools/replay_profiles.py \
+  .vesta-repro --baseline /tmp/vesta-baseline.json --report /tmp/vesta-current.json
+python3 -B -m unittest discover -s crates/vesta-testkit/tools -p 'test_replay*.py'
+```
+
+Reports contain a schema version, source commit and dirty flag, test binary SHA-256 hashes, input hashes and sizes, and separate strict and diagnostic results for all four targets. Missing targets are explicit `MISSING_INPUT` results. Case identity hashes the relative input path; the input revision hashes all three framed parts, including missing markers. Keep the directory layout stable for comparisons. Renaming a case is reported as an added case and a missing case. Source revisions and binary hashes identify the tested build; comparisons still run across different builds.
+
+Only unchanged input revisions can count as `IMPROVED` or `REGRESSION`. A previously absent case that returns with the same inputs is `RESTORED_CASE`, not evidence of an implementation fix. Missing cases, changed inputs and changed inventories also make the comparison exit nonzero, even if the remaining tests pass. Existing strict failures continue to produce a nonzero exit code when the baseline has no new regressions. A scratch comparison never overrides a strict result. Baseline validation rejects comparison-only states in strict results, impossible state/inventory combinations and inconsistent passing inventories before replay begins. Observations are derived from structured replay records, independently of their display text, and retain an undetermined root cause; the report does not infer an implementation bug, unsupported capability or invalid operator input from a generic rejection.
+
+Reports omit raw paths, Profile contents and raw process output, but their hashes can still correlate private captures. Files are created with owner-only permissions and atomically replaced after a completed run; an interrupted run leaves the previous report unchanged. Use distinct baseline and current paths, and keep reports outside the input directory so discovery cannot mistake report directories for samples. These checks cover offline installation and recovery, not network registration or certification. Reuse requires the existing plaintext UPP inputs; the tool cannot recover missing Profile data from a protected package.
 
 The diagnostic `CAP=helper_type_mismatch` means the verifier found an object whose class cannot be assigned to the required helper type. A mandatory application that fails verification prevents installation. The diagnostic is local to the replay process. The signed installation result carries the protocol status.
 

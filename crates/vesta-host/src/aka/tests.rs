@@ -459,7 +459,7 @@ fn aka_personalization_reports_the_source_element() {
         assert_eq!(
             validate_profile(&image, 2),
             Err(ValidationError::Interpreter(PeStatus {
-                offset: None,
+                offset: Some(image.provisioning[index].personalization_offset()),
                 additional_information: None,
                 status,
                 identification

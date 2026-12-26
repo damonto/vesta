@@ -2,6 +2,10 @@
 
 For required checks before contributing, see [Verification](../../CONTRIBUTING.md#verification). Run the commands below from the repository root.
 
+## Functional test framework
+
+Run `python3 crates/vesta-testkit/tools/check-conformance.py --tier quick --output .tmp/conformance-quick` for public fixture checks, generated CAP lifecycle combinations and applet regressions. The [framework guide](../design/test-framework.md) describes full and release tiers, coverage, prerequisites and JSON/JUnit reports. Use a new output directory for each run.
+
 ## Run all tests with public fixtures
 
 For routine development, run `cargo test --locked --workspace`. To include fixture-dependent tests, create an isolated lab directory from the repository root. Fixture preparation requires Python 3.10 or newer and the OpenSSL CLI. The offline profile tests also require unzip. The following tests run without a virtual reader. For downloads using an external LPA, see the [end-to-end instructions](../design/interoperability.md).

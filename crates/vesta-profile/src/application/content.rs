@@ -322,7 +322,17 @@ impl InstalledProfile {
             self.provisioning.iter().map(|p| p.identification).collect();
         let identification = (0..=u16::MAX)
             .rev()
-            .find(|id| !used.contains(id) && self.ara_element != Some(*id))
+            .find(|id| !used.contains(id))
+            .ok_or(Error::Limit)?;
+        let elements: alloc::collections::BTreeSet<_> = self
+            .provisioning
+            .iter()
+            .map(|p| p.element)
+            .chain(self.ara_element)
+            .collect();
+        let element = (0..=u32::MAX)
+            .rev()
+            .find(|id| !elements.contains(id))
             .ok_or(Error::Limit)?;
         self.record_domain_grant(
             &domain,
@@ -330,12 +340,12 @@ impl InstalledProfile {
             crate::domain_memory::DomainParameterMode::Install,
             pool,
         )?;
-        self.dynamic_domains
-            .insert(identification, created_in_scp11c);
+        self.dynamic_domains.insert(element, created_in_scp11c);
         self.provisioning.push(crate::ProvisioningRecord {
             scope: Vec::new(),
             tag: 0xa6,
             identification,
+            element,
             mandated: true,
             encoded_fields: fields.into(),
             fields_offset: 0,

@@ -49,7 +49,10 @@ impl ParameterError {
             Self::Value => vesta_profile::Error::Conflict,
             Self::Unsupported => vesta_profile::Error::Unsupported,
         };
-        PeStatus::for_error(&error, Some(pe.identification))
+        PeStatus {
+            offset: Some(pe.personalization_offset()),
+            ..PeStatus::for_error(&error, Some(pe.identification))
+        }
     }
 }
 

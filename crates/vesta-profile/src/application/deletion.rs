@@ -63,7 +63,7 @@ impl InstalledProfile {
             .iter()
             .enumerate()
             .find_map(|(i, rec)| {
-                let &created_in_scp11c = self.dynamic_domains.get(&rec.identification)?;
+                let &created_in_scp11c = self.dynamic_domains.get(&rec.element)?;
                 let sd = crate::security_domain::SecurityDomain::parse(&rec.encoded_fields).ok()?;
                 (sd.aid == aid).then_some((i, sd.life_cycle, created_in_scp11c))
             })
@@ -79,7 +79,7 @@ impl InstalledProfile {
         let (index, initial, _) = self.dynamic_domain(aid)?;
         let current = self
             .registry_states
-            .get(&self.provisioning[index].identification)
+            .get(&self.provisioning[index].element)
             .copied()
             .unwrap_or(initial);
         // A SELECTABLE SSD has not yet received personalization. It may still
@@ -128,7 +128,7 @@ impl InstalledProfile {
         {
             self.return_card_reset(aid);
         }
-        let id = self.provisioning.remove(index).identification;
+        let id = self.provisioning.remove(index).element;
         self.dynamic_domains.remove(&id);
         self.registry_states.remove(&id);
         Ok(())
@@ -426,7 +426,7 @@ impl InstalledProfile {
             .iter()
             .position(|p| p.rfm_instance().is_some_and(|instance| instance.aid == aid))
             .ok_or(Error::Conflict)?;
-        let id = self.provisioning.remove(index).identification;
+        let id = self.provisioning.remove(index).element;
         Ok(self
             .registry_states
             .remove(&id)

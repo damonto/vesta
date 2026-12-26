@@ -275,11 +275,20 @@ pub struct ProvisioningRecord {
     pub scope: Vec<u8>,
     pub tag: u16,
     pub identification: u16,
+    // Internal identity, independent of the sender's diagnostic label.
+    element: u32,
     pub mandated: bool,
     pub encoded_fields: Vec<u8>,
     fields_offset: u32,
     assigned_ssd_privileges: Option<[u8; 3]>,
     assigned_sd_provider: Option<Vec<u8>>,
+}
+
+impl ProvisioningRecord {
+    /// Start of this PE payload for deferred personalization error reporting.
+    pub fn personalization_offset(&self) -> u32 {
+        self.fields_offset
+    }
 }
 
 impl Drop for ProvisioningRecord {
@@ -316,15 +325,15 @@ pub fn swap_iccid_nibbles(iccid: [u8; 10]) -> [u8; 10] {
 
 pub struct InstalledProfile {
     rfm_changes: alloc::collections::BTreeMap<Vec<u8>, rfm::RegistryChanges>,
-    registry_states: alloc::collections::BTreeMap<u16, u8>,
+    registry_states: alloc::collections::BTreeMap<u32, u8>,
     domain_memory: domain_memory::DomainMemory,
     domain_process_data: alloc::collections::BTreeMap<Vec<u8>, Vec<u8>>,
     domain_objects: alloc::collections::BTreeMap<Vec<u8>, Vec<u8>>,
     additional_open_restrictions: u8,
     domain_restrictions: alloc::collections::BTreeMap<Vec<u8>, u8>,
     implicit_apps: security_domain::ImplicitApplications,
-    // Native GP-installed SSDs keyed by PE identifier. The value records SCP11c creation.
-    dynamic_domains: alloc::collections::BTreeMap<u16, bool>,
+    // Native GP-installed SSDs keyed by internal element identity. The value records SCP11c creation.
+    dynamic_domains: alloc::collections::BTreeMap<u32, bool>,
     dynamic_loads: alloc::collections::BTreeMap<Vec<u8>, DynamicLoad>,
     removed_applet_fields: Vec<Vec<u8>>,
     removed_package_fields: Vec<Vec<u8>>,
@@ -337,7 +346,7 @@ pub struct InstalledProfile {
     pub ara: Option<ara::RuleSet>,
     ara_domain: Option<Vec<u8>>,
     ara_provider: Option<Vec<u8>>,
-    ara_element: Option<u16>,
+    ara_element: Option<u32>,
     ara_memory: ara::MasterMemory,
     pub provisioning: Vec<ProvisioningRecord>,
     pub iccid: [u8; 10],
@@ -347,6 +356,9 @@ pub struct InstalledProfile {
 impl InstalledProfile {
     /// Locate a PIN or AKA failure using the retained PE payload offset (TCA §8.11).
     pub fn locate_personalization(&self, mut status: PeStatus) -> PeStatus {
+        if status.offset.is_some() {
+            return status;
+        }
         status.offset = Some(
             self.provisioning
                 .iter()

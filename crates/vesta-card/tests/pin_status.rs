@@ -356,10 +356,11 @@ fn linked_pin_reference_shares_one_counter_and_rejects_dangling_paths() {
         .unwrap();
     bad.encoded_fields = vec![0xa1, 4, 0x81, 2, 0x7f, 0xde];
     let identification = bad.identification;
+    let offset = Some(bad.personalization_offset());
     assert_eq!(
         Card::validate_pin_personalization(&invalid),
         Err(vesta_profile::PeStatus {
-            offset: None,
+            offset,
             additional_information: None,
             status: 3,
             identification: Some(identification)
@@ -367,13 +368,14 @@ fn linked_pin_reference_shares_one_counter_and_rejects_dangling_paths() {
     );
     let mut missing = fixture();
     let usim_directory = missing.adf(&usim).unwrap().identification;
+    let offset = Some(missing.adf(&usim).unwrap().personalization_offset());
     missing
         .provisioning
         .retain(|pe| pe.tag != 0xa2 || pe.scope != usim);
     assert_eq!(
         Card::validate_pin_personalization(&missing),
         Err(vesta_profile::PeStatus {
-            offset: None,
+            offset,
             additional_information: None,
             status: 11,
             identification: Some(usim_directory)

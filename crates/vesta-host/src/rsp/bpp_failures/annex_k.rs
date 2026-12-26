@@ -66,10 +66,7 @@ fn check_installations(manifest: &str, version: usize, count: usize) {
         assert_eq!(procedure.len(), usize::from(has_procedure), "{case}");
         if let [required] = procedure {
             assert!(matches!(*required, "accept" | "reject"), "{case}");
-            // Four published CSIM inputs repeat PE identifier 132. Keep the
-            // incorrect originals and the separate unique-ID controls distinct.
-            let duplicate = matches!(*case, "8.2.4.13" | "8.2.4.14" | "8.2.4.15" | "8.2.4.20");
-            assert_eq!(required != expected, duplicate, "{case}");
+            assert_eq!(required, expected, "{case}: published procedure mismatch");
         }
         assert!(cases.insert(*case), "duplicate Annex K case {case}");
         let upp = fs::read(lab.join("smdpp-data/upp").join(file)).unwrap();

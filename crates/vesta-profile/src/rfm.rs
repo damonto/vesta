@@ -190,7 +190,7 @@ impl InstalledProfile {
     pub fn rfm_instances(&self) -> impl Iterator<Item = RfmInstance<'_>> {
         self.provisioning.iter().filter_map(|record| {
             let mut instance = record.rfm_instance()?;
-            if let Some(state) = self.registry_states.get(&record.identification) {
+            if let Some(state) = self.registry_states.get(&record.element) {
                 instance.life_cycle = *state;
             }
             if let Some(owner) = self

@@ -1,0 +1,451 @@
+{
+  "schema_version": 1,
+  "requirements": [
+    {
+      "id": "harness",
+      "description": "Runner selection, evidence checks, timeout cleanup and constrained combinations"
+    },
+    {
+      "id": "fixtures",
+      "description": "Pinned public fixture checksums"
+    },
+    {
+      "id": "cap-lifecycle",
+      "description": "Supported CAP variants execute explicit APDU oracles and restore state"
+    },
+    {
+      "id": "profile-interpretation",
+      "description": "Public profile identity, streaming and relinking behavior"
+    },
+    {
+      "id": "vm-semantics",
+      "description": "Compiled applet state, registration and package behavior"
+    },
+    {
+      "id": "card-lifecycle",
+      "description": "Card applet lifecycle and PIN directory semantics"
+    },
+    {
+      "id": "workspace",
+      "description": "Workspace regression across both RSP editions"
+    },
+    {
+      "id": "public-lab",
+      "description": "Fixture-dependent installation, persistence and cross-component regression"
+    },
+    {
+      "id": "annex-k",
+      "description": "Annex K installation receipts and reopening against pinned local expectations"
+    },
+    {
+      "id": "published-procedures",
+      "description": "No unresolved difference between local and published Annex K outcomes"
+    },
+    {
+      "id": "format",
+      "description": "Workspace Rust formatting"
+    },
+    {
+      "id": "lint",
+      "description": "Workspace warnings denied"
+    },
+    {
+      "id": "embedded",
+      "description": "Card crates build for thumbv6m without std"
+    },
+    {
+      "id": "rustdoc",
+      "description": "Public API documentation checks"
+    },
+    {
+      "id": "sgp23",
+      "description": "Independent software USB/IP SGP.23 execution"
+    },
+    {
+      "id": "operator",
+      "description": "Optional private operator regression; not needed for public coverage"
+    }
+  ],
+  "suites": [
+    {
+      "id": "framework-selftest",
+      "requirements": ["harness"],
+      "tiers": ["quick", "full", "release"],
+      "editions": [0],
+      "kind": "command",
+      "timeout_seconds": 600,
+      "command": [
+        "{python}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "crates/vesta-testkit/tools/",
+        "-p",
+        "test_conformance*.py",
+        "-v"
+      ],
+      "required_output": ["^Ran [1-9][0-9]* tests? in ", "^OK$"]
+    },
+    {
+      "id": "public-fixture-integrity",
+      "requirements": ["fixtures"],
+      "tiers": ["quick", "full", "release"],
+      "editions": [0],
+      "kind": "command",
+      "timeout_seconds": 600,
+      "command": ["{python}", "crates/vesta-testkit/tools/conformance/adapters.py", "fixtures"],
+      "inputs": ["crates/vesta-testkit/fixtures/standards/SHA256SUMS"],
+      "required_output": ["^FIXTURES verified=[1-9][0-9]*$"]
+    },
+    {
+      "id": "generated-cap-lifecycle",
+      "requirements": ["cap-lifecycle"],
+      "tiers": ["quick", "full", "release"],
+      "editions": [2, 3],
+      "kind": "rust",
+      "timeout_seconds": 1800,
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--no-default-features",
+        "--features",
+        "rsp-v{edition}",
+        "-p",
+        "vesta-testkit",
+        "--test",
+        "conformance_matrix",
+        "generated_profile_lifecycle",
+        "--",
+        "--exact",
+        "--nocapture"
+      ],
+      "min_tests": 1,
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}",
+        "VESTA_CASE_DESCRIPTOR": "{descriptor}",
+        "VESTA_CASE_TRANSPORT": "{transport}",
+        "VESTA_CASE_PROGRAM": "{program}",
+        "VESTA_CASE_TRANSACTION": "{transaction}"
+      },
+      "matrix": {
+        "program": ["static-fields", "static-int", "static-arrays", "helper"],
+        "descriptor": ["present", "stripped"],
+        "transport": ["t0", "t1"],
+        "transaction": ["commit", "abort"]
+      },
+      "strength": 4,
+      "requires_commands": ["unzip"],
+      "inputs": [
+        "crates/vesta-testkit/fixtures/javacard/static-fields.der",
+        "crates/vesta-testkit/fixtures/javacard/static-int.der",
+        "crates/vesta-testkit/fixtures/javacard/static-arrays.der",
+        "crates/vesta-testkit/fixtures/javacard/helper.der",
+        "crates/vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip"
+      ]
+    },
+    {
+      "id": "profile-corpus",
+      "requirements": ["profile-interpretation"],
+      "tiers": ["quick", "full", "release"],
+      "editions": [0],
+      "kind": "rust",
+      "timeout_seconds": 1800,
+      "command": ["cargo", "test", "--locked", "-p", "vesta-profile", "--test", "operator_compat"],
+      "min_tests": 1,
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}"
+      }
+    },
+    {
+      "id": "applet-semantics",
+      "requirements": ["vm-semantics"],
+      "tiers": ["quick", "full", "release"],
+      "editions": [0],
+      "kind": "rust",
+      "timeout_seconds": 1800,
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "vesta-profile",
+        "--test",
+        "static_fields",
+        "--test",
+        "registration",
+        "--test",
+        "transaction_objects"
+      ],
+      "min_tests": 3,
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}"
+      }
+    },
+    {
+      "id": "card-lifecycle",
+      "requirements": ["card-lifecycle"],
+      "tiers": ["full", "release"],
+      "editions": [2, 3],
+      "kind": "rust",
+      "timeout_seconds": 1800,
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--no-default-features",
+        "--features",
+        "rsp-v{edition}",
+        "-p",
+        "vesta-card",
+        "--test",
+        "applet_lifecycle",
+        "--test",
+        "pin_status",
+        "--",
+        "--include-ignored"
+      ],
+      "min_tests": 2,
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}"
+      },
+      "requires_env": ["VESTA_TEST_LAB", "VESTA_TS48_DER"]
+    },
+    {
+      "id": "workspace-regression",
+      "requirements": ["workspace"],
+      "tiers": ["full", "release"],
+      "editions": [2, 3],
+      "kind": "rust",
+      "timeout_seconds": 1800,
+      "command": ["cargo", "test", "--locked", "--no-default-features", "--features", "rsp-v{edition}", "--workspace"],
+      "min_tests": 100,
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}"
+      },
+      "allow_ignored": true
+    },
+    {
+      "id": "public-lab-regression",
+      "requirements": ["public-lab"],
+      "tiers": ["full", "release"],
+      "editions": [2, 3],
+      "kind": "rust",
+      "timeout_seconds": 3600,
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--no-default-features",
+        "--features",
+        "rsp-v{edition}",
+        "--workspace",
+        "--",
+        "--include-ignored"
+      ],
+      "min_tests": 100,
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}"
+      },
+      "requires_env": ["VESTA_TEST_LAB", "VESTA_TS48_DER"]
+    },
+    {
+      "id": "annex-k-installation",
+      "requirements": ["annex-k"],
+      "tiers": ["full", "release"],
+      "editions": [2, 3],
+      "kind": "rust",
+      "timeout_seconds": 1800,
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--no-default-features",
+        "--features",
+        "rsp-v{edition}",
+        "-p",
+        "vesta-host",
+        "rsp::bpp_failures::annex_k::",
+        "--",
+        "--ignored"
+      ],
+      "min_tests": 2,
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}"
+      },
+      "requires_env": ["VESTA_TEST_LAB"],
+      "inputs": [
+        "docs/design/annex-k-installation.tsv",
+        "docs/design/annex-k-v3.tsv",
+        "docs/design/annex-k-csim-controls.tsv"
+      ]
+    },
+    {
+      "id": "published-procedure-gaps",
+      "requirements": ["published-procedures"],
+      "tiers": ["release"],
+      "editions": [0],
+      "kind": "command",
+      "timeout_seconds": 600,
+      "command": ["{python}", "crates/vesta-testkit/tools/conformance/adapters.py", "published-procedures"],
+      "inputs": ["docs/design/annex-k-v3.tsv"],
+      "required_output": ["^Published procedure discrepancies: 0$"]
+    },
+    {
+      "id": "rust-format",
+      "requirements": ["format"],
+      "tiers": ["full", "release"],
+      "editions": [0],
+      "kind": "command",
+      "timeout_seconds": 600,
+      "command": ["cargo", "fmt", "--all", "--", "--check"],
+      "success_on_exit": true
+    },
+    {
+      "id": "rust-clippy",
+      "requirements": ["lint"],
+      "tiers": ["full", "release"],
+      "editions": [2, 3],
+      "kind": "command",
+      "timeout_seconds": 1800,
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "--workspace",
+        "--all-targets",
+        "--no-default-features",
+        "--features",
+        "rsp-v{edition}",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}"
+      },
+      "success_on_exit": true
+    },
+    {
+      "id": "embedded-build",
+      "requirements": ["embedded"],
+      "tiers": ["release"],
+      "editions": [2, 3],
+      "kind": "command",
+      "timeout_seconds": 1800,
+      "command": [
+        "cargo",
+        "+nightly",
+        "check",
+        "--locked",
+        "-Zbuild-std=core,alloc",
+        "--target",
+        "thumbv6m-none-eabi",
+        "-p",
+        "vesta-card",
+        "-p",
+        "vesta-profile",
+        "-p",
+        "vesta-aka",
+        "-p",
+        "vesta-scp",
+        "-p",
+        "vesta-rsp",
+        "--no-default-features",
+        "--features",
+        "rsp-v{edition},vesta-scp/scp81"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}"
+      },
+      "success_on_exit": true
+    },
+    {
+      "id": "rust-documentation",
+      "requirements": ["rustdoc"],
+      "tiers": ["release"],
+      "editions": [2, 3],
+      "kind": "command",
+      "timeout_seconds": 1800,
+      "command": [
+        "cargo",
+        "doc",
+        "--locked",
+        "--workspace",
+        "--no-deps",
+        "--no-default-features",
+        "--features",
+        "rsp-v{edition}"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/target/conformance-v{edition}",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "TMPDIR": "{report_dir}",
+        "RUSTDOCFLAGS": "-D warnings"
+      },
+      "success_on_exit": true
+    },
+    {
+      "id": "sgp23-usbip",
+      "requirements": ["sgp23"],
+      "tiers": ["release"],
+      "editions": [0],
+      "kind": "command",
+      "timeout_seconds": 7200,
+      "command": [
+        "{python}",
+        "crates/vesta-testkit/tools/check-sgp23-sequences.py",
+        "--lab",
+        "{lab}",
+        "--vesta",
+        "{VESTA_SGP23_BINARY}",
+        "--report",
+        "{report_dir}/sgp23.tsv",
+        "--require-mandatory"
+      ],
+      "requires_env": ["VESTA_TEST_LAB", "VESTA_SGP23_BINARY"],
+      "inputs": ["{VESTA_SGP23_BINARY}"],
+      "required_output": ["^0 mandatory sequences pending across selected modes$"]
+    },
+    {
+      "id": "operator-replay",
+      "requirements": ["operator"],
+      "tiers": [],
+      "editions": [0],
+      "kind": "command",
+      "timeout_seconds": 7200,
+      "command": ["{python}", "crates/vesta-testkit/tools/replay_profiles.py", "{VESTA_OPERATOR_CORPUS}"],
+      "requires_env": ["VESTA_TEST_LAB", "VESTA_OPERATOR_CORPUS"],
+      "required_output": ["^strict pass [1-9][0-9]*/[1-9][0-9]*$"]
+    }
+  ]
+}

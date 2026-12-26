@@ -827,7 +827,7 @@ fn random_applet_restores_install_time_nonce_without_requesting_entropy() {
 }
 
 #[test]
-fn reject_duplicate_ids_malformed_end_and_unknown_required_elements() {
+fn repeated_diagnostic_labels_do_not_hide_malformed_or_required_elements() {
     let package = fixture("2.1_NoBERTLV");
     let (prefix, end) = package.split_at(package.len() - 9);
     assert_eq!(end, &[0xaa, 7, 0xa0, 5, 0x80, 0, 0x81, 1, 29]);
@@ -838,10 +838,7 @@ fn reject_duplicate_ids_malformed_end_and_unknown_required_elements() {
         Some(Error::UnsupportedElement)
     );
     assert!(install(&[prefix, &unknown_optional, end].concat()).is_ok());
-    assert_eq!(
-        install(&[prefix, &unknown_optional, &unknown_optional, end].concat()).err(),
-        Some(Error::Conflict)
-    );
+    assert!(install(&[prefix, &unknown_optional, &unknown_optional, end].concat()).is_ok());
     let malformed_end = [0xaa, 9, 0xa0, 5, 0x80, 0, 0x81, 1, 29, 5, 0];
     assert_eq!(
         install(&[prefix, &malformed_end].concat()).err(),
@@ -3886,8 +3883,8 @@ fn interpreter_reports_current_element_and_preserves_warning_order() {
     );
     check(
         &[&optional, &optional, end],
-        Some(Error::Conflict),
-        &[(1, Some(128)), (3, Some(128))],
+        None,
+        &[(1, Some(128)), (1, Some(128)), (0, None)],
     );
     check(
         &[&optional, &[0xaa, 0]],

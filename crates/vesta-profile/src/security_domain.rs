@@ -1024,7 +1024,7 @@ pub fn default_ssd_privileges(privileges: &[u8]) -> Option<[u8; 3]> {
 
 pub(super) fn registry<'a>(
     records: &'a [super::ProvisioningRecord],
-    states: &'a alloc::collections::BTreeMap<u16, u8>,
+    states: &'a alloc::collections::BTreeMap<u32, u8>,
 ) -> impl DoubleEndedIterator<Item = SecurityDomain<'a>> + Clone {
     records.iter().filter(|p| p.tag == 0xa6).filter_map(|p| {
         let mut sd = SecurityDomain::parse(&p.encoded_fields).ok()?;
@@ -1034,7 +1034,7 @@ pub(super) fn registry<'a>(
         if let Some(provider) = p.assigned_sd_provider.as_deref() {
             sd.provider = Some(provider);
         }
-        if let Some(state) = states.get(&p.identification) {
+        if let Some(state) = states.get(&p.element) {
             sd.life_cycle = *state;
         }
         Some(sd)
@@ -1492,13 +1492,13 @@ impl InstalledProfile {
             })
     }
 
-    fn native_application(&self, aid: &[u8]) -> Option<(u16, u8)> {
+    fn native_application(&self, aid: &[u8]) -> Option<(u32, u8)> {
         if aid == crate::ARA_M_AID {
             return Some((self.ara_element?, 7));
         }
         self.provisioning.iter().find_map(|p| {
             let rfm = p.rfm_instance()?;
-            (rfm.aid == aid).then_some((p.identification, 3))
+            (rfm.aid == aid).then_some((p.element, 3))
         })
     }
 
@@ -1508,7 +1508,7 @@ impl InstalledProfile {
         Some(self.registry_states.get(&id).copied().unwrap_or(initial))
     }
 
-    fn lock_target(&self, aid: &[u8]) -> Result<(u16, u8, bool)> {
+    fn lock_target(&self, aid: &[u8]) -> Result<(u32, u8, bool)> {
         if let Some((id, initial)) = self.native_application(aid) {
             return Ok((
                 id,
@@ -1519,18 +1519,18 @@ impl InstalledProfile {
         self.supplementary_domain_state(aid)
     }
 
-    fn supplementary_domain_state(&self, aid: &[u8]) -> Result<(u16, u8, bool)> {
+    fn supplementary_domain_state(&self, aid: &[u8]) -> Result<(u32, u8, bool)> {
         // The first PE-SecurityDomain represents the MNO-SD.
         for record in self.provisioning.iter().filter(|p| p.tag == 0xa6).skip(1) {
             let domain = SecurityDomain::parse(&record.encoded_fields)?;
             if domain.aid == aid {
                 let state = self
                     .registry_states
-                    .get(&record.identification)
+                    .get(&record.element)
                     .copied()
                     .unwrap_or(domain.life_cycle);
                 let final_application = domain.privileges.get(1).is_some_and(|p| p & 2 != 0);
-                return Ok((record.identification, state, final_application));
+                return Ok((record.element, state, final_application));
             }
         }
         Err(Error::Conflict)

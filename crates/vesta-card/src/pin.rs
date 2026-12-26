@@ -28,6 +28,7 @@ struct Pin {
     attributes: u8,
     puk: Option<u8>,
     identification: u16,
+    fields_offset: u32,
     verified: bool,
 }
 
@@ -189,8 +190,10 @@ impl PinSet {
         // The temporary PIN view used for install-time FCPs only exposes status.
         // Generate the permanent, blocked ADM1 before the card publishes this set.
         if let Some(pin) = set.pins.iter_mut().find(|pin| pin.code.maximum == 0) {
-            let failure =
-                || PeStatus::for_error(&ProfileError::Unsupported, Some(pin.identification));
+            let failure = || PeStatus {
+                offset: Some(pin.fields_offset),
+                ..PeStatus::for_error(&ProfileError::Unsupported, Some(pin.identification))
+            };
             image.personalization_entropy().ok_or_else(failure)?(&mut pin.code.value)
                 .map_err(|_| failure())?;
         }
@@ -204,7 +207,7 @@ impl PinSet {
                 .is_some_and(|r| !set.puks.iter().any(|k| k.reference == r))
         }) {
             return Err(PeStatus {
-                offset: None,
+                offset: Some(pin.fields_offset),
                 additional_information: None,
                 status: 3,
                 identification: Some(pin.identification),
@@ -233,7 +236,10 @@ impl PinSet {
                     None
                 };
                 return Err(PeStatus {
-                    offset: None,
+                    offset: Some(source.map_or_else(
+                        || directory.personalization_offset(),
+                        ProvisioningRecord::personalization_offset,
+                    )),
                     additional_information: None,
                     status: 11,
                     identification: Some(
@@ -258,12 +264,14 @@ impl PinSet {
             if !matches!(record.tag, 0xa2 | 0xa3) {
                 continue;
             }
-            let identification = Some(record.identification);
+            let failure = |error| PeStatus {
+                offset: Some(record.personalization_offset()),
+                ..PeStatus::for_error(&error, Some(record.identification))
+            };
             if !contexts.insert((record.tag, record.scope.as_slice())) {
-                return Err(PeStatus::for_error(&ProfileError::Conflict, identification));
+                return Err(failure(ProfileError::Conflict));
             }
-            set.load_record(image, record)
-                .map_err(|error| PeStatus::for_error(&error, identification))?;
+            set.load_record(image, record).map_err(failure)?;
         }
         if let Some(iot) = image
             .provisioning()
@@ -301,6 +309,7 @@ impl PinSet {
                     attributes,
                     puk: None,
                     identification: iot.identification,
+                    fields_offset: iot.personalization_offset(),
                     verified: false,
                 });
             }
@@ -416,6 +425,7 @@ impl PinSet {
                     attributes,
                     puk,
                     identification: record.identification,
+                    fields_offset: record.personalization_offset(),
                     verified: false,
                 });
             } else {

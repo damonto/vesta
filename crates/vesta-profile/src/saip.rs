@@ -5,7 +5,7 @@ use super::*;
 // generic DFs under MF. ETSI TS 102 221 §9.4.3 gives a USIM local PIN no
 // rights there. Only recognize the repeated list when removing its leading
 // PIN2 yields the exact MF list. Never change PIN definitions or access rules.
-fn normalize_copied_pin_lists(image: &mut InstalledProfile, pe_types: &BTreeMap<u16, u16>) {
+fn normalize_copied_pin_lists(image: &mut InstalledProfile, pe_types: &BTreeMap<u32, u16>) {
     let Some(mf) = image.directory(&[]) else {
         return;
     };
@@ -35,7 +35,7 @@ fn normalize_copied_pin_lists(image: &mut InstalledProfile, pe_types: &BTreeMap<
         !dir.path.is_empty()
             && dir.application.is_empty()
             && matches(dir)
-            && matches!(pe_types.get(&dir.identification), Some(0xb2 | 0xa1))
+            && matches!(pe_types.get(&dir.element), Some(0xb2 | 0xa1))
             && image.pin_scope_for_path(&dir.path) == Some(&[])
     };
     let mut copies = Vec::new();
@@ -53,8 +53,8 @@ fn normalize_copied_pin_lists(image: &mut InstalledProfile, pe_types: &BTreeMap<
                 continue;
             }
         } else if dir.path.len() == 2 {
-            telecom |= pe_types.get(&dir.identification) == Some(&0xb2);
-            generic |= pe_types.get(&dir.identification) == Some(&0xa1);
+            telecom |= pe_types.get(&dir.element) == Some(&0xb2);
+            generic |= pe_types.get(&dir.element) == Some(&0xa1);
         }
         copies.push(index);
     }
@@ -188,6 +188,9 @@ impl PeStatus {
     /// PIN and AKA personalization are checked after the full package is decoded.
     /// Recover the beginning of the implicated PE's payload only on that error path.
     pub fn locate_personalization(mut self, mut package: &[u8]) -> Self {
+        if self.offset.is_some() {
+            return self;
+        }
         self.offset = Some(0);
         while !package.is_empty() {
             let before = package.len();
@@ -546,9 +549,12 @@ pub(super) fn interpret_profile(
         interpreter.identification = Some(identification);
         log::trace!("SAIP element offset={previous_pe_bytes} tag={pe:04X} id={identification} mandated={mandated} fields={fields:02X?}");
         interpreter.position.finish_sequence(header_tail, 1)?;
-        if pe_types.insert(identification, pe).is_some() {
-            return Err(Error::Conflict);
-        }
+        // TCA §8.1.3 uses the wire label for diagnostics. §7.2 leaves handling
+        // of an invalid package unspecified; repeated labels need not alias
+        // objects or prevent otherwise well-defined installation. The UPP
+        // position is stable when rebuilding the same profile after reopening.
+        let element = u32::try_from(previous_pe_bytes).map_err(|_| Error::Limit)?;
+        pe_types.insert(element, pe);
         if !fields.is_empty() {
             interpreter.position.mark(fields);
         }
@@ -713,7 +719,7 @@ pub(super) fn interpret_profile(
                     .directory(&app)
                     .filter(|d| d.is_application())
                     .ok_or(Error::Conflict)?;
-                let matches_naa = match (pe_types.get(&adf.identification), pe) {
+                let matches_naa = match (pe_types.get(&adf.element), pe) {
                     (Some(0xb3 | 0xbf20), 0xb4) | (Some(0xb5), 0xb6) | (Some(0xb9), 0xba) => true,
                     (Some(0xa1), 0xb4) => is_usim_aid(&adf.application),
                     (Some(0xa1), 0xb6) => adf.application.starts_with(ISIM_PREFIX),
@@ -731,7 +737,7 @@ pub(super) fn interpret_profile(
                     .filter(|d| d.is_application())
                     .ok_or(Error::Conflict)?;
                 // PE-USIM can create an ADF with an application-specific AID.
-                let usim = match pe_types.get(&adf.identification) {
+                let usim = match pe_types.get(&adf.element) {
                     Some(0xb3 | 0xbf20) => true,
                     Some(0xa1) => is_usim_aid(&adf.application),
                     _ => false,
@@ -838,7 +844,7 @@ pub(super) fn interpret_profile(
                             },
                         )?;
                     }
-                    img.ara_element = Some(identification);
+                    img.ara_element = Some(element);
                     if img.ara.replace(policy.rules).is_some() {
                         return Err(Error::Conflict);
                     }
@@ -867,9 +873,10 @@ pub(super) fn interpret_profile(
             CdmaParameters::parse(fields)?;
             let directory = img.directory(&app).ok_or(Error::Conflict)?;
             let aid = &directory.application;
-            let from_csim_template = img.provisioning.iter().any(|record| {
-                record.tag == 0xb9 && record.identification == directory.identification
-            });
+            let from_csim_template = img
+                .provisioning
+                .iter()
+                .any(|record| record.tag == 0xb9 && record.element == directory.element);
             if !(from_csim_template || aid.starts_with(CSIM_PREFIX))
                 || img
                     .provisioning
@@ -1003,6 +1010,7 @@ pub(super) fn interpret_profile(
             continue;
         }
         for dir in &mut img.directories[previous_directories..] {
+            dir.element = element;
             dir.fields_offset = fields_offset;
             if version == PackageVersion::V2 {
                 dir.decode_v2_pin_status()?;
@@ -1028,6 +1036,7 @@ pub(super) fn interpret_profile(
                 },
                 tag: pe,
                 identification,
+                element,
                 mandated,
                 assigned_ssd_privileges,
                 assigned_sd_provider: None,
