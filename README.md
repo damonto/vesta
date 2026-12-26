@@ -4,6 +4,30 @@ Vesta is a consumer eUICC emulator written in Rust. It lets you use a Local Prof
 
 See the [single-card architecture](docs/design/architecture.md#large-profile-directories) for scaling limits and the [crate guide](CONTRIBUTING.md#where-to-make-changes) for implementation entry points.
 
+## Download a build
+
+[GitHub Releases](https://github.com/damonto/vesta/releases) provide Linux binaries for x86_64 (`x86_64-unknown-linux-gnu`) and ARM64 (`aarch64-unknown-linux-gnu`). Each architecture has separate `rsp-v2` (SGP.22 v2.1) and `rsp-v3` (SGP.22 v3.1) archives. Choose the edition required by your LPA and test environment; `./vesta --version` reports it.
+
+Builds use `ubuntu-latest` for x86_64 and the corresponding explicit ARM64 image (`ubuntu-26.04-arm` currently; update it when latest migrates). See the [runner image list](https://github.com/actions/runner-images/blob/main/README.md). Binaries dynamically link glibc and OpenSSL; runtime requirements follow the build image, so Ubuntu 22.04 compatibility is not guaranteed. Install compatible glibc, GCC runtime and OpenSSL libraries for your distribution. `BUILD-INFO.txt` records the build OS and dynamic dependencies. USB/IP and PC/SC setup is described in the [Linux reader guide](crates/vesta-ccid/README.md). Token-backed signing additionally requires your PKCS#11 provider.
+
+Download an archive and `SHA256SUMS` from the same Release. For example, for version `v0.1.0`, x86_64 and RSP v2:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf vesta-v0.1.0-x86_64-unknown-linux-gnu-rsp-v2.tar.gz
+cd vesta-v0.1.0-x86_64-unknown-linux-gnu-rsp-v2
+./vesta --version
+./vesta init card.db 89049032123451234512345678901235
+```
+
+Each archive contains `vesta`, `README.md`, `LICENSE` and `BUILD-INFO.txt`, which records the source commit, package version, Rust/Cargo versions, target, RSP edition, build OS and dynamic libraries. Development builds are available for 14 days under artifacts in the [CI workflow](https://github.com/damonto/vesta/actions/workflows/ci.yml), with the checked-out commit SHA in their names.
+
+## CI and releases
+
+The [CI workflow](.github/workflows/ci.yml) runs on branch pushes, pull requests, manual dispatch and published Releases, including prereleases. It checks formatting, then runs workspace Clippy and ordinary tests natively on both architectures for both RSP editions before building and smoke-testing all four release archives. Fixture-dependent ignored tests, hardware interoperability and embedded checks remain separate from this workflow. The Rust toolchain version is defined in the workflow’s `RUSTUP_TOOLCHAIN` setting. Dependency caches are separated by build OS, architecture and RSP edition, with Rust and Cargo inputs included automatically; only default-branch runs save caches for reuse. GitHub Actions use version tags, which Dependabot checks weekly.
+
+To publish, set `[workspace.package].version` in `Cargo.toml`, update `Cargo.lock` as needed, and commit the changes. Create a tag matching that version, optionally prefixed with `v` (for example `v0.1.0`), then publish a GitHub Release for that tag. A tag push alone does not publish binaries. CI builds the release event's commit and rejects a tag that differs from the package version. After every check succeeds, the upload job attaches four archives and `SHA256SUMS` to that Release; rerunning the workflow replaces assets of the same names. Only that job receives repository write permission.
+
 ## Build and run
 
 From the repository root on Linux, build with Rust and Cargo, a C compiler, pkg-config and the OpenSSL development libraries.

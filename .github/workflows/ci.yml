@@ -1,0 +1,177 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  # Separate event types so a branch push cannot cancel a release or PR run.
+  # Give each release run its own group, including queued releases.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'release' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  RUSTUP_TOOLCHAIN: '1.100.1'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Format and release version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      identifier: ${{ steps.source.outputs.identifier }}
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+      - name: Identify source and validate release tag
+        id: source
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          metadata = json.loads((Path(os.environ['RUNNER_TEMP']) / 'metadata.json').read_text())
+          version = next(p['version'] for p in metadata['packages'] if p['name'] == 'vesta-host')
+          commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          tag = os.environ['RELEASE_TAG']
+          if os.environ['GITHUB_EVENT_NAME'] == 'release':
+              if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*', tag):
+                  raise SystemExit('Release tag must be a safe archive filename component')
+              if tag.removeprefix('v') != version:
+                  raise SystemExit(f'Release tag {tag!r} does not match Cargo version {version!r}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'identifier={tag or commit}', file=output)
+              print(f'commit={commit}', file=output)
+          PY
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  build:
+    name: ${{ matrix.platform.target }} / ${{ matrix.edition.name }}
+    needs: check
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          # ARM64 uses an explicit label; keep it aligned with ubuntu-latest.
+          - runner: ubuntu-26.04-arm
+            target: aarch64-unknown-linux-gnu
+        edition:
+          - name: rsp-v2
+            args: ''
+          - name: rsp-v3
+            args: --no-default-features --features rsp-v3
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.platform.target }}
+      RSP_EDITION: ${{ matrix.edition.name }}
+      BUILD_IDENTIFIER: ${{ needs.check.outputs.identifier }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - name: Install native dependencies
+        id: system
+        run: |
+          # Keep native dependency caches separate when ubuntu-latest migrates.
+          # shellcheck disable=SC1091
+          source /etc/os-release
+          echo "image=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential pkg-config libssl-dev unzip binutils
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target "$CARGO_BUILD_TARGET"
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          # rust-cache also keys on Rust, manifests, lockfiles and build settings,
+          # and prunes workspace build artifacts before saving.
+          key: ${{ steps.system.outputs.image }}-${{ matrix.platform.target }}-${{ matrix.edition.name }}
+          cache-bin: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets ${{ matrix.edition.args }} -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace ${{ matrix.edition.args }}
+      - name: Build release binary
+        run: cargo build --release --locked -p vesta-host --bin vesta ${{ matrix.edition.args }}
+      - name: Package and smoke test
+        run: bash .github/scripts/package.sh "$CARGO_BUILD_TARGET" "$RSP_EDITION" "$BUILD_IDENTIFIER" dist
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vesta-${{ needs.check.outputs.identifier }}-${{ matrix.platform.target }}-${{ matrix.edition.name }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+
+  release:
+    name: Upload release assets
+    if: github.event_name == 'release'
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download all four packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: vesta-${{ needs.check.outputs.identifier }}-*
+          path: dist
+          merge-multiple: true
+      - name: Verify complete matrix and generate checksums
+        working-directory: dist
+        env:
+          BUILD_IDENTIFIER: ${{ needs.check.outputs.identifier }}
+        run: |
+          shopt -s nullglob
+          archives=(*.tar.gz)
+          if [[ ${#archives[@]} -ne 4 ]]; then
+            echo 'Expected exactly four release archives' >&2
+            exit 1
+          fi
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            for edition in rsp-v2 rsp-v3; do
+              test -s "vesta-${BUILD_IDENTIFIER}-${target}-${edition}.tar.gz"
+            done
+          done
+          sha256sum "${archives[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Upload to the published release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" ./*.tar.gz SHA256SUMS --clobber
