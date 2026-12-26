@@ -357,7 +357,7 @@ impl Card {
             }
             put(&mut params, 0x84, &ISDR);
             put(&mut params, 0xa5, &[0x9f, 0x65, 1, 255]);
-            let mut app = tlv(0x82, &[2, 1, 0]);
+            let mut app = tlv(0x82, &crate::RSP_SVN);
             // SGP.22 §5.7.1: the untagged BIT STRING reports enabled Profiles on any port.
             if crate::RSP_V3 {
                 let enabled = self

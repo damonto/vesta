@@ -385,6 +385,20 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
 }
 
 #[test]
+fn protection_profile_version_defaults_to_field_test_and_accepts_explicit_values() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.signing_ids.push([0x23; 20]);
+    assert_eq!(card.pp_version(), None);
+    let info2 = card.info2().unwrap();
+    assert!(info2.windows(5).any(|field| field == [4, 3, 255, 255, 255]));
+    card.set_pp_version([1, 0, 0]);
+    assert_eq!(card.pp_version(), Some([1, 0, 0]));
+    let info2 = card.info2().unwrap();
+    assert!(info2.windows(5).any(|field| field == [4, 3, 1, 0, 0]));
+    assert!(!info2.windows(5).any(|field| field == [4, 3, 255, 255, 255]));
+}
+
+#[test]
 fn a_restored_switch_must_reference_an_installed_profile_and_a_powered_down_card() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     let unknown = [0x98; 10];

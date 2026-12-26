@@ -49,6 +49,9 @@ pub(super) struct Init {
     /// Set the SAS accreditation number.
     #[arg(long, value_name = "NUMBER", help_heading = "Certification")]
     sas_accreditation_number: Option<String>,
+    /// Set the three-byte eUICC Protection Profile version in hex (default FFFFFF, Field-Test).
+    #[arg(long, value_name = "HEX", value_parser = parse_pp_version, help_heading = "Certification")]
+    pp_version: Option<[u8; 3]>,
     /// Set up to 32 bytes of additional eUICC information.
     #[arg(long, value_name = "HEX", value_parser = parse_additional_info, help_heading = "Certification")]
     additional_euicc_info: Option<Box<[u8]>>,
@@ -148,6 +151,13 @@ fn parse_additional_info(input: &str) -> Result<Box<[u8]>, String> {
         .map_err(|error| error.to_string())
 }
 
+fn parse_pp_version(input: &str) -> Result<[u8; 3], String> {
+    parse_hex_octets(input)
+        .map_err(|error| error.to_string())?
+        .try_into()
+        .map_err(|_| "protection profile version must be three octets".into())
+}
+
 impl Init {
     pub(super) fn run(&self) -> Result<(), Error> {
         if !vesta_card::RSP_V3 && self.ports.configuration().is_some() {
@@ -196,6 +206,7 @@ impl Init {
                 .map(|[label, url]| (label.as_str(), url.as_str())),
             tre: tre.as_ref(),
             sas_accreditation_number: self.sas_accreditation_number.as_deref().unwrap_or_default(),
+            pp_version: self.pp_version,
         };
         personalise(&self.db, self.eid, options)
     }

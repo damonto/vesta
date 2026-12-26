@@ -139,6 +139,9 @@ CREATE TABLE eum_info(
 CREATE TABLE factory_sas(slot INTEGER PRIMARY KEY CHECK(slot=1),
     number TEXT NOT NULL);
 
+CREATE TABLE factory_pp(slot INTEGER PRIMARY KEY CHECK(slot=1),
+    version BLOB NOT NULL CHECK(typeof(version)='blob' AND length(version)=3));
+
 CREATE TABLE factory_umpc(
     slot INTEGER PRIMARY KEY CHECK(slot=1), value BLOB NOT NULL CHECK(typeof(value)='blob' AND length(value)=5));
 

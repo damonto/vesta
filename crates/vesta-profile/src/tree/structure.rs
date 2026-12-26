@@ -4,6 +4,19 @@ use crate::ber_file;
 mod create_fcp;
 use zeroize::Zeroize;
 
+impl Directory {
+    // Some SAIP v2 producers supply the TS 102 221 C6 value instead of
+    // the key list. Preserve the qualifiers, never the supplied status bits.
+    pub(crate) fn decode_v2_pin_status(&mut self) -> Result<()> {
+        if self.references.first() == Some(&0x90) {
+            let template = create_fcp::directory_fields(self.descriptor[0], &self.references)?;
+            self.pin_objects = Some(template.pin_objects.to_vec());
+            self.references = template.references;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct EntryState {
     pub(crate) deleted: bool,
@@ -214,7 +227,7 @@ impl StructurePlan {
         if tree.conflicts_with_mf_file(path, fid, platform_mf_files) {
             return Err(Error::Conflict);
         }
-        if matches!(fid, 0x3f00 | 0x3fff | 0x7fff | 0xffff) || is_environment_classes(path, fid) {
+        if reserved_create_fid(fid) || is_environment_classes(path, fid) {
             return Err(Error::Unsupported);
         }
         let child = [path, &fid.to_be_bytes()].concat();

@@ -81,35 +81,55 @@ impl Watch {
         Self::new(aid, &path)
     }
 
-    /// Resolve the wire name and check lifecycle on the addressed path as well as its target.
-    pub(crate) fn validate(&self, tree: ProfileFiles<'_>) -> core::result::Result<(), u16> {
+    // TS 102 241 Annex A, ToolkitRegistry.registerFileEvent: a File List
+    // names paths, including optional files not present in this profile.
+    // A FileView instead identifies an actual selection. In both cases
+    // reject terminated targets and paths crossing application boundaries.
+    pub(crate) fn validate(
+        &self,
+        tree: ProfileFiles<'_>,
+        file_list: bool,
+    ) -> core::result::Result<(), u16> {
         let path = tree
             .resolve_toolkit_path(&self.aid, &self.path)
             .ok_or(4u16)?;
-        if tree
-            .directory(&path)
-            .is_some_and(|d| d.application == self.aid)
-        {
-            return if tree.is_directory_terminated(&path) {
-                Err(11)
-            } else {
-                Ok(())
-            };
-        }
-        let (dir, fid) = path.split_last_chunk::<2>().ok_or(4u16)?;
-        let entry = tree.entry(dir, u16::from_be_bytes(*fid)).ok_or(4u16)?;
-        if !tree
-            .directory(dir)
-            .is_some_and(|d| d.application == self.aid)
-        {
-            return Err(4);
-        }
-        if entry.is_terminated() || tree.file_in_terminated_subtree(dir, entry) {
-            Err(11)
-        } else {
-            Ok(())
+        let mut current = path.as_slice();
+        loop {
+            if let Some(directory) = tree.directory(current) {
+                if directory.application != self.aid {
+                    return Err(4);
+                }
+                return if tree.is_directory_terminated(current) {
+                    Err(11)
+                } else {
+                    Ok(())
+                };
+            }
+            let (dir, fid) = current.split_last_chunk::<2>().ok_or(4u16)?;
+            if let Some(entry) = tree.entry(dir, u16::from_be_bytes(*fid)) {
+                if current != path
+                    || !tree
+                        .directory(dir)
+                        .is_some_and(|d| d.application == self.aid)
+                {
+                    return Err(4);
+                }
+                return if entry.is_terminated() || tree.file_in_terminated_subtree(dir, entry) {
+                    Err(11)
+                } else {
+                    Ok(())
+                };
+            }
+            // A missing component can only be watched if CREATE FILE could
+            // provision it later. MF and ADF anchors were resolved above.
+            if !file_list || crate::tree::reserved_create_fid(u16::from_be_bytes(*fid)) {
+                return Err(4);
+            }
+            // Check the closest existing ancestor of an unresolved path.
+            current = dir;
         }
     }
+
     pub(crate) fn bytes(&self) -> usize {
         2 + self.aid.len() + self.path.len()
     }

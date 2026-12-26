@@ -1,6 +1,6 @@
-//! Package-owned ordinary objects. Every reference slot is a package object ID
-//! (zero is null), independently of the slot numbers in each instance heap.
-use super::{FieldType, InterfaceTable, MAX_HEAP_BYTES, MAX_OBJECTS};
+//! Package object fields use positive object IDs, negative primitive array IDs
+//! and zero for null. These IDs are independent of instance heap slots.
+use super::{ArrayKind, FieldType, HeapArray, InterfaceTable, MAX_HEAP_BYTES, MAX_OBJECTS};
 use crate::{Error, Result, Shared};
 use alloc::{collections::BTreeMap, vec::Vec};
 
@@ -41,13 +41,15 @@ impl PackageObjects {
                 .map(Vec::as_slice)
                 .ok_or(Error::Encoding);
         }
-        // Native classes can have special lifetime or rollback rules.
+        // Local subclasses of java.lang.Object and RuntimeException have
+        // no native state. Framework exceptions with a reason slot still
+        // require instance-local storage and special rollback handling.
         let root = core::iter::successors(Some(class), |c| table.helper_parents.get(c).copied())
             .last()
             .ok_or(Error::Encoding)?;
         if class >= 0x8000
             || (root >= 0x8000 && Some(root.to_be_bytes()[0]) != table.java_lang)
-            || (root >= 0x8000 && root.to_be_bytes()[1] != 0)
+            || (root >= 0x8000 && !matches!(root.to_be_bytes()[1], 0 | 3))
         {
             return Err(Error::Encoding);
         }
@@ -58,10 +60,11 @@ impl PackageObjects {
     }
 
     /// Check all outgoing edges after all records exist, including back edges.
-    pub(crate) fn validate(
+    fn validate(
         &self,
         schemas: &BTreeMap<u16, Vec<FieldType>>,
         table: &InterfaceTable,
+        arrays: &BTreeMap<i16, HeapArray>,
     ) -> Result<()> {
         if self.0.len() > MAX_OBJECTS {
             return Err(Error::Encoding);
@@ -81,6 +84,16 @@ impl PackageObjects {
                     return Err(Error::Encoding);
                 }
                 if word == 0 || !ty.reference() {
+                    continue;
+                }
+                if let Some(kind) = ty.array_kind() {
+                    // Reference arrays cannot be published through object fields.
+                    if kind == ArrayKind::Reference
+                        || word >= 0
+                        || arrays.get(&word).is_none_or(|array| array.kind != kind)
+                    {
+                        return Err(Error::Encoding);
+                    }
                     continue;
                 }
                 let id = u16::try_from(word).map_err(|_| Error::Encoding)?;
@@ -130,6 +143,7 @@ impl PackageObjects {
         schemas: &BTreeMap<u16, Vec<FieldType>>,
         table: &InterfaceTable,
         mut remaining: usize,
+        arrays: &BTreeMap<i16, HeapArray>,
     ) -> Result<Self> {
         if data.is_empty() {
             return Ok(Self::default());
@@ -184,7 +198,7 @@ impl PackageObjects {
         if !tail.is_empty() {
             return Err(Error::Encoding);
         }
-        heap.validate(schemas, table)?;
+        heap.validate(schemas, table, arrays)?;
         Ok(heap)
     }
 }
@@ -192,6 +206,25 @@ impl PackageObjects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn package_objects_preserve_local_runtime_exceptions_without_native_state() {
+        let schemas = [(7, alloc::vec![FieldType::Short])].into();
+        let mut table = InterfaceTable {
+            java_lang: Some(0x80),
+            helper_parents: [(7, 0x8003)].into(),
+            ..Default::default()
+        };
+        let record = b"JCO1\0\x01\0\x01\0\x07\0\x02";
+        let decode = |table: &InterfaceTable| {
+            PackageObjects::decode(record, &schemas, table, MAX_HEAP_BYTES, &BTreeMap::new())
+        };
+        let mut encoded = Vec::new();
+        decode(&table).unwrap().encode(&mut encoded);
+        assert_eq!(encoded, record);
+        table.helper_parents.insert(7, 0x8103);
+        assert_eq!(decode(&table), Err(Error::Encoding));
+    }
+
     #[test]
     fn shared_objects_round_trip_cycles_and_validate_all_edges() {
         let (base, derived, unrelated, interface) = (1, 2, 3, 5);
@@ -247,7 +280,7 @@ mod tests {
         let mut encoded = Vec::new();
         graph.encode(&mut encoded);
         assert_eq!(
-            PackageObjects::decode(&encoded, &schemas, &table, MAX_HEAP_BYTES),
+            PackageObjects::decode(&encoded, &schemas, &table, MAX_HEAP_BYTES, &BTreeMap::new()),
             Ok(graph)
         );
         for (position, wrong) in [
@@ -262,7 +295,13 @@ mod tests {
             let mut corrupt = encoded.clone();
             corrupt[position..position + 2].copy_from_slice(&u16::to_be_bytes(wrong));
             assert_eq!(
-                PackageObjects::decode(&corrupt, &schemas, &table, MAX_HEAP_BYTES),
+                PackageObjects::decode(
+                    &corrupt,
+                    &schemas,
+                    &table,
+                    MAX_HEAP_BYTES,
+                    &BTreeMap::new()
+                ),
                 Err(Error::Encoding)
             );
         }
@@ -271,13 +310,14 @@ mod tests {
                 &encoded[..encoded.len() - 1],
                 &schemas,
                 &table,
-                MAX_HEAP_BYTES
+                MAX_HEAP_BYTES,
+                &BTreeMap::new(),
             ),
             Err(Error::Encoding)
         );
         encoded.push(0);
         assert_eq!(
-            PackageObjects::decode(&encoded, &schemas, &table, MAX_HEAP_BYTES),
+            PackageObjects::decode(&encoded, &schemas, &table, MAX_HEAP_BYTES, &BTreeMap::new()),
             Err(Error::Encoding)
         );
     }

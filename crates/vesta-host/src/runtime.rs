@@ -33,11 +33,16 @@ pub(crate) fn platform_entropy(out: &mut [u8]) -> Result<(), vesta_profile::Entr
 }
 
 pub(crate) fn profile_image(data: &[u8]) -> Result<InstalledProfile, Error> {
-    vesta_profile::interpret_with_clock(
+    vesta_profile::interpret_with_session(
         data,
-        ApduTransport::default(),
+        vesta_profile::AppletSession {
+            // Offline inspection has no active card, but installers can still
+            // request file control templates for the Profile built so far.
+            file_control: Some(&vesta_card::PersonalizationFileControl),
+            clock: Some(vesta_profile::CardClock::new(monotonic_micros)),
+            ..ApduTransport::default().into()
+        },
         platform_entropy,
-        Some(vesta_profile::CardClock::new(monotonic_micros)),
         |_| {},
     )
     .map_err(|e| format!("invalid profile: {e:?}").into())
@@ -76,6 +81,24 @@ pub(crate) struct IdentityConfig<'a> {
 mod tests {
     use super::Host;
     use crate::runtime::personalisation::init;
+
+    #[test]
+    fn inspect_supplies_the_master_file_template_during_installation() {
+        use vesta_profile::FileControl;
+
+        let base = include_bytes!("../../vesta-testkit/fixtures/tca/8.2.6.5-v3.der");
+        let (prefix, end) = base.split_at(base.len() - 10);
+        let app = include_bytes!("../../vesta-testkit/fixtures/javacard/file-view.der");
+        let image = super::profile_image(&[prefix, app, end].concat()).unwrap();
+        let fcp = vesta_card::PersonalizationFileControl
+            .fcp(image.file_tree(), &[], None)
+            .unwrap();
+        // INS 4D returns the bytes cached by the applet's installer.
+        assert_eq!(
+            image.applets[0].process(&[0x80, 0x4d, 0, 0, 0], false),
+            Ok(fcp)
+        );
+    }
 
     #[test]
     fn closing_database_owner_releases_even_with_a_duplicated_descriptor() {

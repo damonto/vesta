@@ -463,16 +463,28 @@ impl CallState<'_> {
         }
     }
 
+    pub(super) fn static_undo_cost(&self, slot: usize) -> i16 {
+        if self.foreign_package.is_some()
+            && self
+                .static_words
+                .as_ref()
+                .is_some_and(|undo| !undo.contains_key(&slot))
+        {
+            size_of::<(usize, i16)>() as i16
+        } else {
+            0
+        }
+    }
+
     pub(super) fn record_statics(&mut self, words: &[(usize, i16)], dirty: bool) -> bool {
         let Some(owner) = self.foreign_package else {
             return true; // The caller already snapshotted this package.
         };
+        let cost: i16 = words
+            .iter()
+            .map(|&(slot, _)| self.static_undo_cost(slot))
+            .sum();
         if let (Some(budget), Some(undo)) = (&mut self.budget, &mut self.static_words) {
-            let count = words
-                .iter()
-                .filter(|(slot, _)| !undo.contains_key(slot))
-                .count();
-            let cost = (count * size_of::<(usize, i16)>()) as i16;
             if cost > *budget {
                 return false;
             }
@@ -2781,6 +2793,98 @@ mod tests {
         assert_eq!(call.budget, Some(1024));
         assert!(call.changes.is_empty());
         assert!(call.package_bytes.is_empty());
+    }
+
+    #[test]
+    fn foreign_static_store_reserves_undo_space_before_promoting_a_helper() {
+        use super::super::{
+            ArrayKind, Entry, FieldType, HeapArray, HeapObject, InstanceFields, Program,
+        };
+        let program = Program::link(Entry::Process, &[0, 0x20, 0x7a], &[], 0x80, 0, 0).unwrap();
+        let dirty = false.into();
+        let static_dirty = false.into();
+        let statics = [0.into(), 0.into()];
+        let package = core::cell::RefCell::default();
+        let schemas = [(7, Vec::new())].into();
+        let mut undo = BTreeMap::new();
+        let heap = InstanceFields {
+            slots: &[],
+            engines: &mut Vec::new(),
+            pins: &mut Vec::new(),
+            objects: &mut alloc::vec![HeapObject {
+                class: Some(7),
+                ..Default::default()
+            }],
+            arrays: &mut alloc::vec![HeapArray {
+                kind: ArrayKind::Byte,
+                ..Default::default()
+            }],
+        };
+        let mut frame = program.instance_execution(
+            heap,
+            &dirty,
+            AppletEnvironment {
+                statics: &statics,
+                static_dirty: Some(&static_dirty),
+                package_arrays: Some(&package),
+                interfaces: Some(&program.interfaces),
+                object_schemas: Some(&schemas),
+                ..Default::default()
+            },
+            &mut [],
+            0,
+        );
+        // Leave enough room for the object publication alone, but not the static.
+        let promotion =
+            (size_of::<PeerUndo>() + size_of::<(usize, crate::Weak<u16>, Vec<i16>)>()) as i16;
+        let slot = size_of::<(usize, i16)>() as i16;
+        frame.delegated = Some(CallState {
+            new_package_objects: Default::default(),
+            touched_elements: Default::default(),
+            object_words: Default::default(),
+            package_bytes: Default::default(),
+            foreign_package: Some(0),
+            static_words: Some(&mut undo),
+            global_array_owner: 0,
+            previous: None,
+            install_storage: None,
+            library_fields: Default::default(),
+            selected_context: false,
+            budget: Some(promotion),
+            changes: Vec::new(),
+        });
+        for (index, ty, value, budget) in [
+            (0, FieldType::Helper(7), Value::Object(0), promotion),
+            (1, FieldType::ByteArray, Value::Array(0, ArrayKind::Byte), 0),
+        ] {
+            frame.delegated.as_mut().unwrap().budget = Some(budget);
+            frame
+                .static_field(&program.interfaces, index, ty, Some(value))
+                .unwrap();
+            assert_eq!(frame.raised.take(), Some(ExceptionClass::Transaction));
+            assert_eq!(frame.reasons[ExceptionClass::Transaction as usize], 3);
+            assert_eq!(frame.delegated.as_ref().unwrap().budget, Some(budget));
+            assert!(frame.delegated.as_ref().unwrap().changes.is_empty());
+            assert_eq!(statics[index].get(), 0);
+            assert!(!static_dirty.get() && !dirty.get());
+            assert!(!package.borrow().has_roots());
+            assert!(frame.objects[0].package_id.is_none() && frame.arrays[0].package_id.is_none());
+        }
+        frame.delegated.as_mut().unwrap().budget = Some(promotion + slot);
+        frame
+            .static_field(
+                &program.interfaces,
+                0,
+                FieldType::Helper(7),
+                Some(Value::Object(0)),
+            )
+            .unwrap();
+        assert!(frame.raised.is_none());
+        assert_eq!(frame.delegated.as_ref().unwrap().budget, Some(0));
+        assert!(static_dirty.get() && dirty.get());
+        assert_eq!(statics[0].get(), super::super::package_graph::handle(1));
+        drop(frame);
+        assert_eq!(undo, BTreeMap::from([(0, 0)]));
     }
 
     #[test]

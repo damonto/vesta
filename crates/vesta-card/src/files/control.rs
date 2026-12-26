@@ -156,22 +156,8 @@ impl FileControlState<'_> {
 
     fn elementary_fcp(&self, image: ProfileFiles<'_>, path: &[u8], fid: u16) -> Result<Vec<u8>> {
         let file = image.entry(path, fid).ok_or(Sw::NOT_FOUND)?;
-        let descriptor = file.descriptor;
         let bytes = image.content(path, fid).ok_or(Sw::DATA)?;
-        let mut size = bytes.len();
-        let mut out =
-            if let vesta_profile::FileDescriptor::Record([kind, coding, hi, lo]) = descriptor {
-                let n = usize::from(u16::from_be_bytes([hi, lo]));
-                if n == 0 || !size.is_multiple_of(n) {
-                    return Err(Sw::DATA);
-                }
-                let count = u8::try_from(size / n).map_err(|_| Sw::DATA)?;
-                tlv(0x82, &[kind, coding, hi, lo, count])
-            } else {
-                tlv(0x82, &descriptor)
-            };
-        put(&mut out, 0x83, &fid.to_be_bytes());
-        if descriptor.first().is_some_and(|d| d & 0x3f == 0x39) {
+        let (size, properties) = if file.descriptor.first().is_some_and(|d| d & 0x3f == 0x39) {
             let id = image.content_id(path, fid).ok_or(Sw::DATA)?;
             let (used, available, limits) = objects::object_sizes(
                 self.file_contexts(),
@@ -192,25 +178,14 @@ impl FileControlState<'_> {
             if let Some(maximum) = limits.maximum {
                 put(&mut props, 0x86, &maximum.to_be_bytes());
             }
-            put(&mut out, 0xa5, &props);
-            size = used;
-        }
-        put(&mut out, 0x8a, &[file.life_cycle]);
-        if let Some((tag, value)) = file.security_attributes() {
-            put(&mut out, tag, value);
-        }
-        put(
-            &mut out,
-            0x80,
-            &u16::try_from(size).map_err(|_| Sw::DATA)?.to_be_bytes(),
-        );
-        if let Some(id) = file.sfi {
-            put(&mut out, 0x88, &[id << 3]);
+            (used, Some(props))
         } else {
-            put(&mut out, 0x88, &[]);
-        }
-        Ok(out)
+            (bytes.len(), None)
+        };
+        file.fcp_parameters(size, properties.as_deref())
+            .ok_or(Sw::DATA)
     }
+
     // ETSI TS 102 221 §11.1.1.4.10: PS_DO bits follow key reference order.
     fn append_pin_status(
         &self,

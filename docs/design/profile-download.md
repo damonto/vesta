@@ -11,6 +11,26 @@ Start with an empty single-port card and a test order containing known USIM file
 | Deliver the result | The LPA retrieves the signed installation result and calls HandleNotification | After successful delivery, the LPA removes the queued notification by sequence number. |
 | Activate | GetProfilesInfo, EnableProfile and the applicable REFRESH exchange | The terminal can select the target application and read the expected files. After a cold reopen the ICCID, port and activation state agree. |
 
+## Replay local Profiles offline
+
+Use the [replay tool](../../crates/vesta-testkit/tools/replay_profiles.py) with a [public test lab](../../README.md#run-all-tests-with-public-fixtures) and cached Cargo dependencies. Supply a directory containing one or more sets of `upp.der`, `metadata.der` and `configure-isdp.der`. The tool also reads these files from ZIP archives. It deduplicates identical extracted copies by path and checks for new or changed captures after each batch. Keep the inputs and temporary filesystem private.
+
+```sh
+python3 crates/vesta-testkit/tools/replay_profiles.py --dry-run .vesta-repro
+VESTA_TEST_LAB="$lab_parent/lab" python3 crates/vesta-testkit/tools/replay_profiles.py .vesta-repro
+```
+
+The tool builds two tests from the working tree with the opt-in Cargo feature `local-replay` and a temporary target directory. Each test runs in a separate process for each input and RSP edition. The tests start with a UPP and exclude live download, BPP decryption and network registration.
+
+- The [card test](../../crates/vesta-card/tests/queue_card_replay.rs) interprets the UPP and restores its snapshots.
+- The [host test](../../crates/vesta-host/src/rsp/bpp_failures/replay.rs) verifies the signed installation result, reopens SQLite, enables the Profile and reads EF.ICCID after another restart. On signed rejection it checks for an empty Profile directory after reopening.
+
+A strict pass requires matching file, package and applet counts on all four targets and exactly one normal return from each installer per test. `REGISTERED_EXCEPTION` means registration succeeded but an installer subsequently failed.
+
+The diagnostic `CAP=helper_type_mismatch` means the verifier found an object whose class cannot be assigned to the required helper type. A mandatory application that fails verification prevents installation. The diagnostic is local to the replay process. The signed installation result carries the protocol status.
+
+The optional `--compare-toolkit-scratch` flag repeats these cases with a separate zeroed 256-byte array for each registered UICC Toolkit installer in the comparison process. This simulates a different platform behavior for `getTheVolatileByteArray()`. It leaves the normal build and the strict exit status unchanged. Missing inputs (including cases removed during the run), malformed traces, rejected Profiles and registered exceptions all produce a nonzero exit status.
+
 ## Capability negotiation and installation policy
 
 [SGP.22 v3.1](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf) §4.3 and Annex M distinguish the RSP version from the Profile Package versions. The default build uses the [SGP.22 v2.1](https://www.gsma.com/newsroom/wp-content/uploads/SGP.22_v2.1.pdf#page=166) download encoding and reports SVN 2.1.0. EUICCInfo1 contains the SVN and the two legacy CI key identifier lists. EUICCInfo2 carries the v2 RSP capabilities and is also used for the signed AuthenticateServer response. With the `rsp-v3` feature, the [card](../../crates/vesta-card/src/es10.rs) reports RSP `lowestSvn` 2.1.0 and `highestSvn` 3.1.0. In EUICCInfo2, `baseProfilePackageVersion` stays at 2.3.1 for existing servers. The single entry in `additionalProfilePackageVersions` is 3.3.1 (`AF 05 04 03 03 03 01`). See the [Annex K installation results](tca-annex-k.md#reproduce-the-installation-checks) for coverage and exceptions.

@@ -77,10 +77,11 @@ impl Method {
             }
             _ => return Err(util::UtilError::InvalidArguments),
         };
+        let file_list = matches!(self, Method::RegisterFiles | Method::DeregisterFiles);
         let mut next = watches.borrow().clone();
         for mut path in requested {
             path.event = event;
-            if let Err(reason) = tree.ok_or(4u16).and_then(|t| path.validate(t)) {
+            if let Err(reason) = tree.ok_or(4u16).and_then(|t| path.validate(t, file_list)) {
                 cx.raise_with_reason(ExceptionClass::UiccAccess, reason);
                 return Ok(());
             }

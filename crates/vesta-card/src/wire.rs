@@ -1,5 +1,6 @@
 use super::{Result, Sw};
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
+pub use vesta_profile::apdu::{put, tlv};
 const DATA: Sw = Sw::DATA;
 const LENGTH: Sw = Sw::LENGTH;
 
@@ -206,25 +207,6 @@ pub fn single(input: &[u8]) -> Result<(u16, &[u8])> {
     }
     Ok(value)
 }
-pub fn put(dst: &mut Vec<u8>, tag: u16, value: &[u8]) {
-    if tag > 255 {
-        dst.extend_from_slice(&tag.to_be_bytes())
-    } else {
-        dst.push(tag as u8)
-    }
-    if value.len() < 128 {
-        dst.push(value.len() as u8)
-    } else {
-        let bytes = value.len().to_be_bytes();
-        let first = bytes
-            .iter()
-            .position(|b| *b != 0)
-            .unwrap_or(bytes.len() - 1);
-        dst.push(0x80 | (bytes.len() - first) as u8);
-        dst.extend_from_slice(&bytes[first..]);
-    }
-    dst.extend_from_slice(value)
-}
 /// Append a tagged nonnegative DER INTEGER, retaining a sign octet when needed.
 pub fn put_der_uint(dst: &mut Vec<u8>, tag: u16, n: u64) {
     let mut padded = [0; 9];
@@ -234,12 +216,6 @@ pub fn put_der_uint(dst: &mut Vec<u8>, tag: u16, n: u64) {
         value = &value[1..];
     }
     put(dst, tag, value);
-}
-
-pub fn tlv(tag: u16, value: &[u8]) -> Vec<u8> {
-    let mut r = vec![];
-    put(&mut r, tag, value);
-    r
 }
 
 pub fn validate_oid(oid: &[u8]) -> Result<()> {

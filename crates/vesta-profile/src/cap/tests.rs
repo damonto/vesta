@@ -120,6 +120,31 @@ fn stripped_descriptor_accepts_original_or_zero_directory_size() {
 }
 
 #[test]
+fn stripped_package_verifies_the_entire_body_of_an_unreferenced_overload() {
+    for fixture in [
+        &include_bytes!("../../../vesta-testkit/fixtures/javacard/static-fields-stripped.der")[..],
+        &include_bytes!("../../../vesta-testkit/fixtures/javacard/compact-counter.der")[..],
+    ] {
+        let block = load_block(fixture);
+        let methods = component_range(block, 7);
+        let directory = component_range(block, 2);
+        // A compact method with two incoming words. It ignores the first and
+        // returns the second, which is a short. No new relocation is needed.
+        let body = [1, 0x20, 0x1d, 0x78];
+        let size = ((methods.len() + body.len()) as u16).to_be_bytes();
+        let mut cap = block.to_vec();
+        cap[methods.start - 2..methods.start].copy_from_slice(&size);
+        cap[directory.start + 12..directory.start + 14].copy_from_slice(&size);
+        cap.splice(methods.end..methods.end, body);
+        PackageCode::link(&cap, &[]).unwrap();
+
+        // Even without any callers, a reference return cannot consume a short.
+        cap[methods.end + body.len() - 1] = 0x77;
+        assert!(matches!(PackageCode::link(&cap, &[]), Err(Error::Encoding)));
+    }
+}
+
+#[test]
 fn package_and_applet_must_have_distinct_aids() {
     let block = load_block(include_bytes!(
         "../../../vesta-testkit/fixtures/javacard/basic-service.der"
@@ -1908,6 +1933,32 @@ fn reference_arrays_preserve_the_declared_component_in_cap_signatures() {
 }
 
 #[test]
+fn static_helper_requires_a_mutable_local_reference() {
+    let fields = |class, flags| {
+        let types = [(
+            0,
+            alloc::vec![DescriptorType::Reference {
+                array: false,
+                class
+            }],
+        )];
+        described_static_fields(
+            &[[0xff, flags, 0, 0, 0, 0, 0]],
+            &types,
+            Imports {
+                external_classes: &[0x8101],
+                ..field_imports()
+            },
+            0,
+            StaticFieldOwner::Applet,
+        )
+    };
+    assert_eq!(fields(2, 0x0a).unwrap(), [(0, FieldType::Helper(2))]);
+    assert_eq!(fields(2, 0x1a), Err(Error::Unsupported));
+    assert_eq!(fields(0x8101, 0x0a), Err(Error::Unsupported));
+}
+
+#[test]
 fn static_object_array_descriptor_can_have_the_null_initial_value() {
     let imports = Imports {
         java_lang: Some(0x81),
@@ -2298,6 +2349,62 @@ fn toolkit_interface_requires_an_implemented_process_callback() {
     let mut invalid = block.to_vec();
     invalid[class.start + mapping + 3] = 127;
     assert!(matches!(Package::link(&invalid), Err(Error::Encoding)));
+}
+
+#[test]
+fn uicc_callback_with_sim_toolkit_import() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/registry.der"
+    ));
+    let mut parsed = parse_components(block).unwrap();
+    let mut imports = parsed.standard[4].unwrap().to_vec();
+    let sim = 0x80 | imports[0];
+    imports[0] += 1;
+    imports.extend([
+        6, 2, 16, 0xa0, 0, 0, 0, 9, 0, 3, 255, 255, 255, 255, 0x89, 0x10, 0x71, 0, 2,
+    ]);
+    let mut directory = parsed.standard[2].unwrap().to_vec();
+    let count = directory.len() - 3;
+    directory[count] = imports[0];
+    directory[6..8].copy_from_slice(&(imports.len() as u16).to_be_bytes());
+    parsed.standard[2] = Some(&directory);
+    parsed.standard[4] = Some(&imports);
+
+    // Use sim.toolkit.TerminalProfile.getValue(short,short) inside the
+    // UICC processToolkit(short) callback. Its registry remains UICC.
+    let mut pool = parsed.standard[5].unwrap().to_vec();
+    let call = &mut pool[2 + 9 * 4..2 + 10 * 4];
+    assert_eq!(call, [6, 0x81, 11, 3]);
+    call.copy_from_slice(&[6, sim, 3, 4]);
+    parsed.standard[5] = Some(&pool);
+    let modules = Package::link_against(&parsed, &[]).unwrap();
+    let table = &modules[0].interfaces;
+    assert_eq!(table.sim_toolkit_package, Some(sim));
+    assert_eq!(table.toolkit_interface, Some(0x8108));
+    assert_eq!(table.registry_class, Some(0x8109));
+
+    // SIM ToolkitConstants has no callback slots and coexists with UICC Toolkit.
+    assert!(table.parents.contains_key(&u16::from_be_bytes([sim, 0])));
+
+    // Mapping the same method to SIM processToolkit(byte) is ambiguous.
+    let mut class = parsed.standard[6].unwrap().to_vec();
+    class[2] += 1;
+    let mapping = class.len() - 10;
+    assert_eq!(&class[mapping - 4..mapping], &[0x81, 8, 1, 8]);
+    class.splice(mapping..mapping, [sim, 1, 1, 8]);
+    let mut descriptor = parsed.standard[11].unwrap().to_vec();
+    descriptor[5] += 1;
+    descriptor.splice(14..14, [sim, 1]);
+    let mut directory = directory.clone();
+    for (tag, data) in [(6, &class), (11, &descriptor)] {
+        directory[2 * tag - 2..2 * tag].copy_from_slice(&(data.len() as u16).to_be_bytes());
+        parsed.standard[tag] = Some(data);
+    }
+    parsed.standard[2] = Some(&directory);
+    assert!(matches!(
+        Package::link_against(&parsed, &[]),
+        Err(Error::Unsupported)
+    ));
 }
 
 #[test]

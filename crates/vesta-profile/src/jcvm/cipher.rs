@@ -191,15 +191,13 @@ impl Call {
     ) -> Result<Option<Value>, UtilError> {
         use Value::Short;
         if self.factory() {
-            let algo = match args {
-                [Short(id), Short(0)]
-                    if self.method == Method::New && parameters(*id).is_some() =>
-                {
-                    *id
-                }
-                [Short(raw), Short(pad)] | [Short(raw), Short(pad), Short(0)]
-                    if self.method != Method::New =>
-                {
+            // Both getInstance overloads allow externalAccess=true. The
+            // private chaining buffer uses CLEAR_ON_RESET, so an invocation
+            // via a Shareable interface needs no CLEAR_ON_DESELECT storage.
+            let algo = match (self.method, args) {
+                (Method::New, [Short(id), Short(0 | 1)]) if parameters(*id).is_some() => *id,
+                (Method::Open, [Short(raw), Short(pad)])
+                | (Method::NewParts, [Short(raw), Short(pad), Short(0 | 1)]) => {
                     let Some(&(id, _, _)) =
                         ALGORITHMS.iter().find(|&&(_, r, p)| (r, p) == (*raw, *pad))
                     else {

@@ -1,21 +1,19 @@
 //! Recover VM argument and return categories from compact Method bytecode.
 use super::*;
 
-pub(super) fn infer(
-    methods: &[u8],
-    boundaries: &BTreeSet<usize>,
-    offset: usize,
-    invocation: Invocation,
-) -> Result<MethodSignature> {
-    infer_at_calls(methods, boundaries, offset, invocation, &[])
+pub(super) enum CallSites<'a> {
+    // A named entry can have no local callers, e.g. a virtual method.
+    Referenced(&'a [usize]),
+    // No install entry, virtual table entry or constant pool reference.
+    Unreferenced,
 }
 
-pub(super) fn infer_at_calls(
+pub(super) fn infer_signature(
     methods: &[u8],
     boundaries: &BTreeSet<usize>,
     offset: usize,
     invocation: Invocation,
-    calls: &[(usize, u8, [u8; 4])],
+    calls: CallSites<'_>,
 ) -> Result<MethodSignature> {
     let end = *boundaries
         .range(offset + 1..)
@@ -34,8 +32,11 @@ pub(super) fn infer_at_calls(
         Invocation::Static => None,
         _ => return Err(Error::Unsupported),
     };
-    let arguments = arguments(code, usize::from(count), receiver, || {
-        call_suffix(methods, boundaries, offset, calls, usize::from(count))
+    let arguments = arguments(code, usize::from(count), receiver, || match calls {
+        CallSites::Referenced(sites) => {
+            call_suffix(methods, boundaries, sites, usize::from(count)).map(Some)
+        }
+        CallSites::Unreferenced => Ok(None),
     })?;
     // Program::link checks every return against this first decoded return.
     let result = loop {
@@ -62,38 +63,41 @@ pub(super) fn infer_at_calls(
     })
 }
 
-// A private method can ignore incoming parameters. The final load or constant
-// in a caller gives a category for its last word. Decode from the Method
-// header so an operand byte cannot be mistaken for a load. The verifier
-// checks the recovered signature against every reachable call.
+// A callee can ignore incoming parameters. Recover the trailing argument
+// categories from direct pushes, including getfield_a_this, which consumes
+// no stack word. Decode from the Method header to skip operand bytes.
+// The verifier checks the recovered signature against every reachable call.
 fn call_suffix(
     methods: &[u8],
     boundaries: &BTreeSet<usize>,
-    offset: usize,
-    calls: &[(usize, u8, [u8; 4])],
+    calls: &[usize],
     count: usize,
 ) -> Result<Vec<MethodType>> {
-    for &(operand, opcode, entry) in calls {
-        let [6, 0, hi, lo] = entry else { continue };
-        if !matches!(opcode, 0x8c | 0x8d) || usize::from(u16::from_be_bytes([hi, lo])) != offset {
-            continue;
-        }
-        let call = operand.checked_sub(1).ok_or(Error::Encoding)?;
+    let mut best = Vec::new();
+    let mut previous_call = 0;
+    for &call in calls {
         let start = *boundaries
             .range(..call)
             .next_back()
             .ok_or(Error::Encoding)?;
-        let mut code = match methods.get(start..call).ok_or(Error::Encoding)? {
-            [flags, _, code @ ..] if flags & 0xf0 == 0 => code,
-            [0x80, _, _, _, code @ ..] => code,
-            _ => continue,
+        // Relocations are ordered. A previous invoke ends any run of
+        // pushes, so avoid decoding the entire caller again for each site.
+        let mut code = if previous_call > start {
+            methods.get(previous_call..call).ok_or(Error::Encoding)?
+        } else {
+            match methods.get(start..call).ok_or(Error::Encoding)? {
+                [flags, _, code @ ..] if flags & 0xf0 == 0 => code,
+                [0x80, _, _, _, code @ ..] => code,
+                _ => continue,
+            }
         };
+        previous_call = call;
         let mut suffix = Vec::new();
         while !code.is_empty() {
             let op = bytes(&mut code, 1)?[0];
             operands(op, &mut code)?;
             let ty = match op {
-                0x01 | 0x15 | 0x18..=0x1b => Some(MethodType::Object),
+                0x01 | 0x15 | 0x18..=0x1b | 0xad => Some(MethodType::Object),
                 0x02..=0x08 | 0x10..=0x11 | 0x16 | 0x1c..=0x1f => Some(MethodType::Short),
                 _ => None,
             };
@@ -103,11 +107,19 @@ fn call_suffix(
                 suffix.clear();
             }
         }
-        if !suffix.is_empty() {
-            return Ok(suffix.split_off(suffix.len().saturating_sub(count)));
+        if suffix.len() >= count {
+            return Ok(suffix.split_off(suffix.len() - count));
+        }
+        // Another caller may supply more of the ignored argument words.
+        if suffix.len() > best.len() {
+            best = suffix;
         }
     }
-    Err(Error::Unsupported)
+    if best.is_empty() {
+        Err(Error::Unsupported)
+    } else {
+        Ok(best)
+    }
 }
 
 // A parameter read on a path from entry without a write to the argument
@@ -117,7 +129,7 @@ fn arguments(
     code: &[u8],
     count: usize,
     receiver: Option<MethodType>,
-    call_arguments: impl FnOnce() -> Result<Vec<MethodType>>,
+    call_arguments: impl FnOnce() -> Result<Option<Vec<MethodType>>>,
 ) -> Result<Vec<MethodType>> {
     let mut slots = alloc::vec![None; count];
     if let Some(receiver) = receiver {
@@ -128,7 +140,15 @@ fn arguments(
     let mut seen = BTreeSet::new();
     while remaining != 0 {
         let Some(mut pc) = edges.pop() else {
-            let suffix = call_arguments()?;
+            let Some(suffix) = call_arguments()? else {
+                // Without a callable entry the header gives a frame size,
+                // not types for unused words. Keep their local indices but
+                // leave them uninitialized for full control-flow verification.
+                for (index, slot) in slots.iter_mut().enumerate() {
+                    slot.get_or_insert((index, MethodType::Unused));
+                }
+                break;
+            };
             for (index, ty) in (count - suffix.len()..count).zip(suffix) {
                 if index == 0 && receiver.is_some() && ty == MethodType::Object {
                     continue;
@@ -171,7 +191,10 @@ fn arguments(
                 0x18..=0x1b => (usize::from(opcode - 0x18), MethodType::Object),
                 0x1c..=0x1f => (usize::from(opcode - 0x1c), MethodType::Short),
                 0x20..=0x23 => (usize::from(opcode - 0x20), MethodType::Int),
-                0x28..=0x36 | 0x59..=0x5a | 0x96..=0x97 => {
+                // sinc and iinc read the old local and preserve its type.
+                0x59 | 0x96 => (usize::from(args[0]), MethodType::Short),
+                0x5a | 0x97 => (usize::from(args[0]), MethodType::Int),
+                0x28..=0x36 => {
                     let index = match opcode {
                         0x2b..=0x2e => opcode - 0x2b,
                         0x2f..=0x32 => opcode - 0x2f,
@@ -430,6 +453,21 @@ pub(super) fn operands<'a>(opcode: u8, code: &mut &'a [u8]) -> Result<&'a [u8]> 
 mod tests {
     use super::*;
 
+    fn infer(
+        methods: &[u8],
+        boundaries: &BTreeSet<usize>,
+        offset: usize,
+        invocation: Invocation,
+    ) -> Result<MethodSignature> {
+        infer_signature(
+            methods,
+            boundaries,
+            offset,
+            invocation,
+            CallSites::Referenced(&[]),
+        )
+    }
+
     fn infer_static(code: &[u8]) -> Result<MethodSignature> {
         infer(code, &BTreeSet::from([code.len()]), 0, Invocation::Static)
     }
@@ -483,12 +521,12 @@ mod tests {
             3, 0x30, 0x18, 0x19, 0x1e, 0x8c, 0, 0, 0x7a, 1, 0x30, 0x18, 0x3b, 0x7a,
         ];
         let bounds = BTreeSet::from([0, 9, code.len()]);
-        let sig = infer_at_calls(
+        let sig = infer_signature(
             &code,
             &bounds,
             9,
             Invocation::Private,
-            &[(6, 0x8c, [6, 0, 0, 9])],
+            CallSites::Referenced(&[5]),
         )
         .unwrap();
         assert!(
@@ -496,6 +534,54 @@ mod tests {
         );
         assert!(matches!(
             infer(&code, &bounds, 9, Invocation::Private),
+            Err(Error::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn a_partial_call_suffix_does_not_hide_a_later_complete_call() {
+        // A getstatic followed by sconst_0 only proves the last word.
+        // The next call directly loads both arguments. The callee ignores both.
+        let code = [
+            2, 0x10, 0x7b, 0, 0, 3, 0x8d, 0, 1, 0x18, 3, 0x8d, 0, 1, 0x7a, 0, 0x20, 0x7a,
+        ];
+        let bounds = BTreeSet::from([0, 15, code.len()]);
+        let infer = |calls: &[usize]| {
+            infer_signature(
+                &code,
+                &bounds,
+                15,
+                Invocation::Static,
+                CallSites::Referenced(calls),
+            )
+        };
+        assert!(matches!(infer(&[6]), Err(Error::Unsupported)));
+        assert!(
+            infer(&[6, 11]).unwrap().arguments.as_ref() == [MethodType::Object, MethodType::Short]
+        );
+    }
+
+    #[test]
+    fn increments_read_the_incoming_local_at_its_declared_width() {
+        for op in [0x59, 0x5a, 0x96, 0x97] {
+            let (words, ty) = if matches!(op, 0x59 | 0x96) {
+                (1, MethodType::Short)
+            } else {
+                (2, MethodType::Int)
+            };
+            let mut code = alloc::vec![0, words << 4, op, 0, 1];
+            if op >= 0x96 {
+                code.push(0);
+            }
+            code.push(0x7a);
+            assert!(infer_static(&code).unwrap().arguments.as_ref() == [ty]);
+        }
+        assert!(matches!(
+            infer_static(&[0, 0x10, 0x5a, 0, 1, 0x7a]),
+            Err(Error::Encoding)
+        ));
+        assert!(matches!(
+            infer_static(&[1, 0x10, 3, 0x2f, 0x59, 0, 1, 0x7a]),
             Err(Error::Unsupported)
         ));
     }

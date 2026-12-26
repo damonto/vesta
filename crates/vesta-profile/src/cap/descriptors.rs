@@ -1466,7 +1466,7 @@ pub(super) fn check_descriptors(
                 flags & 7 == 1
                     && signature
                         == [
-                            Primitive(if imports.sim_toolkit.is_some() { 3 } else { 4 }),
+                            Primitive(if imports.toolkit.is_none() { 3 } else { 4 }),
                             Primitive(1),
                         ]
             }
@@ -1865,7 +1865,7 @@ pub(super) fn check_descriptors(
                         .toolkit
                         .map(|p| u16::from_be_bytes([p, 8]))
                         .or_else(|| imports.sim_toolkit.map(|p| u16::from_be_bytes([p, 1]))),
-                    if imports.sim_toolkit.is_some() {
+                    if imports.toolkit.is_none() {
                         &[P(3), P(1)][..]
                     } else {
                         &[P(4), P(1)][..]

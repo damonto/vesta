@@ -60,7 +60,7 @@ const PENDING_MEMORY_RESET: &str = "CREATE TABLE IF NOT EXISTS pending_memory_re
     mask INTEGER NOT NULL CHECK(mask BETWEEN 0 AND 248 AND (mask & 7)=0));";
 
 // Outside the range used by hosts with feature-dependent schema versions.
-pub(crate) const VERSION: i32 = 2009;
+pub(crate) const VERSION: i32 = 2010;
 
 pub(crate) fn check_format(db: &Connection) -> Result<(), Error> {
     let stored: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;

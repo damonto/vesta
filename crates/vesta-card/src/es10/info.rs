@@ -114,7 +114,7 @@ impl Card {
         if full {
             write_tlv(&mut data, 0x81, &[2, 3, 1]);
         }
-        write_tlv(&mut data, 0x82, &[2, 1, 0]);
+        write_tlv(&mut data, 0x82, &crate::RSP_SVN);
         if full {
             write_tlv(&mut data, 0x83, &self.managed_firmware.unwrap_or([0, 1, 0]));
             // SGP.22 requires zero installed applications in EUICCInfo2.
@@ -166,7 +166,7 @@ impl Card {
                     &[forbidden.trailing_zeros() as u8, forbidden],
                 );
             }
-            write_tlv(&mut data, 0x04, &[0xff; 3]);
+            write_tlv(&mut data, 0x04, &self.pp_version.unwrap_or([0xff; 3]));
             write_tlv(&mut data, 0x0c, self.sas_accreditation_number.as_bytes());
         }
         if !crate::RSP_V3 {

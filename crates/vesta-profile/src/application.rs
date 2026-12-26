@@ -355,6 +355,9 @@ impl SharedStatics {
                 || (*ty == FieldType::Aid
                     && !(value == -1 && package.interfaces.static_aids.contains(index))
                     && usize::try_from(value).map_or(true, |v| v > applets.len()))
+                || (matches!(ty, FieldType::Helper(_))
+                    && !dynamic.valid_object_root(value, *ty, &package.interfaces))
+                || (package.interfaces.native_static_roots.contains_key(&index) && value != 0)
                 || (*ty == FieldType::Resources && !matches!(value, 0 | 1))
             {
                 return Err(Error::Encoding);
@@ -444,6 +447,8 @@ impl Package {
             instance_memory_pool: session.instance_memory,
             available_memory: None,
             file_growth: 0,
+            #[cfg(feature = "local-replay")]
+            replay_toolkit: false,
             toolkit_priority: u8::MAX,
             file_growth_limit: session.file_growth_limit,
             other_profile_rmi_ids: session.other_profile_rmi_ids,
@@ -1753,6 +1758,18 @@ impl ToolkitRouting {
             minimum,
             addresses: targets.into(),
         })
+    }
+
+    // TS 102 226 §8.2.1.3.2.7 and SIMalliance Stepping Stones R7:
+    // with no explicit TAR, bytes 13–15 identify the Toolkit instance.
+    // Byte 16 is provider data. TS 101 220 §6 reserves zero and Bxxxxx.
+    fn apply_instance_aid(&mut self, aid: &[u8]) {
+        let Some(&[a, b, c]) = aid.get(12..15) else {
+            return;
+        };
+        if self.addresses.is_empty() && [a, b, c] != [0; 3] && a & 0xf0 != 0xb0 {
+            self.addresses.push([a, b, c]);
+        }
     }
 
     fn validate_targets<'a>(

@@ -33,7 +33,12 @@ struct ArrayView {
 }
 
 #[derive(Clone)]
-pub struct ArrayPromotion(Vec<ArrayView>);
+pub struct ArrayPromotion {
+    views: Vec<ArrayView>,
+    // Object promotions are undone as a group. If the group survives
+    // through an alias, its primitive members must keep their identities.
+    object_group: Option<u16>,
+}
 impl ArrayPromotion {
     pub(crate) fn undo(
         self,
@@ -42,8 +47,10 @@ impl ArrayPromotion {
         backup: &super::BackupReferences,
     ) {
         let mut ids = BTreeSet::new();
-        let mut aliased = false;
-        for item in &self.0 {
+        let mut aliased = self
+            .object_group
+            .is_some_and(|id| heap.objects.0.contains_key(&id));
+        for item in &self.views {
             let Some(id) = arrays.get(item.slot).and_then(|v| v.package_id.as_ref()) else {
                 return;
             };
@@ -61,12 +68,12 @@ impl ArrayPromotion {
                 .flat_map(|(_, a)| a.nested_ids())
                 .any(|id| ids.contains(&id))
         {
-            for item in self.0 {
+            for item in self.views {
                 heap.load(&mut arrays[item.slot]);
             }
             return;
         }
-        for item in self.0 {
+        for item in self.views {
             let array = &mut arrays[item.slot];
             if let Some(id) = array.package_id.take() {
                 heap.discard(*id);
@@ -79,6 +86,54 @@ impl ArrayPromotion {
 }
 
 impl PackageArrays {
+    pub(super) fn collect_arrays(
+        &mut self,
+        schemas: Option<&BTreeMap<u16, Vec<FieldType>>>,
+        views: &[HeapArray],
+        statics: impl Iterator<Item = i16>,
+    ) {
+        let mut reachable = BTreeSet::new();
+        let mut scan = Vec::new();
+        for (&id, root) in &self.arrays {
+            if root
+                .package_id
+                .as_ref()
+                .is_some_and(|key| Shared::strong_count(key) > 1)
+            {
+                scan.push(id);
+            }
+        }
+        for view in views {
+            scan.extend(view.nested_ids());
+        }
+        scan.extend(statics);
+        // Object fields hold IDs, not strong references. Include these
+        // edges before recycling IDs, even if there is no instance view.
+        for obj in self.objects.0.values() {
+            if obj.class == u16::MAX {
+                continue;
+            }
+            let Some(schema) = schemas.and_then(|s| s.get(&obj.class)) else {
+                // A sibling module's classes may not be visible here.
+                return;
+            };
+            scan.extend(
+                schema.iter().zip(&obj.fields).filter_map(|(ty, &word)| {
+                    (ty.array_kind().is_some() && word < 0).then_some(word)
+                }),
+            );
+        }
+        while let Some(id) = scan.pop() {
+            if reachable.insert(id) {
+                if let Some(root) = self.arrays.get(&id) {
+                    scan.extend(root.nested_ids());
+                }
+            }
+        }
+        self.arrays.retain(|id, _| reachable.contains(id));
+        self.owners.retain(|id, _| self.arrays.contains_key(id));
+    }
+
     pub(super) fn discard(&mut self, id: i16) {
         self.arrays.remove(&id);
         self.owners.remove(&id);
@@ -316,6 +371,7 @@ impl PackageArrays {
                     schemas,
                     interfaces,
                     MAX_HEAP_BYTES,
+                    &BTreeMap::new(),
                 )?,
             });
         }
@@ -326,6 +382,20 @@ impl PackageArrays {
         let count = usize::from(u16::from_be_bytes(*count));
         if !(1..=MAX_ARRAYS).contains(&count) {
             return Err(Error::Encoding);
+        }
+        // An instance may retain an array view after the package object
+        // field changes. Check possible field types even for those old views.
+        let mut member_arrays = BTreeSet::new();
+        if fields
+            .iter()
+            .map(|f| &f.1)
+            .chain(library_array_types)
+            .any(|ty| ty.ordinary_object() || matches!(ty, FieldType::TypedArray(_)))
+        {
+            member_arrays.extend(schemas.values().flatten().filter_map(|ty| {
+                let kind = ty.array_kind()?;
+                (kind != ArrayKind::Reference).then_some(kind as u8)
+            }));
         }
         let mut heap = BTreeMap::new();
         let mut owners = BTreeMap::new();
@@ -399,15 +469,16 @@ impl PackageArrays {
                 lifetime,
                 ..Default::default()
             };
-            if !fields
-                .iter()
-                .map(|(_, ty)| ty)
-                .chain(library_array_types)
-                .any(|ty| {
-                    *ty == FieldType::Object
-                        || root.matches_package_field(*ty, interfaces)
-                        || (*ty == FieldType::ObjectArray && root.kind != ArrayKind::Reference)
-                })
+            if !member_arrays.contains(&(kind as u8))
+                && !fields
+                    .iter()
+                    .map(|(_, ty)| ty)
+                    .chain(library_array_types)
+                    .any(|ty| {
+                        *ty == FieldType::Object
+                            || root.matches_package_field(*ty, interfaces)
+                            || (*ty == FieldType::ObjectArray && root.kind != ArrayKind::Reference)
+                    })
             {
                 return Err(Error::Encoding);
             }
@@ -419,6 +490,7 @@ impl PackageArrays {
             schemas,
             interfaces,
             MAX_HEAP_BYTES - total,
+            &heap,
         )?;
         for root in heap.values() {
             for child in root.nested_ids() {
@@ -481,6 +553,88 @@ impl PackageArrays {
 }
 
 impl Execution<'_> {
+    fn assign_array_ids(
+        &mut self,
+        heap: &PackageArrays,
+        pending: &BTreeSet<usize>,
+        grouped: bool,
+    ) -> Vec<ArrayView> {
+        let mut original_views = Vec::new();
+        let ids: Vec<_> = (-(MAX_ARRAYS as i16)..=-1)
+            .rev()
+            .filter(|id| !heap.arrays.contains_key(id))
+            .take(pending.len())
+            .collect();
+        for (&slot, id) in pending.iter().zip(ids) {
+            let identity = Shared::new(id);
+            if grouped {
+                let array = &self.arrays[slot];
+                original_views.push(ArrayView {
+                    slot,
+                    identity: Shared::downgrade(&identity),
+                    local_bytes: (array.kind == ArrayKind::Reference).then(|| array.bytes.clone()),
+                });
+            } else {
+                self.journal_array_promotion(slot, &identity);
+            }
+            self.arrays[slot].package_id = Some(identity);
+            if let Some(tx) = self.transaction.as_mut() {
+                tx.published_arrays.push((slot, id));
+            }
+        }
+        original_views
+    }
+
+    fn save_array_roots(&self, heap: &mut PackageArrays, pending: &BTreeSet<usize>) -> Exec<()> {
+        let env = self.environment;
+        for &slot in pending {
+            let a = &self.arrays[slot];
+            // A package view may next be published by a different instance of
+            // this package. Its allocating applet continues to own the array.
+            if let Some(aid) = env.aids.get(env.current) {
+                heap.owners.insert(
+                    *a.package_id.as_deref().ok_or(FAULT)?,
+                    aid.as_slice().into(),
+                );
+            }
+            heap.arrays
+                .insert(*a.package_id.as_deref().ok_or(FAULT)?, a.clone());
+        }
+        Ok(())
+    }
+
+    pub(super) fn member_undo_cost(members: &BTreeSet<usize>, reserved: &BTreeSet<usize>) -> usize {
+        if members.is_empty() {
+            return 0;
+        }
+        size_of::<super::shareable::PeerUndo>()
+            + members.difference(reserved).count() * size_of::<ArrayView>()
+    }
+
+    pub(super) fn publish_member_arrays(
+        &mut self,
+        heap: &mut PackageArrays,
+        members: &BTreeSet<usize>,
+        object: u16,
+    ) -> Exec<()> {
+        let grouped = self
+            .delegated
+            .as_ref()
+            .is_some_and(|c| c.budget.is_some() || c.install_storage.is_some());
+        let views = self.assign_array_ids(heap, members, grouped);
+        if let Some(call) = self.delegated.as_mut().filter(|_| grouped) {
+            call.record_array_graph(
+                self.environment.current,
+                ArrayPromotion {
+                    views,
+                    object_group: Some(object),
+                },
+                self.dirty.get(),
+            );
+        }
+        self.save_array_roots(heap, members)
+    }
+
     pub(super) fn publish_array(&mut self, index: usize) -> Exec<Option<i16>> {
         let array = self.arrays.get(index).ok_or(FAULT)?;
         if let Some(id) = &array.package_id {
@@ -547,70 +701,28 @@ impl Execution<'_> {
             self.raise_with_reason(super::ExceptionClass::System, 5);
             return Ok(None);
         }
-        let mut heap = env.package_arrays.ok_or(FAULT)?.borrow_mut();
-        // The canonical heap and live views can differ within one execution.
-        // Keep both sets of edges, including any state reachable after abort.
-        // Old reference edges can be restored by a caller's transaction or
-        // by a failed install. Collect only outside those conditional updates.
-        if self.transaction.is_none() && self.delegated.is_none() && !self.installing {
-            let mut reachable = BTreeSet::new();
-            let mut scan = Vec::new();
-            for (&id, root) in &heap.arrays {
-                if root
-                    .package_id
-                    .as_ref()
-                    .is_some_and(|key| Shared::strong_count(key) > 1)
-                {
-                    scan.push(id);
-                }
+        let heap = env.package_arrays.ok_or(FAULT)?;
+        // For mixed graphs publish_objects checks the union once.
+        if object_refs.is_empty() {
+            let added = pending
+                .iter()
+                .map(|&i| self.arrays[i].bytes.len())
+                .sum::<usize>();
+            let mut heap = heap.borrow_mut();
+            self.collect_package(&mut heap);
+            if heap.arrays.len() + pending.len() > MAX_ARRAYS
+                || heap.payload_bytes() + added > MAX_HEAP_BYTES
+            {
+                drop(heap);
+                self.raise_with_reason(super::ExceptionClass::System, 5);
+                return Ok(None);
             }
-            for view in self.arrays.iter() {
-                scan.extend(view.nested_ids());
-            }
-            if let Some(table) = env.interfaces {
-                scan.extend(
-                    table
-                        .array_fields
-                        .iter()
-                        .filter_map(|&slot| env.statics.get(slot).map(Cell::get)),
-                );
-            }
-            while let Some(id) = scan.pop() {
-                if reachable.insert(id) {
-                    if let Some(root) = heap.arrays.get(&id) {
-                        scan.extend(root.nested_ids());
-                    }
-                }
-            }
-            heap.arrays.retain(|id, _| reachable.contains(id));
         }
-        {
-            let heap = &mut *heap;
-            heap.owners.retain(|id, _| heap.arrays.contains_key(id));
-        }
-        let added = pending
-            .iter()
-            .map(|&i| self.arrays[i].bytes.len())
-            .sum::<usize>();
-        if heap.arrays.len() + pending.len() > MAX_ARRAYS
-            || heap.payload_bytes() + added > MAX_HEAP_BYTES
-        {
-            drop(heap);
-            self.raise_with_reason(super::ExceptionClass::System, 5);
-            return Ok(None);
-        }
-        let ids: Vec<_> = (-(MAX_ARRAYS as i16)..=-1)
-            .rev()
-            .filter(|id| !heap.arrays.contains_key(id))
-            .take(pending.len())
-            .collect();
-        drop(heap);
         let grouped = self.arrays[index].kind == ArrayKind::Reference
             && self
                 .delegated
                 .as_ref()
                 .is_some_and(|c| c.budget.is_some() || c.install_storage.is_some());
-        let mut original_views = Vec::new();
         let mut reserve = 0;
         if grouped {
             reserve = size_of::<super::shareable::PeerUndo>()
@@ -641,7 +753,7 @@ impl Execution<'_> {
         if !object_refs.is_empty() {
             let result = self.publish_objects(
                 object_refs.iter().map(|&(_, _, obj, _)| obj).collect(),
-                added,
+                &pending,
             );
             if !matches!(result, Ok(Some(_))) {
                 if let Some(budget) = self.delegated.as_mut().and_then(|c| c.budget.as_mut()) {
@@ -649,28 +761,15 @@ impl Execution<'_> {
                 }
             }
             let Some(keys) = result? else { return Ok(None) };
+            // A primitive array may be reached both through a newly
+            // published object and as a direct element of this array.
+            pending.retain(|&slot| self.arrays[slot].package_id.is_none());
             object_words.extend(object_refs.into_iter().map(|(local, pos, obj, old)| {
                 (local, pos, super::package_graph::handle(keys[&obj]), old)
             }));
         }
-        let mut heap = env.package_arrays.ok_or(FAULT)?.borrow_mut();
-        for (&slot, id) in pending.iter().zip(ids) {
-            let identity = Shared::new(id);
-            if grouped {
-                let array = &self.arrays[slot];
-                original_views.push(ArrayView {
-                    slot,
-                    identity: Shared::downgrade(&identity),
-                    local_bytes: (array.kind == ArrayKind::Reference).then(|| array.bytes.clone()),
-                });
-            } else {
-                self.journal_array_promotion(slot, &identity);
-            }
-            self.arrays[slot].package_id = Some(identity);
-            if let Some(tx) = self.transaction.as_mut() {
-                tx.published_arrays.push((slot, id));
-            }
-        }
+        let mut heap = heap.borrow_mut();
+        let original_views = self.assign_array_ids(&heap, &pending, grouped);
         object_words.extend(replacements.into_iter().map(|(local, pos, child, old)| {
             (
                 local,
@@ -714,23 +813,14 @@ impl Execution<'_> {
             }
             call.record_array_graph(
                 env.current,
-                ArrayPromotion(original_views),
+                ArrayPromotion {
+                    views: original_views,
+                    object_group: None,
+                },
                 self.dirty.get(),
             );
         }
-        for slot in pending {
-            let a = &self.arrays[slot];
-            // A package view may next be published by a different instance of
-            // this package. Its allocating applet continues to own the array.
-            if let Some(aid) = env.aids.get(env.current) {
-                heap.owners.insert(
-                    *a.package_id.as_deref().ok_or(FAULT)?,
-                    aid.as_slice().into(),
-                );
-            }
-            heap.arrays
-                .insert(*a.package_id.as_deref().ok_or(FAULT)?, a.clone());
-        }
+        self.save_array_roots(&mut heap, &pending)?;
         let id = *self.arrays[index].package_id.as_deref().ok_or(FAULT)?;
         self.dirty.set(true);
         Ok(Some(id))
@@ -868,6 +958,107 @@ impl HeapArray {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_undo_preserves_arrays_only_while_promoted_objects_survive() {
+        let mut heap = PackageArrays::default();
+        let mut views = [HeapArray {
+            package_id: Some(Shared::new(-1)),
+            bytes: vec![7],
+            ..Default::default()
+        }];
+        heap.arrays.insert(-1, views[0].clone());
+        heap.objects.0.insert(
+            1,
+            super::super::package_objects::PackageObject {
+                owner: None,
+                id: Shared::new(1),
+                class: 17,
+                fields: vec![-1],
+            },
+        );
+        let undo = ArrayPromotion {
+            views: vec![ArrayView {
+                slot: 0,
+                identity: Shared::downgrade(views[0].package_id.as_ref().unwrap()),
+                local_bytes: None,
+            }],
+            object_group: Some(1),
+        };
+        undo.clone()
+            .undo(&mut views, &mut heap, &Default::default());
+        assert!(views[0].same_package_object(&heap.arrays[&-1]));
+        heap.objects.0.clear();
+        undo.undo(&mut views, &mut heap, &Default::default());
+        assert!(heap.arrays.is_empty());
+        assert!(views[0].package_id.is_none());
+        assert_eq!(views[0].bytes, [7]);
+    }
+
+    #[test]
+    fn primitive_arrays_survive_object_field_round_trip_and_collection() {
+        for ty in [
+            FieldType::BooleanArray,
+            FieldType::ByteArray,
+            FieldType::ShortArray,
+            FieldType::IntArray,
+        ] {
+            let kind = ty.array_kind().unwrap();
+            let schemas = BTreeMap::from([(17, vec![ty, FieldType::Short])]);
+            let fields = [(0, FieldType::Helper(17))];
+            let table = InterfaceTable::default();
+            let mut encoded = b"JCP1".to_vec();
+            encoded.extend([0, 2]);
+            for id in [-2i16, -1] {
+                encoded.extend(id.to_be_bytes());
+                encoded.extend([kind as u8, 0, 1]);
+                encoded.resize(encoded.len() + kind.width(), 0);
+            }
+            // The short has the same bits as a package ID, but is not an edge.
+            encoded.extend(b"JCO1");
+            encoded.extend([0, 1, 0, 1, 0, 17, 0xff, 0xff, 0xff, 0xfe]);
+            let mut heap = PackageArrays::decode(&encoded, &schemas, &fields, &[], &table).unwrap();
+            let mut snapshot = Vec::new();
+            heap.encode(&mut snapshot);
+            assert_eq!(snapshot, encoded);
+            heap.collect_arrays(Some(&schemas), &[], core::iter::empty());
+            assert_eq!(heap.arrays.keys().copied().collect::<Vec<_>>(), [-1]);
+            heap.objects.0.get_mut(&1).unwrap().fields[0] = 0;
+            heap.collect_arrays(Some(&schemas), &[], core::iter::empty());
+            assert!(heap.arrays.is_empty());
+        }
+    }
+
+    #[test]
+    fn package_object_array_edges_must_target_matching_primitive_arrays() {
+        let table = InterfaceTable::default();
+        // Allow any package root so only the object's edge is under test.
+        let fields = [(0, FieldType::Object)];
+        let decode = |ty, id: i16, kind: Option<ArrayKind>| {
+            let schemas = BTreeMap::from([(17, vec![ty])]);
+            let mut input = Vec::new();
+            if let Some(kind) = kind {
+                input.extend(b"JCP1");
+                input.extend([0, 1, 0xff, 0xff, kind as u8, 0, 0]);
+            }
+            input.extend(b"JCO1");
+            input.extend([0, 1, 0, 1, 0, 17]);
+            input.extend(id.to_be_bytes());
+            PackageArrays::decode(&input, &schemas, &fields, &[], &table).map(|_| ())
+        };
+        assert_eq!(decode(FieldType::ByteArray, 0, None), Ok(()));
+        for (ty, word, kind) in [
+            (FieldType::ByteArray, -1, None),
+            (FieldType::ByteArray, 1, Some(ArrayKind::Byte)),
+            (FieldType::ByteArray, -2, Some(ArrayKind::Byte)),
+            (FieldType::ByteArray, -1, Some(ArrayKind::Boolean)),
+            (FieldType::ObjectArray, -1, Some(ArrayKind::Reference)),
+            (FieldType::Object, -1, Some(ArrayKind::Byte)),
+            (FieldType::Helper(17), -1, Some(ArrayKind::Byte)),
+        ] {
+            assert_eq!(decode(ty, word, kind), Err(Error::Encoding));
+        }
+    }
 
     #[test]
     fn restored_arrays_and_objects_share_the_package_heap_limit() {

@@ -137,7 +137,27 @@ impl PackageArrays {
                 .sum::<usize>()
     }
 
-    fn collect_objects(&mut self, schemas: &BTreeMap<u16, Vec<FieldType>>, views: &[HeapArray]) {
+    pub(crate) fn valid_object_root(
+        &self,
+        word: i16,
+        ty: FieldType,
+        table: &InterfaceTable,
+    ) -> bool {
+        let FieldType::Helper(class) = ty else {
+            return false;
+        };
+        word == 0
+            || object_id(word)
+                .and_then(|id| self.objects.0.get(&id))
+                .is_some_and(|obj| table.is_subclass(obj.class, class))
+    }
+
+    fn collect_objects(
+        &mut self,
+        schemas: &BTreeMap<u16, Vec<FieldType>>,
+        views: &[HeapArray],
+        statics: impl Iterator<Item = u16>,
+    ) {
         let mut roots: Vec<_> = self
             .objects
             .0
@@ -152,6 +172,7 @@ impl PackageArrays {
                 .flat_map(HeapArray::nested_ids)
                 .filter_map(object_id),
         );
+        roots.extend(statics);
         let mut live = BTreeSet::new();
         while let Some(id) = roots.pop() {
             if !live.insert(id) {
@@ -204,11 +225,92 @@ impl PackageArrays {
 }
 
 impl Execution<'_> {
+    pub(super) fn collect_package(&self, heap: &mut PackageArrays) {
+        // The current graph may be missing edges restored by an abort or
+        // failed installation. Avoid recycling their identities prematurely.
+        if self.transaction.is_some() || self.delegated.is_some() || self.installing {
+            return;
+        }
+        let env = self.environment;
+        let statics = env
+            .interfaces
+            .into_iter()
+            .flat_map(|table| &table.array_fields)
+            .filter_map(|&slot| env.statics.get(slot).map(core::cell::Cell::get));
+        // Reference arrays may lead to objects and objects to primitive arrays.
+        heap.collect_arrays(env.object_schemas, self.arrays, statics.clone());
+        if let (Some(schemas), Some(table)) = (env.object_schemas, env.interfaces) {
+            let before = heap.objects.0.len();
+            heap.collect_objects(
+                schemas,
+                self.arrays,
+                table
+                    .object_fields
+                    .iter()
+                    .filter_map(|&slot| object_id(env.statics.get(slot)?.get())),
+            );
+            if before != heap.objects.0.len() {
+                heap.collect_arrays(env.object_schemas, self.arrays, statics);
+            }
+        }
+    }
+
+    fn stage_member(
+        &self,
+        ty: FieldType,
+        word: i16,
+        table: &InterfaceTable,
+        members: &mut BTreeSet<usize>,
+        pending: &mut Vec<usize>,
+    ) -> Exec<i16> {
+        if word == 0 || !ty.reference() {
+            return Ok(word);
+        }
+        if ty.array_kind().is_some() {
+            let index = usize::try_from(word)
+                .ok()
+                .and_then(|v| v.checked_sub(1))
+                .ok_or(FAULT)?;
+            let array = self.arrays.get(index).ok_or(FAULT)?;
+            if index < table.static_arrays.len()
+                || array.kind == ArrayKind::Reference
+                || array.global
+                || array.read_only
+                || !array.matches_package_field(ty, table)
+            {
+                return Err(FAULT);
+            }
+            if array.package_id.is_none() {
+                members.insert(index);
+            }
+            return Ok(word);
+        }
+        let child = local_child(ty, word)?;
+        pending.push(child);
+        Ok(child as i16 + 1)
+    }
+
+    fn published_word(
+        arrays: &[HeapArray],
+        ty: FieldType,
+        word: i16,
+        assigned: &BTreeMap<usize, u16>,
+    ) -> Exec<i16> {
+        if word == 0 || !ty.reference() {
+            return Ok(word);
+        }
+        let slot = word as usize - 1;
+        if ty.array_kind().is_some() {
+            return arrays[slot].package_id.as_deref().copied().ok_or(FAULT);
+        }
+        Ok(assigned[&slot] as i16)
+    }
+
     pub(super) fn publish_object_graph(&mut self, root: usize) -> Exec<Option<u16>> {
         if let Some(id) = self.objects.get(root).ok_or(FAULT)?.package_id.as_deref() {
             return Ok(Some(*id));
         }
-        let Some(ids) = self.publish_objects(vec![root], 0)? else {
+        let Some(ids) = self.publish_objects(vec![root], &BTreeSet::new())? else {
             return Ok(None);
         };
         Ok(ids.get(&root).copied())
@@ -217,7 +319,7 @@ impl Execution<'_> {
     pub(super) fn publish_objects(
         &mut self,
         mut pending: Vec<usize>,
-        reserved: usize,
+        reserved_arrays: &BTreeSet<usize>,
     ) -> Exec<Option<BTreeMap<usize, u16>>> {
         if self.environment.quota.specified() {
             self.raise_with_reason(ExceptionClass::System, 5);
@@ -226,14 +328,12 @@ impl Execution<'_> {
         let schemas = self.environment.object_schemas.ok_or(FAULT)?;
         let table = self.environment.interfaces.ok_or(FAULT)?;
         let mut heap = self.environment.package_arrays.ok_or(FAULT)?.borrow_mut();
-        // Active transactions may restore edges absent from the current graph.
-        if self.transaction.is_none() && self.delegated.is_none() {
-            heap.collect_objects(schemas, self.arrays);
-        }
+        self.collect_package(&mut heap);
         let mut free = (1..=MAX_OBJECTS as u16).filter(|id| !heap.objects.0.contains_key(id));
         let mut assigned = BTreeMap::new();
         let mut staged = Vec::new();
-        let mut size = heap.payload_bytes() + reserved;
+        let mut size = heap.payload_bytes();
+        let mut arrays = BTreeSet::new();
         let mut previous = Vec::new();
         let mut cost = 0usize;
         while let Some(local) = pending.pop() {
@@ -264,15 +364,7 @@ impl Execution<'_> {
             assigned.insert(local, id);
             let mut fields = Vec::with_capacity(schema.len());
             for (&ty, slot) in schema.iter().zip(&obj.fields) {
-                let w = slot.get();
-                let value = if ty.reference() && w != 0 {
-                    let child = local_child(ty, w)?;
-                    pending.push(child);
-                    child as i16 + 1
-                } else {
-                    w
-                };
-                fields.push(value);
+                fields.push(self.stage_member(ty, slot.get(), table, &mut arrays, &mut pending)?);
             }
             if let Some(call) = &self.delegated {
                 cost += size_of::<(usize, crate::Weak<u16>, Vec<i16>)>()
@@ -286,17 +378,24 @@ impl Execution<'_> {
                     }
                 }
                 for (slot, word, installation) in old {
-                    let target = if schema[slot].reference() && word != 0 {
-                        let child = local_child(schema[slot], word)?;
-                        pending.push(child);
-                        Some(child)
-                    } else {
-                        None
-                    };
-                    previous.push((id, slot, word, target, installation));
+                    let ty = schema[slot];
+                    let staged = self.stage_member(ty, word, table, &mut arrays, &mut pending)?;
+                    previous.push((id, slot, staged, ty, installation));
                 }
             }
             staged.push((local, id, class, fields));
+        }
+        // Reserve both parts of the graph before assigning any identities.
+        size += arrays
+            .union(reserved_arrays)
+            .map(|&i| self.arrays[i].bytes.len())
+            .sum::<usize>();
+        if size > MAX_HEAP_BYTES
+            || heap.arrays.len() + arrays.union(reserved_arrays).count() > MAX_ARRAYS
+        {
+            drop(heap);
+            self.raise_with_reason(ExceptionClass::System, 5);
+            return Ok(None);
         }
         let mut publication = Promotion { nodes: Vec::new() };
         if let Some(budget) = self
@@ -304,8 +403,10 @@ impl Execution<'_> {
             .as_mut()
             .and_then(|call| call.budget.as_mut())
         {
-            let charge =
-                cost + size_of::<shareable::PeerUndo>() + previous.len() * size_of::<i16>();
+            let charge = cost
+                + usize::from(!staged.is_empty()) * size_of::<shareable::PeerUndo>()
+                + previous.len() * size_of::<i16>()
+                + Self::member_undo_cost(&arrays, reserved_arrays);
             if charge > *budget as usize {
                 drop(heap);
                 self.raise_with_reason(ExceptionClass::Transaction, 3);
@@ -313,15 +414,16 @@ impl Execution<'_> {
             }
             *budget -= charge as i16;
         }
+        if !arrays.is_empty() {
+            self.publish_member_arrays(&mut heap, &arrays, staged.first().ok_or(FAULT)?.1)?;
+        }
         for (local, id, class, mut fields) in staged {
             for (&ty, w) in PackageObjects::class_schema(class, schemas, table)
                 .map_err(|_| FAULT)?
                 .iter()
                 .zip(&mut fields)
             {
-                if ty.reference() && *w != 0 {
-                    *w = assigned[&(*w as usize - 1)] as i16;
-                }
+                *w = Self::published_word(self.arrays, ty, *w, &assigned)?;
             }
             let key = Shared::new(id);
             heap.objects.0.insert(
@@ -365,8 +467,8 @@ impl Execution<'_> {
         if !publication.nodes.is_empty() {
             let call = self.delegated.as_mut().ok_or(FAULT)?;
             let owner = self.environment.current;
-            for (id, slot, old, target, installation) in previous {
-                let word = target.map_or(old, |child| assigned[&child] as i16);
+            for (id, slot, old, ty, installation) in previous {
+                let word = Self::published_word(self.arrays, ty, old, &assigned)?;
                 if installation {
                     if let Some(storage) = call.install_storage {
                         storage.before_peer_object_word(
@@ -446,6 +548,9 @@ impl Execution<'_> {
             let w = *fields.get(slot).ok_or(FAULT)?;
             if ty.reference() && w != 0 {
                 drop(heap);
+                if let Some(kind) = ty.array_kind() {
+                    return self.import_array(w, kind);
+                }
                 return self.import_object(w as u16);
             }
             return Ok(Some(if ty.reference() {
@@ -500,26 +605,23 @@ impl Execution<'_> {
         let (word, low) = if ty.reference() {
             let w = match value {
                 Value::Null => 0,
+                Value::Array(index, kind)
+                    if kind != ArrayKind::Reference
+                        && ty.array_kind() == Some(kind)
+                        && index >= self.processor.interfaces.static_arrays.len() =>
+                {
+                    let Some(word) = self.publish_array(index)? else {
+                        return Ok(None);
+                    };
+                    word
+                }
                 Value::Object(local)
                     if matches!(ty, FieldType::Object)
                         || matches!(ty,FieldType::Helper(c) if self.accepts(MethodType::Helper(c),value))
                         || matches!(ty,FieldType::Interface(c) if self.accepts(MethodType::Interface(c),value)) =>
                 {
-                    if let Some(budget) = self
-                        .delegated
-                        .as_mut()
-                        .and_then(|call| call.budget.as_mut())
-                    {
-                        *budget -= cost;
-                    }
-                    let published = self.publish_object_graph(local);
-                    if let Some(budget) = self
-                        .delegated
-                        .as_mut()
-                        .and_then(|call| call.budget.as_mut())
-                    {
-                        *budget += cost;
-                    }
+                    let published =
+                        self.publish_with_reservation(cost, |cx| cx.publish_object_graph(local));
                     let Some(key) = published? else {
                         return Ok(None);
                     };
@@ -593,6 +695,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mixed_publication_counts_shared_arrays_once_and_aborts_atomically() {
+        let program = Program::link(Entry::Process, &[0, 0x20, 0x7a], &[], 0x80, 0, 0).unwrap();
+        let table = InterfaceTable::default();
+        let schema = [(7, vec![FieldType::IntArray; 2])].into();
+        let members = [
+            pack_object(FieldType::IntArray, 2).unwrap(),
+            pack_object(FieldType::Object, 1).unwrap(),
+        ];
+        let bytes: Vec<_> = members.into_iter().flat_map(i16::to_be_bytes).collect();
+        for extra in [0, 4] {
+            let package = core::cell::RefCell::new(PackageArrays::default());
+            let fields = InstanceFields {
+                slots: &[],
+                pins: &mut vec![],
+                engines: &mut vec![],
+                objects: &mut vec![HeapObject {
+                    class: Some(7),
+                    fields: vec![2.into(), 2.into()],
+                    ..Default::default()
+                }],
+                arrays: &mut vec![
+                    HeapArray {
+                        kind: ArrayKind::Reference,
+                        bytes: bytes.clone(),
+                        ..Default::default()
+                    },
+                    HeapArray {
+                        kind: ArrayKind::Int,
+                        bytes: vec![0; MAX_HEAP_BYTES - 8 + extra],
+                        ..Default::default()
+                    },
+                ],
+            };
+            let dirty = false.into();
+            let mut cx = program.instance_execution(
+                fields,
+                &dirty,
+                AppletEnvironment {
+                    package_arrays: Some(&package),
+                    interfaces: Some(&table),
+                    object_schemas: Some(&schema),
+                    ..Default::default()
+                },
+                &mut [],
+                0,
+            );
+            cx.begin_transaction();
+            let result = cx.publish_array(0).unwrap();
+            if extra == 0 {
+                let root = result.unwrap();
+                let heap = package.borrow();
+                assert_eq!(heap.payload_bytes(), MAX_HEAP_BYTES);
+                assert_eq!(heap.arrays.len(), 2);
+                let child = *cx.arrays[1].package_id.as_deref().unwrap();
+                assert_eq!(heap.objects.0[&1].fields, [child, child]);
+                assert_eq!(&heap.arrays[&root].bytes[..2], &child.to_be_bytes());
+                assert_eq!(&heap.arrays[&root].bytes[2..], &handle(1).to_be_bytes());
+                drop(heap);
+                assert!(matches!(
+                    cx.package_object_field(1, 0, FieldType::IntArray, None),
+                    Ok(Some(Value::Array(1, ArrayKind::Int)))
+                ));
+                cx.abort_transaction().unwrap();
+            } else {
+                assert_eq!(result, None);
+                assert_eq!(cx.raised, Some(ExceptionClass::System));
+            }
+            assert!(!package.borrow().has_roots());
+            assert!(cx.arrays.iter().all(|a| a.package_id.is_none()));
+            assert_eq!(cx.arrays[0].bytes, bytes);
+            assert!(cx.objects[0].package_id.is_none());
+            assert!(cx.objects[0].fields.iter().all(|w| w.get() == 2));
+        }
+    }
+
+    #[test]
     fn package_collection_preserves_rooted_cycles_and_reclaims_detached_cycles() {
         let class = 7;
         let schema = [(class, vec![FieldType::Helper(class)])].into();
@@ -609,7 +787,7 @@ mod tests {
             );
         }
         let local_proxy = heap.objects.0[&1].id.clone();
-        heap.collect_objects(&schema, &[]);
+        heap.collect_objects(&schema, &[], core::iter::empty());
         assert_eq!(heap.objects.0.keys().copied().collect::<Vec<_>>(), [1, 2]);
         drop(local_proxy);
         let array = HeapArray {
@@ -618,9 +796,18 @@ mod tests {
             bytes: handle(2).to_be_bytes().into(),
             ..Default::default()
         };
-        heap.collect_objects(&schema, &[array]);
+        heap.collect_objects(&schema, &[array], core::iter::empty());
         assert_eq!(heap.objects.0.len(), 2);
-        heap.collect_objects(&schema, &[]);
+        let table = InterfaceTable::default();
+        let ty = FieldType::Helper(class);
+        assert!(heap.valid_object_root(0, ty, &table));
+        assert!(heap.valid_object_root(handle(1), ty, &table));
+        assert!(!heap.valid_object_root(handle(1), FieldType::Helper(class + 1), &table));
+        assert!(!heap.valid_object_root(-1, ty, &table));
+        assert!(!heap.valid_object_root(handle(3), ty, &table));
+        heap.collect_objects(&schema, &[], object_id(handle(1)).into_iter());
+        assert_eq!(heap.objects.0.len(), 2);
+        heap.collect_objects(&schema, &[], core::iter::empty());
         assert!(heap.objects.0.is_empty());
     }
 }

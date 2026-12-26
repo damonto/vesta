@@ -217,6 +217,10 @@ impl Card {
         }
         let mut ids = Vec::new();
         for app in &profile.image.applets {
+            // Profile-local rules can also be provisioned outside SAIP.
+            if app.aid() == ARA_M_AID && profile.has_ara_master() {
+                return Err(Sw::DATA);
+            }
             app.append_remote_ids(&mut ids);
         }
         if !ids.is_empty() {

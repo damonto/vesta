@@ -13,7 +13,7 @@ impl Applet {
     fn toolkit_registry_index(&self, event: ToolkitEvent) -> Option<usize> {
         self.package.toolkit_getter?;
         let class = self.package.interfaces.registry_class?;
-        let sim = self.package.interfaces.sim_toolkit_package.is_some();
+        let sim = self.package.interfaces.toolkit_package.is_none();
         if matches!(event, ToolkitEvent::FirstCommandAfterGsmSelect) && !sim
             || matches!(event, ToolkitEvent::FirstCommandAfterAtr) && sim
         {

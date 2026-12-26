@@ -2,6 +2,15 @@
 use super::*;
 
 impl Execution<'_> {
+    pub(super) fn can_use_volatile_array(&self) -> bool {
+        #[cfg(feature = "local-replay")]
+        if replay::uses_isolated_scratch(self) {
+            return true;
+        }
+        !self.installing
+            && self.environment.volatile_array_contexts & (1_u64 << self.environment.current) != 0
+    }
+
     pub(super) fn pin_suspended_peer_heaps(&self) -> Exec<Vec<Shared<()>>> {
         let mut owners = 0u64;
         for value in self

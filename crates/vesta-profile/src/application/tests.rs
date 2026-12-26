@@ -107,6 +107,30 @@ fn toolkit_parameters_validate_resource_counts_and_ignore_extensions() {
 }
 
 #[test]
+fn toolkit_uses_instance_tar_only_when_no_addresses_are_supplied() {
+    let mut aid = [0xf0; 16];
+    aid[12..].copy_from_slice(&[0x42, 2, 3, 4]);
+    for len in [15, 16] {
+        let mut routing = ToolkitRouting::parse(&[1, 0x16], &[]).unwrap();
+        routing.apply_instance_aid(&aid[..len]);
+        assert_eq!(routing.addresses, [[0x42, 2, 3]]);
+        assert_eq!(routing.minimum, Some(0x16));
+    }
+    let mut explicit = ToolkitRouting::parse(&[], &[1, 2, 3, 4, 5, 6]).unwrap();
+    explicit.apply_instance_aid(&aid);
+    assert_eq!(explicit.addresses, [[1, 2, 3], [4, 5, 6]]);
+
+    let mut empty = ToolkitRouting::default();
+    empty.apply_instance_aid(&aid[..14]);
+    assert!(empty.addresses.is_empty());
+    for reserved in [[0; 3], [0xb0, 0, 0], [0xbf, 0xff, 0xff]] {
+        aid[12..15].copy_from_slice(&reserved);
+        empty.apply_instance_aid(&aid);
+        assert!(empty.addresses.is_empty());
+    }
+}
+
+#[test]
 fn toolkit_routing_rejects_duplicate_tars_and_preserves_skipped_optional_instances() {
     let duplicate = [1, 0, 0, 0, 0, 2, 1, 0x16, 6, 1, 2, 3, 1, 2, 3, 0];
     assert_eq!(

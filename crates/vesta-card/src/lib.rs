@@ -55,6 +55,9 @@ mod wire;
 /// Whether the compiled card protocol is SGP.22 v3.1. The default is v2.1.
 pub const RSP_V3: bool = cfg!(feature = "rsp-v3");
 
+/// The v2 interface version and the lowest SVN supported by v3.
+pub(crate) const RSP_SVN: [u8; 3] = [2, 1, 0];
+
 pub use addresses::Addresses;
 pub use ara::{AraClientRegistry, ARA_M_AID};
 pub use backend::{
@@ -269,6 +272,7 @@ pub struct Card {
     env_classes: Option<factory_files::EnvClasses>,
     factory_umpc: Option<[u8; 5]>,
     sas_accreditation_number: String,
+    pp_version: Option<[u8; 3]>,
     additional_euicc_info: Option<Vec<u8>>,
     tre: Option<TreInfo>,
     certification: certification::CertificationData,
@@ -321,6 +325,7 @@ impl Card {
             env_classes: None,
             factory_umpc: None,
             sas_accreditation_number: String::new(),
+            pp_version: None,
             additional_euicc_info: None,
             certification: Default::default(),
             tre,

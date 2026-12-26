@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn previous_database_format_is_rejected_before_reading_factory_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("card.db");
+    let previous = crate::storage::schema::VERSION - 1;
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", previous)
+        .unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let err = Host::open(&path, None).err().expect("old card must fail");
+    assert!(err
+        .to_string()
+        .contains(&format!("unsupported card database version {previous}")));
+    assert!(std::fs::read(&path).unwrap() == original);
+}
+
+#[test]
+fn factory_protection_profile_is_stable_across_reopen_with_identity() {
+    for pp_version in [None, Some([1, 2, 3])] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("card.db");
+        personalise(
+            &path,
+            parse_eid("89049032123451234512345678901235").unwrap(),
+            Personalisation {
+                pp_version,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let mut host = host_with_test_identity(&path);
+            open_isdr(&mut host);
+            let reply = command(&mut host, 0xbf22, &[]);
+            let mut data = reply.as_slice();
+            let info = der::next(&mut data, 0xbf22).unwrap();
+            assert_eq!(data, [0x90, 0]);
+            assert_eq!(field(info.value, 0x04), pp_version.unwrap_or([0xff; 3]));
+            assert_eq!(info.raw, host.card.info2().unwrap());
+        }
+    }
+}
+
+#[test]
 fn environmental_classes_survive_reopen_in_each_port_layout() {
     for mode in PORT_MODES {
         let path = std::env::temp_dir().join(format!(

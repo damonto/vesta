@@ -8,18 +8,31 @@ enum Source {
     Parameter(usize, usize),
 }
 
+// An int occupies two adjacent VM words, including for in-place increments.
+pub(super) fn invalidate_local<T>(op: u8, args: &[u8], locals: &mut BTreeMap<usize, T>) {
+    let slot = match op {
+        0x28..=0x2a | 0x59..=0x5a | 0x96..=0x97 => usize::from(args[0]),
+        0x2b..=0x36 => usize::from((op - 0x2b) % 4),
+        _ => return,
+    };
+    locals.remove(&slot);
+    if matches!(op, 0x2a | 0x33..=0x36 | 0x5a | 0x97) {
+        locals.remove(&(slot + 1));
+    }
+}
+
 // A CAP without Descriptor components still identifies the type of a local
 // field when every write agrees. Direct callers can pass that field through
 // multiple methods. Collect those constraints before linking their bodies.
-pub(in crate::cap) fn recover(
+pub(super) fn recover(
     methods: &[u8],
     starts: &mut [(usize, Entry)],
     pool: &[[u8; 4]],
     fields: &BTreeMap<(u16, u8), FieldType>,
     applet: u16,
-    statics: &[(usize, FieldType)],
+    (statics, locals): (&[(usize, FieldType)], &references::LocalTypes),
     imports: Imports,
-) -> Result<()> {
+) -> Result<bool> {
     let virtuals: BTreeMap<_, _> = starts
         .iter()
         .enumerate()
@@ -62,16 +75,23 @@ pub(in crate::cap) fn recover(
         if let Entry::Method(sig) = entry {
             let mut slot = 0;
             for (arg, &ty) in sig.arguments.iter().enumerate() {
-                let source = if ty == MethodType::Object {
-                    Source::Parameter(i, arg)
-                } else {
-                    Source::Type(ty)
+                let source = match ty {
+                    MethodType::Unused => Source::Unknown,
+                    MethodType::Object => Source::Parameter(i, arg),
+                    _ => Source::Type(ty),
                 };
                 initial.insert(slot, source);
                 slot += if ty == MethodType::Int { 2 } else { 1 };
             }
         }
-        scan_locals(code, end, &mut targets, &mut initial)?;
+        let mut unchanged = initial.clone();
+        scan_locals(code, end, &mut targets, &mut unchanged)?;
+        // A load before the first write constrains the incoming parameter
+        // if a forward path from entry reaches it. A handler, ret or backward
+        // edge alone could bring a later value to an earlier load. At those
+        // sites use only locals that survive the entire method unchanged.
+        let mut reachable = true;
+        let mut forward = BTreeSet::new();
         let mut rest = code;
         let mut stack = Vec::new();
         while !rest.is_empty() {
@@ -81,13 +101,32 @@ pub(in crate::cap) fn recover(
             if targets.contains(&pc) {
                 stack.clear();
             }
+            if initial.len() != unchanged.len() {
+                reachable |= forward.remove(&pc);
+                if reachable {
+                    signatures::branch_targets(op, args, pc, |target| {
+                        if target > pc {
+                            forward.insert(target);
+                        }
+                    })?;
+                    reachable = !matches!(op, 0x70..=0x7a | 0x93 | 0xa8);
+                }
+            }
+            invalidate_local(op, args, &mut initial);
             match op {
                 0x15 | 0x18..=0x1b => {
                     let slot = if op == 0x15 { args[0] } else { op - 0x18 };
+                    let params = if reachable { &initial } else { &unchanged };
                     stack.push(
-                        initial
+                        params
                             .get(&usize::from(slot))
                             .copied()
+                            .or_else(|| {
+                                locals
+                                    .get(&(*start, usize::from(slot)))
+                                    .copied()
+                                    .map(Source::Type)
+                            })
                             .unwrap_or(Source::Unknown),
                     );
                 }
@@ -134,8 +173,19 @@ pub(in crate::cap) fn recover(
                         _ => Source::Unknown,
                     });
                 }
-                0x83..=0x86 | 0xa9..=0xb0 => {
-                    let receiver = if op < 0xad { stack.pop() } else { None };
+                0x83..=0x89 | 0xa9..=0xb3 => {
+                    // putfield[_w] consumes the value above the receiver.
+                    // Two-word int stores and implicit-this stores remain
+                    // barriers because they supply no tracked receiver.
+                    let store = matches!(op, 0x87..=0x89 | 0xb1..=0xb3);
+                    if store {
+                        stack.pop();
+                    }
+                    let receiver = if matches!(op, 0xad..=0xb0) {
+                        None
+                    } else {
+                        stack.pop()
+                    };
                     let cp = match args {
                         [lo] => usize::from(*lo),
                         [hi, lo] => usize::from(u16::from_be_bytes([*hi, *lo])),
@@ -153,6 +203,9 @@ pub(in crate::cap) fn recover(
                                 },
                             );
                         }
+                    }
+                    if store {
+                        continue;
                     }
                     let source = match pool.get(cp) {
                         Some(&[2, hi, lo, token]) => match fields
@@ -247,6 +300,11 @@ pub(in crate::cap) fn recover(
                                     evidence.entry((target, arg)).or_default().push(source);
                                 }
                             }
+                            stack.clear();
+                            if sig.result == Some(MethodType::Buffer) {
+                                stack.push(Source::Type(MethodType::Buffer));
+                            }
+                            continue;
                         }
                     }
                     stack.clear();
@@ -256,10 +314,12 @@ pub(in crate::cap) fn recover(
         }
     }
     // Each caller must prove assignability to the same receiver bound.
+    let mut refined = false;
     for ((i, arg), ty) in required {
         if let (Some(ty), Entry::Method(sig)) = (ty, &mut starts[i].1) {
             if sig.arguments[arg] == MethodType::Object {
                 Shared::make_mut(&mut sig.arguments)[arg] = ty;
+                refined = true;
             }
         }
     }
@@ -321,8 +381,9 @@ pub(in crate::cap) fn recover(
             }
         }
         if !changed {
-            return Ok(());
+            return Ok(refined);
         }
+        refined = true;
     }
 }
 
@@ -343,6 +404,150 @@ mod tests {
             let mut locals = BTreeMap::from([(0, ()), (1, ()), (2, ()), (3, ())]);
             scan_locals(code, code.len(), &mut BTreeSet::new(), &mut locals).unwrap();
             assert_eq!(locals, BTreeMap::from([(0, ()), (3, ())]));
+        }
+    }
+
+    fn argument_type(handlers: &[u8], code: &[u8]) -> MethodType {
+        let start = handlers.len();
+        let methods = [handlers, &[2, 0x11], code].concat();
+        let mut starts = [(
+            start,
+            Entry::Method(MethodSignature {
+                invocation: Invocation::Static,
+                arguments: Shared::from([MethodType::Object]),
+                result: None,
+            }),
+        )];
+        recover(
+            &methods,
+            &mut starts,
+            &[],
+            &BTreeMap::new(),
+            0,
+            (&[], &BTreeMap::new()),
+            Imports::default(),
+        )
+        .unwrap();
+        let Entry::Method(sig) = &starts[0].1 else {
+            unreachable!()
+        };
+        sig.arguments[0]
+    }
+
+    #[test]
+    fn a_forward_path_to_saload_constrains_a_reused_argument() {
+        // Both the entry jump and a loop after astore_0 reach aload_0.
+        // The first iteration still constrains the incoming parameter.
+        let code = [
+            0x70, 3, 0x7a, 0x18, 3, 0x26, 0x3b, 1, 0x2b, 3, 0x61, 0xf9, 0x7a,
+        ];
+        assert!(argument_type(&[0], &code) == MethodType::ShortArray);
+        let overwritten = [1, 0x2b, 0x18, 3, 0x26, 0x3b, 0x7a];
+        assert!(argument_type(&[0], &overwritten) == MethodType::Object);
+    }
+
+    #[test]
+    fn indirect_paths_do_not_recover_an_overwritten_argument() {
+        // The only path to aload_0 takes a backward branch after astore_0.
+        let loop_body = [0x70, 7, 0x18, 3, 0x26, 0x3b, 0x7a, 1, 0x2b, 0x70, 0xf9];
+        assert!(argument_type(&[0], &loop_body) == MethodType::Object);
+        // jsr returns to aload_0 after the subroutine overwrites slot zero.
+        let subroutine = [
+            0x71, 0, 8, 0x18, 3, 0x26, 0x3b, 0x7a, 0x2c, 1, 0x2b, 0x72, 1,
+        ];
+        assert!(argument_type(&[0], &subroutine) == MethodType::Object);
+        // The handler at offset 13 catches athrow after astore_0.
+        let handler = [1, 0, 21, 0x80, 2, 0, 13, 0, 0];
+        let caught = [0x70, 8, 0x3b, 0x18, 3, 0x26, 0x3b, 0x7a, 1, 0x2b, 1, 0x93];
+        assert!(argument_type(&handler, &caught) == MethodType::Object);
+    }
+
+    #[test]
+    fn explicit_stores_constrain_the_receiver_below_the_value() {
+        // JCVM §7.5.56, §7.5.75, §7.5.77. process passes two references.
+        // The static method stores a value into a field on its second argument.
+        let link = |store: &[u8], classes: [u16; 2]| {
+            let methods = [
+                &[0, 2, 0x20, 0xad, 0, 0xad, 1, 0x8d, 0, 2, 0x7a][..],
+                &[2, 0x20, 0x19],
+                store,
+                &[0x7a],
+            ]
+            .concat();
+            let pool = [[2, 0, 0, 0], [2, 0, 0, 1], [6, 0, 0, 11], [2, 0, 9, 0]];
+            let fields = classes.map(FieldType::Helper);
+            let stored_type = if store[0] == 1 {
+                FieldType::Object
+            } else {
+                FieldType::Short
+            };
+            let mut starts = [
+                (1, Entry::Process),
+                (
+                    11,
+                    Entry::Method(MethodSignature {
+                        invocation: Invocation::Static,
+                        arguments: Shared::from([MethodType::Object, MethodType::Object]),
+                        result: None,
+                    }),
+                ),
+            ];
+            recover(
+                &methods,
+                &mut starts,
+                &pool,
+                &BTreeMap::from([((0, 0), fields[0]), ((0, 1), fields[1])]),
+                0,
+                (&[], &BTreeMap::new()),
+                Imports::default(),
+            )
+            .unwrap();
+            let Entry::Method(sig) = &starts[1].1 else {
+                unreachable!()
+            };
+            let linkage = Linkage {
+                declaring_class: None,
+                pool: &pool,
+                imports: Imports::default(),
+                class_offset: 0,
+                field_count: 2,
+                interfaces: &Shared::new(InterfaceTable {
+                    helper_field_ranges: BTreeMap::from([(9, 0..1)]),
+                    ..InterfaceTable::default()
+                }),
+                helper_fields: &BTreeMap::from([(9, alloc::vec![stored_type])]),
+                field_types: Some(&fields),
+                static_fields: &[],
+                internal_methods: &[(11, sig.clone())],
+                constructor_offset: None,
+            };
+            Program::link_with_locations(
+                starts[1].1.clone(),
+                &methods[11..],
+                &linkage,
+                11,
+                &[],
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            Program::link_with_locations(
+                Entry::Process,
+                &methods[1..11],
+                &linkage,
+                1,
+                &[],
+                |_, _| Ok(()),
+            )
+        };
+        // A null reference or a short constant each occupy one word.
+        for store in [
+            &[1, 0x87, 3][..],
+            &[3, 0x89, 3],
+            &[1, 0xb1, 0, 3],
+            &[3, 0xb3, 0, 3],
+        ] {
+            assert!(link(store, [12, 9]).is_ok());
+            assert!(matches!(link(store, [9, 12]), Err(Error::Encoding)));
         }
     }
 
@@ -370,7 +575,7 @@ mod tests {
                 &pool,
                 &fields,
                 25,
-                &[],
+                (&[], &BTreeMap::new()),
                 Imports::default(),
             )
             .unwrap();

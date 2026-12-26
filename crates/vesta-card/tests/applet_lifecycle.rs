@@ -34,10 +34,9 @@ fn profile_card(upp: &[u8]) -> Card {
     installed_card(vesta_profile::install(upp).unwrap())
 }
 
-fn installed_card(image: vesta_profile::InstalledProfile) -> Card {
-    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+fn installed_profile(image: vesta_profile::InstalledProfile) -> CardProfile {
     let size = image.file_tree().file_growth();
-    card.add_profile(CardProfile {
+    CardProfile {
         image,
         details: ProfileDetails {
             size,
@@ -49,8 +48,12 @@ fn installed_card(image: vesta_profile::InstalledProfile) -> Card {
         class: 2,
         enabled: true,
         nickname: String::new(),
-    })
-    .unwrap();
+    }
+}
+
+fn installed_card(image: vesta_profile::InstalledProfile) -> Card {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.add_profile(installed_profile(image)).unwrap();
     card.power_on();
     card
 }
@@ -59,6 +62,66 @@ fn lifecycle_card() -> Card {
     applet_card(include_bytes!(
         "../../vesta-testkit/fixtures/javacard/lifecycle.der"
     ))
+}
+
+fn ara_applet_profile() -> CardProfile {
+    // Keep the lifecycle CAP and class unchanged. Give its instance the
+    // ARA-M name and register it for implicit selection on channel one.
+    let mut pe = include_bytes!("../../vesta-testkit/fixtures/javacard/lifecycle.der").to_vec();
+    let instances = pe.len() - 33;
+    assert_eq!(&pe[instances..instances + 4], &[0xa2, 31, 0x30, 29]);
+    let aid = pe.len() - 12;
+    assert_eq!(&pe[aid..aid + APP.len()], &APP);
+    pe[aid - 1] = vesta_card::ARA_M_AID.len() as u8;
+    pe.splice(aid..aid + APP.len(), vesta_card::ARA_M_AID.iter().copied());
+    pe.extend([0xef, 3, 0xcf, 1, 0x41]);
+    pe[instances + 1] += 7;
+    pe[instances + 3] += 7;
+    let len = (pe.len() - 4) as u16;
+    pe[2..4].copy_from_slice(&len.to_be_bytes());
+    installed_profile(vesta_profile::install(&applet_package(&pe)).unwrap())
+}
+
+#[test]
+fn card_policy_supersedes_the_profile_ara_applet_until_removed() {
+    use vesta_card::{CardAraPolicy, ARA_M_AID};
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.set_highest_port(1).unwrap();
+    card.add_profile(ara_applet_profile()).unwrap();
+    card.power_on();
+    assert!(!card.active_profile().unwrap().has_ara_master());
+    assert_eq!(select(&mut card, 1, ARA_M_AID), [0x90, 0]);
+    let count = [0x81, 0x10, 0, 0, 2];
+    let refresh = [0x81, 0xca, 0xdf, 0x20, 0];
+    let tag = [&[0xdf, 0x20, 8][..], &[7; 8], &[0x90, 0]].concat();
+    assert_eq!(card.transmit(&count), [0, 0, 0x90, 0]);
+    assert_eq!(card.transmit(&[0x81, 0x16, 0, 0]), [0x61, 2]);
+    card.select_port(1).unwrap();
+    card.set_card_ara(Some(CardAraPolicy::parse(&[], [7; 8]).unwrap()));
+    assert_eq!(card.current_port(), 1);
+    card.select_port(0).unwrap();
+    assert_eq!(card.transmit(&[1, 0xc0, 0, 0, 2]), [0x69, 0x85]);
+    assert_eq!(card.transmit(&refresh), [0x6d, 0]);
+    assert_eq!(select(&mut card, 1, ARA_M_AID), [0x90, 0]);
+    assert_eq!(card.transmit(&refresh), tag);
+    assert_eq!(card.transmit(&[0, 0x70, 0x80, 1]), [0x90, 0]);
+    assert_eq!(select(&mut card, 0, ARA_M_AID), [0x90, 0]);
+    assert_eq!(card.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+    assert_eq!(card.transmit(&refresh), tag);
+    card.set_card_ara(None);
+    assert_eq!(card.transmit(&refresh), [0x6d, 0]);
+    let mut prefix = vec![1, 0xa4, 4, 0, 8];
+    prefix.extend(&ARA_M_AID[..8]);
+    assert_eq!(card.transmit(&prefix), [0x90, 0]);
+    assert_eq!(card.transmit(&count), [1, 1, 0x90, 0]);
+}
+
+#[test]
+fn profile_cannot_register_both_native_and_java_ara_masters() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    let mut profile = ara_applet_profile();
+    profile.details.ara = Some(vesta_card::AraRules::default());
+    assert_eq!(card.add_profile(profile), Err(vesta_card::Sw::DATA));
 }
 
 fn add_df_gsm(image: &mut vesta_profile::InstalledProfile) {
@@ -635,6 +698,53 @@ fn mf_file_view_keeps_applet_selection_independent_of_terminal_channels() {
     unprivileged[6] = 2;
     assert_eq!(select(&mut card, 1, &unprivileged), [0x90, 0]);
     assert_eq!(card.transmit(&read), [0x69, 0x82]);
+}
+
+#[test]
+fn standalone_file_view_matches_terminal_ef_templates_and_respects_the_provider() {
+    struct Denied;
+    impl vesta_profile::FileControl for Denied {
+        fn fcp(
+            &self,
+            _: vesta_profile::ProfileFiles<'_>,
+            _: &[u8],
+            _: Option<u16>,
+        ) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    let mut card = applet_card(include_bytes!(
+        "../../vesta-testkit/fixtures/javacard/file-view.der"
+    ));
+    let transport = ApduTransport::T1 {
+        ifsc: 32,
+        ifsd: 32,
+        nad: 0,
+    };
+    card.set_transport(transport);
+    // Transparent EF.ICCID and linear fixed EF.DIR.
+    for fid in [0xe2, 0x00] {
+        let expected = card.transmit(&[0, 0xa4, 0, 4, 2, 0x2f, fid, 0]);
+        assert_eq!(expected[0], 0x62);
+        assert!(expected.ends_with(&[0x90, 0]));
+        let image = &card.profiles()[0].image;
+        let session = vesta_profile::AppletSession {
+            files: Some(image.file_tree()),
+            ..transport.into()
+        };
+        let select = [0x80, 0x4a, 0x2f, fid, 0];
+        let app = &image.applets[0];
+        let response = app.process_with_transport(&select, false, session).unwrap();
+        assert_eq!(response.completion, Ok(()));
+        assert_eq!(response.data, expected[..expected.len() - 2]);
+        let denied = vesta_profile::AppletSession {
+            file_control: Some(&Denied),
+            ..session
+        };
+        let response = app.process_with_transport(&select, false, denied).unwrap();
+        assert_eq!(response.completion, Err(0x6f05));
+    }
 }
 
 #[test]
@@ -1427,6 +1537,88 @@ fn external_file_updates_follow_ef_and_immediate_df_registrations() {
         card.transmit(&read),
         [2, 0, 0x2f, 5, 0, 1, 0, 1, 0, 0x90, 0]
     );
+}
+
+#[test]
+fn file_list_watches_survive_missing_files_without_creating_them() {
+    let pe = include_bytes!("../../vesta-testkit/fixtures/javacard/file-event.der");
+    let mut card = applet_card(pe);
+    let ok = [0x90, 0];
+    assert_eq!(select(&mut card, 1, &APP), ok);
+    let missing_ef = [0x3f, 0, 0x2f, 0xee];
+    let missing_df_child = [0x3f, 0, 0x7f, 0xee, 0x6f, 1];
+    let mut list = vec![0x81, 0x40, 0, 0, 11, 3];
+    list.extend(missing_ef);
+    list.extend(missing_df_child);
+    let watches =
+        |card: &Card, path: &[u8]| card.profiles()[0].image.applets[0].watches_file(&[], path);
+
+    // A mismatched file count must not leave a partial registration.
+    assert_eq!(card.transmit(&list), [0x6f, 0]);
+    assert!(!watches(&card, &missing_ef));
+    list[5] = 2;
+    assert_eq!(card.transmit(&list), ok);
+    assert!(watches(&card, &missing_ef));
+    assert!(watches(&card, &missing_df_child));
+    assert_eq!(
+        card.transmit(&[0, 0xa4, 0, 12, 2, 0x2f, 0xee]),
+        [0x6a, 0x82]
+    );
+    assert_eq!(card.transmit(&[0x81, 0x42, 0x2f, 0xee]), [0x6f, 0]);
+
+    let snapshot = card.profiles()[0].image.applets[0]
+        .modified_fields()
+        .unwrap();
+    let mut reopened = applet_card(pe);
+    reopened.profiles()[0].image.applets[0]
+        .restore_fields(&snapshot)
+        .unwrap();
+    assert_eq!(select(&mut reopened, 1, &APP), ok);
+    assert!(watches(&reopened, &missing_ef));
+    assert!(watches(&reopened, &missing_df_child));
+    list[1] = 0x41;
+    assert_eq!(reopened.transmit(&list), ok);
+    assert!(!watches(&reopened, &missing_ef));
+    assert!(!watches(&reopened, &missing_df_child));
+}
+
+#[test]
+fn file_lists_reject_terminated_or_out_of_scope_paths_atomically() {
+    let pe = include_bytes!("../../vesta-testkit/fixtures/javacard/file-event.der");
+    let mut image = vesta_profile::install(&applet_package(pe)).unwrap();
+    let usim = [0xa0, 0, 0, 0, 0x87, 0x10, 2, 0xff, 0x49, 0xff, 5, 0x89];
+    let mut adf_child = image.adf(&usim).unwrap().path.clone();
+    adf_child.extend([0x6f, 0xee]);
+    image.terminate_entry(&[], Some(0x2f05)).unwrap();
+    image.terminate_entry(&[0x7f, 0x10], None).unwrap();
+    let mut card = installed_card(image);
+    assert_eq!(select(&mut card, 1, &APP), [0x90, 0]);
+    for invalid in [
+        vec![0x2f, 5],                // terminated EF
+        vec![0x7f, 0x10, 0x6f, 0xee], // missing child of a terminated DF
+        vec![0x2f, 0xe2, 0x6f, 0xee], // an EF cannot be a parent
+        vec![0xff, 0xff],             // cannot be created as a future EF
+        vec![0x3f, 0xff, 0x6f, 0xee], // cannot be created as a future parent
+        adf_child,                    // an internal ADF identifier cannot replace the AID
+    ] {
+        let mut list = vec![
+            0x81,
+            0x40,
+            0,
+            0,
+            7 + invalid.len() as u8,
+            2,
+            0x3f,
+            0,
+            0x2f,
+            0xee,
+            0x3f,
+            0,
+        ];
+        list.extend(invalid);
+        assert_eq!(card.transmit(&list), [0x6f, 0]);
+        assert!(!card.profiles()[0].image.applets[0].watches_file(&[], &[0x3f, 0, 0x2f, 0xee]));
+    }
 }
 
 #[test]

@@ -1,4 +1,6 @@
-//! ISO 7816-4 command body shared by native services and the Java Card runtime.
+//! ISO 7816-4 command bodies and response data shared by native services and the Java Card runtime.
+use alloc::vec::Vec;
+
 pub struct CommandBody<'a> {
     pub data: &'a [u8],
     pub le: Option<usize>,
@@ -56,4 +58,32 @@ fn long_le(a: u8, b: u8) -> usize {
     } else {
         v as usize
     }
+}
+
+/// Append a BER-TLV with a one- or two-byte tag.
+pub fn put(dst: &mut Vec<u8>, tag: u16, value: &[u8]) {
+    if tag > 255 {
+        dst.extend_from_slice(&tag.to_be_bytes())
+    } else {
+        dst.push(tag as u8)
+    }
+    if value.len() < 128 {
+        dst.push(value.len() as u8)
+    } else {
+        let bytes = value.len().to_be_bytes();
+        let first = bytes
+            .iter()
+            .position(|b| *b != 0)
+            .unwrap_or(bytes.len() - 1);
+        dst.push(0x80 | (bytes.len() - first) as u8);
+        dst.extend_from_slice(&bytes[first..]);
+    }
+    dst.extend_from_slice(value)
+}
+
+/// Encode one response data object.
+pub fn tlv(tag: u16, value: &[u8]) -> Vec<u8> {
+    let mut r = Vec::new();
+    put(&mut r, tag, value);
+    r
 }

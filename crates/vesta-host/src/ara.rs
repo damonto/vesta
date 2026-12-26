@@ -299,6 +299,16 @@ pub fn provision(db: &Path, digits: &str, input: &Path) -> Result<(), Error> {
         .iter()
         .find(|profile| profile.wire_iccid() == id)
         .ok_or("unknown ICCID")?;
+    // Installing a second master would make the Profile fail directory
+    // validation on the next open. Leave the applet and its policy intact.
+    if profile
+        .image
+        .applets
+        .iter()
+        .any(|app| app.aid() == vesta_card::ARA_M_AID)
+    {
+        return Err("Profile already provides ARA-M through a Java Card applet".into());
+    }
     let old = profile.details.ara.as_ref();
     if old.is_none_or(|old| !old.has_master() || old.master() != records) {
         let tx = host.db.transaction()?;

@@ -36,6 +36,20 @@ pub(crate) fn validate_profile_states(
     Ok(())
 }
 
+// A supplied ARA-M CAP can use the standard identifiers. EA describes a
+// Toolkit instance whose callbacks must be checked and run by the VM.
+fn native_ara(package: &[u8], class: &[u8], aid: &[u8], mut parameters: &[u8]) -> Result<bool> {
+    if package != &ARA_M_AID[..8] || class != ARA_M_AID || aid != ARA_M_AID {
+        return Ok(false);
+    }
+    while !parameters.is_empty() {
+        if crate::take(&mut parameters)?.0 == 0xea {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Identify every non-native class named by a processData field before running
 /// the first instance's constructor. A missing callback discards the entire PE.
 fn has_personalization(
@@ -52,7 +66,7 @@ fn has_personalization(
             let package = required(&mut instance, 0x4f)?;
             let class = required(&mut instance, 0x4f)?;
             let aid = required(&mut instance, 0x4f)?;
-            if package == &ARA_M_AID[..8] && class == ARA_M_AID && aid == ARA_M_AID {
+            if native_ara(package, class, aid, instance)? {
                 continue;
             }
             while !instance.is_empty() {
@@ -207,7 +221,7 @@ pub(crate) fn install<'sd>(
         } else {
             (instance, None)
         };
-        if package != &ARA_M_AID[..8] || class != ARA_M_AID || aid != ARA_M_AID {
+        if !native_ara(package, class, aid, instance)? {
             if let Some((linked, statics)) = packages
                 .iter()
                 .find(|p| !p.logically_deleted && p.aid == package)
@@ -223,6 +237,12 @@ pub(crate) fn install<'sd>(
                     || packages.iter().any(|p| p.aid == aid)
                 {
                     return Err(Error::Conflict);
+                }
+                // A native static must never resolve into a different instance's heap.
+                if !linked.interfaces.native_static_roots.is_empty()
+                    && applets.iter().any(|a| a.package_aid() == package)
+                {
+                    return Err(Error::Unsupported);
                 }
                 let owner = association(&mut instance, domains.clone(), true)?;
                 let privileges = if instance.first() == Some(&0x82) {
@@ -351,7 +371,8 @@ pub(crate) fn install<'sd>(
                     if linked.interfaces.sim_view_class.is_some() && sim.is_none() {
                         return Err(Error::Encoding);
                     }
-                    if let Some(config) = &toolkit {
+                    if let Some(config) = &mut toolkit {
+                        config.routing.apply_instance_aid(aid);
                         config.routing.validate_targets(
                             applets,
                             installation.session.writable_files,
@@ -467,6 +488,10 @@ pub(crate) fn install<'sd>(
                         let dirty = statics.dirty.get();
                         let saved_arrays = statics.arrays.borrow().clone();
                         let mut environment = AppletEnvironment {
+                            #[cfg(feature = "local-replay")]
+                            replay_toolkit: installation.mode.is_profile()
+                                && toolkit.is_some()
+                                && sim.is_none(),
                             service_directory: &service_directory,
                             card_reset_privilege: reset,
                             content_state: global.then_some(&life_cycle),
@@ -683,7 +708,12 @@ pub(crate) fn install<'sd>(
         if instance.first() == Some(&0x83) && required(&mut instance, 0x83)? != [7] {
             return Err(Error::Unsupported);
         }
-        if !matches!(required(&mut instance, 0xc9)?, [] | [0]) {
+        let params = required(&mut instance, 0xc9)?;
+        if !matches!(params, [] | [0])
+            && !(params == [0xff]
+                && instance.first() == Some(&0x30)
+                && installation.mode.is_profile())
+        {
             return Err(Error::Unsupported);
         }
         let system = if implicit_apps.is_some() {

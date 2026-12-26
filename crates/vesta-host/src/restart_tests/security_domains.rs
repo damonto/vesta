@@ -2112,3 +2112,44 @@ fn scp11c_pending_domain_recovery_retries_atomically() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn offline_ara_import_preserves_an_installed_java_master() {
+    let base = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.5-v3.der");
+    let (prefix, end) = base.split_at(base.len() - 10);
+    let app = include_bytes!("../../../vesta-testkit/fixtures/javacard/lifecycle.der");
+    let mut fields = der::single(app, 0xa8).unwrap();
+    let header = der::next(&mut fields, 0xa0).unwrap().raw;
+    let load = der::next(&mut fields, 0xa1).unwrap().raw;
+    let mut instance = der::single(der::single(fields, 0xa2).unwrap(), 0x30).unwrap();
+    let package = der::next(&mut instance, 0x4f).unwrap().raw;
+    let class = der::next(&mut instance, 0x4f).unwrap().raw;
+    der::next(&mut instance, 0x4f).unwrap();
+    let aid = der::wrap(0x4f, vesta_card::ARA_M_AID);
+    let body = [package, class, &aid, instance].concat();
+    let instances = der::wrap(0xa2, &der::wrap(0x30, &body));
+    let pe = der::wrap(0xa8, &[header, load, &instances].concat());
+    let path = database_with_upp("java-ara-master", &[prefix, &pe, end].concat(), None);
+    let host = Host::open(&path, None).unwrap();
+    let digits: String = host.card.profiles()[0]
+        .image
+        .iccid
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    drop(host);
+
+    let policy =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/fixtures/ara-policy.ber");
+    let error = ara::provision(&path, digits.trim_end_matches('f'), &policy).unwrap_err();
+    assert!(error.to_string().contains("Java Card applet"));
+    let mut host = Host::open(&path, None).unwrap();
+    host.power_on();
+    assert!(!host.card.profiles()[0].has_ara_master());
+    assert_eq!(
+        host.transmit(&hex("00a4040c09a00000015141434c00")),
+        hex("9000")
+    );
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}

@@ -82,6 +82,9 @@ pub(crate) struct InterfaceTable {
     pub aid_class: Option<u16>,
     pub static_aids: aid::StaticLayout,
     pub static_arrays: Vec<StaticArray>,
+    /// Static slot to private heap root for instance-owned native interfaces.
+    pub native_static_roots: BTreeMap<usize, usize>,
+    pub object_fields: Vec<usize>,
     pub array_fields: Vec<usize>,
     pub applet_family: Vec<u16>,
     pub array_components: BTreeMap<u16, MethodType>,

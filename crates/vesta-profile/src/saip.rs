@@ -1,6 +1,70 @@
 //! SAIP package admission, element interpretation and result reporting.
 use super::*;
 
+// Some legacy v2 profiles copy the USIM C6 list to both DF.TELECOM and
+// generic DFs under MF. ETSI TS 102 221 §9.4.3 gives a USIM local PIN no
+// rights there. Only recognize the repeated list when removing its leading
+// PIN2 yields the exact MF list. Never change PIN definitions or access rules.
+fn normalize_copied_pin_lists(image: &mut InstalledProfile, pe_types: &BTreeMap<u16, u16>) {
+    let Some(mf) = image.directory(&[]) else {
+        return;
+    };
+    if !mf.references.contains(&1) || mf.references.iter().any(|key| key & 0x80 != 0) {
+        return;
+    }
+    let matches = |d: &Directory| {
+        d.pin_objects.is_none()
+            && d.references.strip_prefix(&[0x81]) == Some(mf.references.as_slice())
+    };
+    if !image.directories().any(|d| {
+        d.is_application()
+            && is_usim_aid(&d.application)
+            && matches(d)
+            && image
+                .provisioning
+                .iter()
+                .any(|p| p.tag == 0xa2 && p.scope == d.application)
+    }) {
+        return;
+    }
+    // A linked DF inherits its target's references at creation. Only a
+    // physical DF can supply evidence of a second, independently encoded
+    // list. Apply the correction to aliases only when their own scope is MF
+    // and the corresponding physical directory also qualifies.
+    let candidate = |dir: &Directory| {
+        !dir.path.is_empty()
+            && dir.application.is_empty()
+            && matches(dir)
+            && matches!(pe_types.get(&dir.identification), Some(0xb2 | 0xa1))
+            && image.pin_scope_for_path(&dir.path) == Some(&[])
+    };
+    let mut copies = Vec::new();
+    let mut telecom = false;
+    let mut generic = false;
+    for (index, dir) in image.directories.iter().enumerate() {
+        if !candidate(dir) {
+            continue;
+        }
+        let Some(target) = image.directory_id(&dir.path) else {
+            continue;
+        };
+        if index != target {
+            if !candidate(&image.directories[target]) {
+                continue;
+            }
+        } else if dir.path.len() == 2 {
+            telecom |= pe_types.get(&dir.identification) == Some(&0xb2);
+            generic |= pe_types.get(&dir.identification) == Some(&0xa1);
+        }
+        copies.push(index);
+    }
+    if telecom && generic {
+        for index in copies {
+            image.directories[index].references.remove(0);
+        }
+    }
+}
+
 fn element_header<'a>(fields: &mut &'a [u8]) -> Result<(u16, bool, &'a [u8])> {
     let mut hdr = required(fields, 0xa0)?;
     let mandated = hdr.first() == Some(&0x80);
@@ -524,11 +588,9 @@ pub(super) fn interpret_profile(
             {
                 return Err(Error::Encoding);
             }
-            if img
-                .applets
-                .iter()
-                .any(|a| img.has_aid(a.aid()) || a.aid() == ARA_M_AID)
-            {
+            if img.applets.iter().any(|a| {
+                img.has_aid(a.aid()) || (img.ara_element.is_some() && a.aid() == ARA_M_AID)
+            }) {
                 return Err(Error::Conflict);
             }
             let mut domain_states = alloc::collections::BTreeMap::new();
@@ -537,22 +599,20 @@ pub(super) fn interpret_profile(
                 interpreter.identification = Some(record.identification);
                 interpreter.position.offset = record.fields_offset;
                 let sd = security_domain::SecurityDomain::parse(&record.encoded_fields)?;
-                // TCA §8.6.2 and §8.7.3 allow an independent, self-extradited SSD.
-                match (mno, sd.parent) {
-                    (None, Some(_)) => return Err(Error::Conflict),
-                    (None, None) => mno = Some(sd.aid),
-                    (Some(root), parent) => {
-                        let parent = parent.unwrap_or(root);
-                        let state = if parent == sd.aid {
-                            sd.life_cycle
-                        } else {
-                            *domain_states.get(parent).ok_or(Error::Conflict)?
-                        };
-                        if state != 15 {
-                            return Err(Error::DomainNotPersonalized);
-                        }
+                // TCA §8.6.2 and §8.7.3 allow a self-extradited SSD. Some
+                // profiles also name the MNO-SD itself as its own parent.
+                // Only subsequent domains default to the MNO-SD.
+                if let Some(parent) = sd.parent.or(mno) {
+                    let state = if parent == sd.aid {
+                        sd.life_cycle
+                    } else {
+                        *domain_states.get(parent).ok_or(Error::Conflict)?
+                    };
+                    if state != 15 {
+                        return Err(Error::DomainNotPersonalized);
                     }
                 }
+                mno.get_or_insert(sd.aid);
                 if domain_states.insert(sd.aid, sd.life_cycle).is_some()
                     || img.has_aid(sd.aid)
                     || sd.aid == ARA_M_AID
@@ -598,6 +658,9 @@ pub(super) fn interpret_profile(
                     interpreter.position.offset = offset;
                     return Err(Error::RequiredService);
                 }
+            }
+            if version == PackageVersion::V2 {
+                normalize_copied_pin_lists(&mut img, &pe_types);
             }
             // Release spare installation capacity before the directory keeps
             // these tables resident for the lifetime of the Profile.
@@ -941,6 +1004,9 @@ pub(super) fn interpret_profile(
         }
         for dir in &mut img.directories[previous_directories..] {
             dir.fields_offset = fields_offset;
+            if version == PackageVersion::V2 {
+                dir.decode_v2_pin_status()?;
+            }
             if dir.is_application() && packages.iter().any(|p| p.aid == dir.application) {
                 return Err(Error::DuplicateApplication);
             }

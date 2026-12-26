@@ -9,6 +9,7 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    Unused,
     Interface(u16),
     Intersection {
         base: Option<u16>,
@@ -140,6 +141,7 @@ impl From<FieldType> for Kind {
 impl From<MethodType> for Kind {
     fn from(ty: MethodType) -> Self {
         match ty {
+            MethodType::Unused => Self::Unused,
             MethodType::Resources => Self::Resources,
             MethodType::Pin => Self::Pin,
             MethodType::OwnerPin => Self::OwnerPin,
@@ -310,6 +312,9 @@ impl Kind {
     }
 
     fn assignable_to(self, expected: Self, table: &InterfaceTable) -> bool {
+        if self == Self::Unused || expected == Self::Unused {
+            return false;
+        }
         if matches!(self, Self::Int | Self::ReturnAddress(_))
             || matches!(expected, Self::Int | Self::ReturnAddress(_))
         {
@@ -524,6 +529,10 @@ impl<'a> Frame<'a> {
             return Err(Error::Unsupported);
         }
         if !kind.assignable_to(expected, self.interfaces) {
+            #[cfg(feature = "local-replay")]
+            if matches!((kind, expected), (Kind::Helper(_), Kind::Helper(_))) {
+                super::replay::helper_type_mismatch();
+            }
             return Err(Error::Encoding);
         }
         Ok(())
@@ -641,7 +650,9 @@ impl Program {
         let mut locals = vec![None; self.locals];
         let mut index = 0;
         for &kind in args {
-            kind.store(&mut locals, index);
+            if kind != Kind::Unused {
+                kind.store(&mut locals, index);
+            }
             index += kind.words();
         }
         let entry = Location {
@@ -1881,6 +1892,49 @@ mod tests {
             locals: arguments + 1,
             stack: 3,
         }
+    }
+
+    #[test]
+    fn unused_argument_reserves_a_local_but_does_not_initialize_it() {
+        let sig = MethodSignature {
+            invocation: Invocation::Static,
+            arguments: Shared::from([MethodType::Unused, MethodType::Short]),
+            result: Some(MethodType::Short),
+        };
+        let ret = || Op::Return(Some(MethodType::Short));
+        let read = |index| program(vec![Op::Load(index, false), ret()], 2).verify_method(&sig);
+        assert_eq!(read(1), Ok(()));
+        assert_eq!(read(0), Err(Error::Encoding));
+        let assigned = program(
+            vec![Op::Push(1), Op::Store(0, false), Op::Load(0, false), ret()],
+            2,
+        );
+        assert_eq!(assigned.verify_method(&sig), Ok(()));
+        for kind in [Kind::Short, Kind::Null, Kind::Reference] {
+            assert!(!kind.assignable_to(Kind::Unused, &assigned.interfaces));
+        }
+    }
+
+    #[test]
+    fn internal_calls_require_compatible_helper_classes() {
+        let callee = MethodSignature {
+            invocation: Invocation::Static,
+            arguments: Shared::from([MethodType::Helper(7)]),
+            result: None,
+        };
+        let caller = program(
+            vec![
+                Op::Load(0, true),
+                Op::InvokeInternal(0, callee),
+                Op::Return(None),
+            ],
+            1,
+        );
+        assert!(caller.verify_frame(&[Kind::Helper(7)], None).is_ok());
+        assert!(matches!(
+            caller.verify_frame(&[Kind::Helper(9)], None),
+            Err(Error::Encoding)
+        ));
     }
 
     #[test]

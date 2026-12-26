@@ -40,6 +40,17 @@ pub(crate) fn load(
         card.set_sas_accreditation_number(&number)
             .map_err(|_| "invalid stored SAS accreditation number")?;
     }
+    if let Some(version) = db
+        .query_row("SELECT version FROM factory_pp WHERE slot=1", [], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .optional()?
+    {
+        let version: [u8; 3] = version
+            .try_into()
+            .map_err(|_| "invalid stored protection profile version")?;
+        card.set_pp_version(version);
+    }
     let certification: Option<(String, String)> = db
         .query_row(
             "SELECT platform_label,discovery_url FROM factory_certification WHERE slot=1",

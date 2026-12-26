@@ -26,6 +26,18 @@ impl CertificationData {
 }
 
 impl Card {
+    /// Set the GSMA eUICC Protection Profile version in EUICCInfo2 (SGP.22 §4.3).
+    /// V255.255.255 identifies a Field-Test eUICC.
+    pub fn set_pp_version(&mut self, version: [u8; 3]) {
+        self.pp_version = Some(version);
+    }
+
+    /// Explicit protection profile version, or `None` while the card still
+    /// reports the Field-Test default.
+    pub fn pp_version(&self) -> Option<[u8; 3]> {
+        self.pp_version
+    }
+
     /// Set the EUM's SAS-UP accreditation number in EUICCInfo2 (SGP.22 §4.3).
     pub fn set_sas_accreditation_number(&mut self, number: &str) -> Result<()> {
         if number.chars().count() > 64 {

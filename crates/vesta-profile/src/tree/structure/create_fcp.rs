@@ -146,7 +146,7 @@ fn private_tag(tag: u16) -> bool {
 }
 
 /// Decode the TS 102 221 PIN status template while preserving optional usage qualifiers.
-fn directory_fields(kind: u8, mut pins: &[u8]) -> Result<DirectoryFields<'_>> {
+pub(super) fn directory_fields(kind: u8, mut pins: &[u8]) -> Result<DirectoryFields<'_>> {
     let bitmap = required(&mut pins, 0x90)?;
     let pin_objects = pins;
     let mut references = Vec::new();

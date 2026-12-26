@@ -1,5 +1,7 @@
 //! Negative BPP cases using the same public Variant O fixture as the loopback server.
 mod annex_k;
+#[cfg(feature = "local-replay")]
+mod replay;
 
 use super::{Authenticated, PreparedDownload, Session};
 use crate::{

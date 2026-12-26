@@ -22,6 +22,8 @@ mod eap;
 pub mod geolocation;
 pub mod gsm_files;
 mod jcvm;
+#[cfg(feature = "local-replay")]
+pub use jcvm::replay;
 mod parameter_dap;
 pub mod record_search;
 mod recovery;

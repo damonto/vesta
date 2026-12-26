@@ -409,7 +409,12 @@ fn take_generic_field<'a>(input: &mut &'a [u8]) -> Result<(u16, &'a [u8])> {
 
 // TCA §8.3.5 defines a different FCP field set for ordinary and linked
 // files. Validate it at admission, before resolving a link to its backing EF.
-fn check_generic_fcp(mut fcp: &[u8], position: &mut PePosition) -> Result<bool> {
+fn check_generic_fcp(
+    mut fcp: &[u8],
+    position: &mut PePosition,
+    version: PackageVersion,
+) -> Result<bool> {
+    let mut linked_details = false;
     let mut fields = Vec::new();
     let mut directory = None;
     while !fcp.is_empty() {
@@ -436,6 +441,13 @@ fn check_generic_fcp(mut fcp: &[u8], position: &mut PePosition) -> Result<bool> 
                 return Err(Error::Encoding)
             }
             0x8b if !valid_profile_arr(value) => return Err(Error::Encoding),
+            // Legacy v2 encoders put an empty placeholder or file details
+            // before linkPath. In either case the backing EF supplies the flags.
+            0xa5 => {
+                linked_details = version == PackageVersion::V2
+                    && !fields.iter().any(|&(seen, _)| seen == 0xc7)
+                    && (value.is_empty() || matches!(value, [0xc0, 1, flags] if flags & 0x3f == 0));
+            }
             0xc7 if value.is_empty() => return Err(Error::Encoding),
             _ => (),
         }
@@ -448,7 +460,8 @@ fn check_generic_fcp(mut fcp: &[u8], position: &mut PePosition) -> Result<bool> 
         let allowed = match tag {
             0x84 | 0xc6 => directory && !linked,
             0x88 => !directory,
-            0xa5 | 0x80 => !directory && !linked,
+            0xa5 => !directory && (!linked || linked_details),
+            0x80 => !directory && !linked,
             _ => true,
         };
         if !allowed {
@@ -502,7 +515,7 @@ pub(crate) fn generic_files(
                 }
                 0x62 => {
                     let is_directory = {
-                        let directory = check_generic_fcp(v, position)?;
+                        let directory = check_generic_fcp(v, position, policy.version)?;
                         position.mark(start);
                         directory
                     };

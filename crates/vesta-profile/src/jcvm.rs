@@ -13,6 +13,7 @@ mod duration;
 mod entrypoints;
 mod execute;
 mod execution;
+mod fields;
 pub(super) mod file_view;
 mod geo;
 mod global_arrays;
@@ -33,6 +34,8 @@ mod package_objects;
 pub(super) mod pin;
 mod random;
 pub(super) mod registry;
+#[cfg(feature = "local-replay")]
+pub mod replay;
 mod resources;
 pub(super) mod rmi;
 mod secret_key;
@@ -816,6 +819,9 @@ impl Value {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MethodType {
+    /// One untyped argument word in an unreferenced stripped method.
+    /// Reserves a local slot but accepts no value at a call site.
+    Unused,
     Interface(u16),
     Helper(u16),
     Resources,
@@ -862,8 +868,12 @@ pub(super) enum MethodType {
     SystemException,
     Aid,
     Object,
-    ExtendedLength { implemented_by_this: bool },
-    MultiSelectable { implemented_by_this: bool },
+    ExtendedLength {
+        implemented_by_this: bool,
+    },
+    MultiSelectable {
+        implemented_by_this: bool,
+    },
     Applet,
     Short,
     Int,
@@ -922,6 +932,7 @@ impl MethodType {
 
     fn accepts(self, value: Value) -> bool {
         match self {
+            Self::Unused => false,
             Self::Interface(_) | Self::Helper(_) => value == Value::Null, // Non-null helpers require the instance heap.
             Self::Resources => matches!(value, Value::Resources | Value::Null),
             Self::OwnerPin | Self::ExtendedPin | Self::PredecrementPin => value == Value::Null,
@@ -1255,6 +1266,8 @@ pub(super) struct AppletEnvironment<'a> {
     pub available_memory: Option<crate::security_domain::LoadMemory>,
     pub file_growth: u32,
     pub toolkit_has_tar: bool,
+    #[cfg(feature = "local-replay")]
+    pub replay_toolkit: bool,
     pub toolkit_priority: u8,
     pub file_growth_limit: Option<u32>,
     pub gp_domain: Option<&'a [u8]>,

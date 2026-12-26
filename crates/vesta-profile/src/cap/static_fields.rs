@@ -329,13 +329,24 @@ pub(super) fn described_static_fields(
         }
         let ty = instance_field_type(u16::from_be_bytes([th, tl]), types, imports, class_offset)?;
         // A library may declare an uninitialized reference of any field type.
-        // The applet image supports package arrays and native AID/resource roots.
+        // Native FileView and ToolkitRegistry roots are bound to the sole
+        // instance heap by the applet linker.
+        let native = matches!(ty, FieldType::Interface(id) if
+            Some(id) == imports.uicc_access.map(|p| u16::from_be_bytes([p, 0]))
+            || Some(id) == imports.toolkit.map(|p| u16::from_be_bytes([p, 9])));
         let supported = match owner {
             StaticFieldOwner::Library => ty.reference() || flags & 0x10 == 0,
             StaticFieldOwner::Applet => {
                 ty.array_kind().is_some()
                     || (flags & 0x10 == 0
-                        && (!ty.reference() || matches!(ty, FieldType::Aid | FieldType::Resources)))
+                        && (!ty.reference()
+                            || native
+                            || matches!(
+                                ty,
+                                FieldType::Aid
+                                    | FieldType::Resources
+                                    | FieldType::Helper(0..=0x7fff)
+                            )))
             }
         };
         if !supported {

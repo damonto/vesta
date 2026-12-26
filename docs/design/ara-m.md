@@ -7,6 +7,10 @@ Select the Access Rule Application Master (ARA-M) by AID `A00000015141434C00` on
 | Card-wide OMAPI override | Every port, including ports with no enabled Profile |
 | ARA-M installed in a Profile | The port on which that Profile is enabled, when no override is configured |
 
+A Profile can provide ARA-M through a native instance or a Java Card applet. Both use the same AID, so a Profile can have only one master. When an applet provides ARA-M, it handles the device APDUs and the host rejects an offline import of native Profile rules. A card-wide override takes precedence over either implementation.
+
+For the standard ARA-M package, class and instance identifiers, an `EA` parameter directs installation to the supplied Toolkit CAP. Without `EA`, the installer uses the native implementation. During Profile installation the native instance accepts `C9 01 FF` only immediately before a personalisation sequence with valid STORE DATA. [Instance validation](../../crates/vesta-profile/src/application/installation.rs)
+
 Select ARA-M again after switching Profiles. Disabling the selected Profile also ends the selection.
 
 ## Configure a card-wide OMAPI policy

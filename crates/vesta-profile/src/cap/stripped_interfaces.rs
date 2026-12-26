@@ -27,6 +27,18 @@ pub(super) fn link<'a>(
     // for each. A declaration without an implementation has no slot table.
     for &id in interfaces {
         let ancestors = parents.get(&id).ok_or(Error::Encoding)?;
+        // A package-private marker has no inherited methods or external ABI.
+        // Existing class mappings retain any empty implementation tables.
+        if ancestors.is_empty()
+            && !exports.values().any(|&exported| exported == id)
+            && applet
+                .interfaces
+                .declared
+                .get(&id)
+                .is_none_or(Vec::is_empty)
+        {
+            continue;
+        }
         if !ancestors.contains(&shareable)
             || ancestors
                 .iter()

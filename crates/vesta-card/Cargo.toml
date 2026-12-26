@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [features]
+local-replay = ["vesta-profile/local-replay"]
 default = ["rsp-v2"]
 rsp-v2 = []
 rsp-v3 = []
@@ -20,3 +21,7 @@ sha2.workspace = true
 vesta-profile.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
 iri-string.workspace = true
+
+[[test]]
+name = "queue_card_replay"
+required-features = ["local-replay"]

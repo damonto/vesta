@@ -236,6 +236,105 @@ fn select_reports_enabled_pin_bits_in_personalized_order() {
     assert!(usim.windows(expected.len()).any(|v| v == expected));
 }
 
+fn directory_profile(c6: &[u8], remove_telecom_pin: bool) -> Vec<u8> {
+    with_generic_directory(&vesta_card::der::wrap(0xc6, c6), remove_telecom_pin)
+}
+
+// Add a non-application DF with its own PIN list or a link to another DF.
+fn with_generic_directory(attributes: &[u8], remove_telecom_pin: bool) -> Vec<u8> {
+    use vesta_card::der::{take, wrap};
+    let bytes = fixture_bytes("2.1_NoBERTLV");
+    let mut input = bytes.as_slice();
+    let mut profile = Vec::new();
+    while !input.is_empty() {
+        let pe = take(&mut input).unwrap();
+        // TS.48 PE 3 defines PIN2 in DF.TELECOM.
+        if remove_telecom_pin
+            && pe.tag == 0xa2
+            && pe.value.starts_with(&[0xa0, 5, 0x80, 0, 0x81, 1, 3])
+        {
+            continue;
+        }
+        if pe.tag == 0xaa {
+            let mut fcp = vec![
+                0x82, 2, 0x78, 0x21, 0x83, 2, 0x7f, 0x70, 0x8b, 3, 0x2f, 6, 1,
+            ];
+            fcp.extend_from_slice(attributes);
+            let mut commands = vec![0x80, 0];
+            commands.extend(wrap(0x62, &fcp));
+            let mut gfm = vec![0xa0, 5, 0x80, 0, 0x81, 1, 42];
+            gfm.extend(wrap(0xa1, &wrap(0x30, &commands)));
+            profile.extend(wrap(0xa1, &gfm));
+        }
+        profile.extend(pe.raw);
+    }
+    profile
+}
+
+#[test]
+fn legacy_encoded_pin_template_uses_live_status_and_checks_key_references() {
+    let encoded = [0x90, 1, 0x80, 0x83, 1, 1];
+    let mut card = card_with(vesta_profile::install(&directory_profile(&encoded, false)).unwrap());
+    let selected = select_with_fcp(&mut card, 0, &[0x7f, 0x70]);
+    // PIN1 is disabled despite the bitmap in the package.
+    assert_eq!(
+        file_control::fields(&selected)[&0xc6],
+        [0x90, 1, 0, 0x83, 1, 1]
+    );
+    let mut invalid = encoded;
+    invalid[2] = 1; // unused status bit
+    assert!(matches!(
+        vesta_profile::install(&directory_profile(&invalid, false)),
+        Err(vesta_profile::Error::Encoding)
+    ));
+    let mut missing = encoded;
+    missing[5] = 0x81;
+    let image = vesta_profile::install(&directory_profile(&missing, false)).unwrap();
+    let error = Card::validate_pin_personalization(&image).unwrap_err();
+    assert_eq!((error.status, error.identification), (11, Some(42)));
+}
+
+#[test]
+fn a_telecom_alias_is_not_an_independent_copy_of_the_usim_pin_list() {
+    let package = with_generic_directory(&[0xc7, 2, 0x7f, 0x10], true);
+    let image = vesta_profile::install(&package).unwrap();
+    let telecom = image.directory_id(&[0x7f, 0x10]).unwrap();
+    assert_eq!(image.directory_id(&[0x7f, 0x70]), Some(telecom));
+    let error = Card::validate_pin_personalization(&image).unwrap_err();
+    assert_eq!((error.status, error.identification), (11, Some(7)));
+}
+
+#[test]
+fn legacy_copied_pin_list_never_grants_usim_pin2_outside_its_scope() {
+    let mut bytes = directory_profile(&[0x81, 1, 10], true);
+    let image = vesta_profile::install(&bytes).unwrap();
+    let mut card = card_with(image);
+    let aid = [0xa0, 0, 0, 0, 0x87, 0x10, 2, 0xff, 0x49, 0xff, 5, 0x89];
+    let usim = select_with_fcp(&mut card, 4, &aid);
+    assert_eq!(file_control::fields(&usim)[&0xc6][3..6], [0x83, 1, 0x81]);
+    assert_eq!(card.transmit(&[0, 0x20, 0, 0x81]), [0x63, 0xc3]);
+    for path in [[0x7f, 0x10], [0x7f, 0x70]] {
+        let selected = select_with_fcp(&mut card, 8, &path);
+        assert_eq!(
+            file_control::fields(&selected)[&0xc6],
+            [0x90, 1, 0x40, 0x83, 1, 1, 0x83, 1, 10]
+        );
+        assert_eq!(card.transmit(&[0, 0x20, 0, 0x81]), [0x6a, 0x88]);
+    }
+    // A single orphan, or an unpaired reference, still causes status 11.
+    for (refs, remove, source) in [([0x81, 1, 10], false, 42), ([0x82, 1, 10], true, 7)] {
+        let image = vesta_profile::install(&directory_profile(&refs, remove)).unwrap();
+        let error = Card::validate_pin_personalization(&image).unwrap_err();
+        assert_eq!((error.status, error.identification), (11, Some(source)));
+    }
+    // A missing local definition stays an error for v3.
+    assert_eq!(&bytes[3..6], &[0x80, 1, 2]);
+    bytes[5] = 3;
+    let strict = vesta_profile::install(&bytes).unwrap();
+    let error = Card::validate_pin_personalization(&strict).unwrap_err();
+    assert_eq!((error.status, error.identification), (11, Some(7)));
+}
+
 #[test]
 fn linked_pin_reference_shares_one_counter_and_rejects_dangling_paths() {
     let usim = [0xa0, 0, 0, 0, 0x87, 0x10, 2, 0xff, 0x49, 0xff, 5, 0x89];

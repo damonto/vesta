@@ -200,6 +200,11 @@ impl Card {
             }
         }
         if let Some(index) = channel.applet {
+            // Apply the same card-wide override as an explicit SELECT.
+            if self.card_ara_for(&channel.aid).is_some() {
+                self.activate_ara(target, &channel.aid)?;
+                return Ok(response);
+            }
             channel.first_gsm_command = vesta_profile::is_gsm_application(&channel.aid);
             let channels = self.other_applet_channels(target);
             self.with_applets(&channels, |apps, session| {

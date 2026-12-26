@@ -27,6 +27,7 @@ mod remote_management;
 mod scale;
 mod security_domains;
 mod toolkit;
+mod ts48_v7;
 
 mod csim_cave;
 mod delegated_management;

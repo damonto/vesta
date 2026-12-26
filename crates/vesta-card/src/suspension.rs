@@ -597,6 +597,9 @@ impl Card {
                 ch.platform = Some(PlatformDomain::Ecasd)
             }
             [3] | [3, 1] if directory.is_empty() => {
+                if self.card_ara_for(aid).is_some() {
+                    return Err(Sw::CONDITIONS);
+                }
                 if selection.len() == 2 {
                     if !vesta_profile::is_gsm_application(aid) {
                         return Err(Sw::DATA);

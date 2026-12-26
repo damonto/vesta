@@ -28,6 +28,7 @@ pub(crate) struct Personalisation<'a> {
     pub(crate) tre: Option<&'a TreInfo>,
     pub(crate) certification_data: Option<(&'a str, &'a str)>,
     pub(crate) sas_accreditation_number: &'a str,
+    pub(crate) pp_version: Option<[u8; 3]>,
 }
 
 pub(crate) fn personalise(
@@ -51,6 +52,7 @@ pub(crate) fn personalise(
         tre,
         certification_data,
         sas_accreditation_number,
+        pp_version,
     } = options;
     // SGP.22 §§2.4.10, 3.4 and 5.7.3 constrain removable factory configurations.
     let discrete = TreInfo::default();
@@ -119,6 +121,9 @@ pub(crate) fn personalise(
                 "INSERT INTO factory_sas VALUES(1,?)",
                 [sas_accreditation_number],
             )?;
+        }
+        if let Some(version) = pp_version {
+            db.execute("INSERT INTO factory_pp VALUES(1,?)", [version.as_slice()])?;
         }
         let mut card = configuration::load(db, card_eid, highest_port, mode)?;
         install_factory_tests(db, &mut card, factory_tests)

@@ -273,9 +273,26 @@ impl Card {
         if self.card_ara == policy {
             return;
         }
-        for port in core::iter::once(&mut self.port).chain(&mut self.other_ports) {
-            for channel in port.channels.iter_mut().flatten() {
+        let current = self.current_port();
+        for number in 0..=self.other_ports.len() as u8 {
+            self.select_port(number).expect("configured port");
+            for i in 0..self.port.channels.len() {
+                let Some(channel) = self.port.channels[i].as_mut() else {
+                    continue;
+                };
                 if channel.aid != ARA_M_AID {
+                    continue;
+                }
+                // A CAP may implement the Profile master. End its Java Card
+                // selection on the owning port before the override takes effect.
+                if channel.applet.is_some() {
+                    let selected = channel.applet;
+                    if channel.t0_waiting.is_some() {
+                        self.interrupt_t0();
+                    }
+                    self.port.channels.set(i, Channel::default());
+                    self.deselect_applet(selected, i, i);
+                    self.release_application(ARA_M_AID);
                     continue;
                 }
                 let Some(ara) = &mut channel.ara else {
@@ -292,6 +309,7 @@ impl Card {
                 }
             }
         }
+        self.select_port(current).expect("configured port");
         self.card_ara = policy;
     }
 

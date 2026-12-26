@@ -147,12 +147,11 @@ impl Package {
             return Err(Error::Encoding);
         }
         let framework = framework.ok_or(Error::Unsupported)?;
-        let toolkit_interface = match (toolkit, sim_toolkit) {
-            (Some(package), None) => Some(u16::from_be_bytes([package, 8])),
-            (None, Some(package)) => Some(u16::from_be_bytes([package, 1])),
-            (None, None) => None,
-            (Some(_), Some(_)) => return Err(Error::Unsupported),
-        };
+        // A UICC Toolkit applet can also use SIM Toolkit handlers. Only the
+        // selected callback ABI is accepted by the class interface parser.
+        let toolkit_interface = toolkit
+            .map(|p| u16::from_be_bytes([p, 8]))
+            .or_else(|| sim_toolkit.map(|p| u16::from_be_bytes([p, 1])));
         let shareable = u16::from_be_bytes([framework, 2]);
         let remote_marker = java_rmi.map(|p| u16::from_be_bytes([p, 0]));
         let toolkit_exception_class = toolkit.map(|p| u16::from_be_bytes([p, 13]));
@@ -246,6 +245,8 @@ impl Package {
         // ETSI TS 102 241 and TS 31.130 Annex B. The USIM constants
         // interface extends the UICC constants interface. Neither has methods.
         let uicc_constants = uicc_access.map(|p| u16::from_be_bytes([p, 1]));
+        // TS 43.019 Annex B, sim.toolkit.ToolkitConstants has no methods.
+        let sim_constants = sim_toolkit.map(|p| u16::from_be_bytes([p, 0]));
         let toolkit_constants = toolkit.map(|p| u16::from_be_bytes([p, 7]));
         let usat_constants = usat.map(|p| u16::from_be_bytes([p, 0]));
         // javacard.framework.ISO7816 (export token 0) declares constants only.
@@ -254,6 +255,7 @@ impl Package {
             Some(iso7816),
             uicc_constants,
             toolkit_constants,
+            sim_constants,
             usat_constants,
         ]
         .into_iter()
@@ -381,17 +383,9 @@ impl Package {
                 shareables: { &external_interfaces },
             },
         )?;
-        let mut targets = entries.iter().filter(|e| matches!(e, [6, 0, _, _]));
-        let first = targets.next();
-        let infer_methods = modules.len() > 1
-            || class_component.classes.len() > 1
-            || !class_component.interface_ids.is_empty()
-            || class_component
-                .classes
-                .values()
-                .any(|c| c.interfaces.process_toolkit.is_some())
-            || targets.any(|e| Some(e) != first);
-        let stripped = if components[11].is_none() && infer_methods {
+        // A single applet can also retain overloads with no constant pool
+        // references. A count of static method targets cannot delimit bodies.
+        let stripped = if components[11].is_none() {
             Some(stripped_applets::Installers::read(
                 component(7)?,
                 component(9)?,
@@ -563,7 +557,7 @@ impl Package {
         let mut linked = Shared::<InterfaceTable>::default();
         let interface_table = Shared::get_mut(&mut linked).expect("unpublished interface table");
         let table = &mut *interface_table;
-        let (mut field_types, static_fields, member_access, mut helper_fields) =
+        let (mut field_types, mut static_fields, member_access, mut helper_fields) =
             if let Some(descriptor) = components[11] {
                 let types = check_descriptors(
                     descriptor,
@@ -637,21 +631,9 @@ impl Package {
                 (Some(types), statics, access, helper_fields)
             } else {
                 stripped_applets::callbacks(&applet_class, shareable, &mut starts)?;
-                let (ctor, access) = if let Some(inferred) = &stripped {
-                    let access = inferred.methods(index, modules, &helper_classes, &mut starts)?;
-                    (inferred.constructors[index], access)
-                } else {
-                    let mut internal = entries.iter().filter_map(|entry| match *entry {
-                        [6, 0, hi, lo] => Some(usize::from(u16::from_be_bytes([hi, lo]))),
-                        _ => None,
-                    });
-                    let ctor = internal.next().ok_or(Error::Unsupported)?;
-                    if internal.any(|offset| offset != ctor) {
-                        return Err(Error::Unsupported);
-                    }
-                    (ctor, MemberAccess::default())
-                };
-                starts.push((ctor, Entry::Constructor));
+                let inferred = stripped.as_ref().ok_or(Error::Encoding)?;
+                let access = inferred.methods(index, modules, &helper_classes, &mut starts)?;
+                starts.push((inferred.constructors[index], Entry::Constructor));
                 starts.sort_unstable_by_key(|s| s.0);
                 for &id in interfaces.declared.keys() {
                     table.implementations.insert((None, id), Vec::new());
@@ -725,44 +707,19 @@ impl Package {
                 )
             };
         if stripped.is_some() && modules.len() == 1 {
-            // Refine only previously erased fields and parameters. A helper's
-            // constructor can store an argument whose type comes from its caller.
-            let mut previous = None;
-            let recovered_fields = loop {
-                let fields = stripped_applets::fields::recover(
-                    methods,
-                    &starts,
-                    entries,
-                    &member_access,
-                    imported,
-                    class_offset,
-                )?;
-                if previous.as_ref() == Some(&fields) {
-                    break fields;
-                }
-                stripped_applets::arguments::recover(
-                    methods,
-                    &mut starts,
-                    entries,
-                    &fields,
-                    class_offset,
-                    &static_fields,
-                    imported,
-                )?;
-                previous = Some(fields);
-            };
-            for ((class, slot), ty) in recovered_fields {
-                let layout = if class == class_offset {
-                    field_types.as_mut()
-                } else {
-                    helper_fields.get_mut(&class)
-                };
-                if let Some(field @ FieldType::Object) =
-                    layout.and_then(|f| f.get_mut(usize::from(slot)))
-                {
-                    *field = ty;
-                }
+            stripped_applets::FieldLayouts {
+                instance: field_types.as_deref_mut(),
+                statics: &mut static_fields,
+                helpers: &mut helper_fields,
             }
+            .recover(
+                methods,
+                &mut starts,
+                entries,
+                &member_access,
+                imported,
+                class_offset,
+            )?;
         }
         if let Some(package) = framework_service {
             let class = u16::from_be_bytes([package, 7]);
@@ -1113,6 +1070,11 @@ impl Package {
                 helper_fields.insert(class, alloc::vec![FieldType::Byte, FieldType::Short]);
             }
         }
+        interface_table.object_fields = static_fields
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, ty))| matches!(ty, FieldType::Helper(_)).then_some(i))
+            .collect();
         interface_table.array_fields = static_fields
             .iter()
             .enumerate()
@@ -1418,16 +1380,54 @@ impl Package {
             }
         }
         interface_table.include_library_interfaces();
+        // The applet, its registry and its file views are instance-local. Keep
+        // these roots in its traced, transactional field image, outside the
+        // range addressable by getfield/putfield and before the RMI word.
+        let private_cells = usize::from(interface_table.remote_applet_class.is_some());
+        let storage_cells = field_types
+            .as_ref()
+            .map_or(usize::from(field_count), Vec::len);
+        let field_count = u8::try_from(storage_cells - private_cells).map_err(|_| Error::Limit)?;
+        for (slot, &(_, ty)) in static_fields.iter().enumerate() {
+            match ty {
+                FieldType::Interface(id)
+                    if Some(id) != interface_table.registry_class
+                        && Some(id) != interface_table.file_view_class =>
+                {
+                    return Err(Error::Unsupported);
+                }
+                FieldType::This | FieldType::Interface(_) => (),
+                _ => continue,
+            }
+            if modules.len() != 1 {
+                return Err(Error::Unsupported);
+            }
+            // With only scalar instance fields, the stripped layout normally
+            // omits the schema. A private reference root needs it for tracing.
+            if field_types.is_none() {
+                field_types = Some(
+                    stripped_layout(
+                        class_offset,
+                        (field_count, first_ref..first_ref + ref_count),
+                        scalar_int,
+                        entries,
+                        methods,
+                        narrow,
+                        wide,
+                    )?
+                    .0,
+                );
+            }
+            let fields = field_types.as_mut().ok_or(Error::Encoding)?;
+            let root = fields.len() - private_cells;
+            fields.insert(root, ty);
+            interface_table.native_static_roots.insert(slot, root);
+        }
+        let storage_cells = storage_cells + interface_table.native_static_roots.len();
         let interface_table = linked;
         let constructor_offset = starts
             .iter()
             .find_map(|(offset, entry)| (*entry == Entry::Constructor).then_some(*offset));
-        // RMI keeps one implementation-private word after the last CAP field.
-        let storage_cells = field_types
-            .as_ref()
-            .map_or(usize::from(field_count), Vec::len);
-        let private_cells = usize::from(interface_table.remote_applet_class.is_some());
-        let field_count = u8::try_from(storage_cells - private_cells).map_err(|_| Error::Limit)?;
         let linkage = Linkage {
             declaring_class: None,
             interfaces: &interface_table,

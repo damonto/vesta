@@ -454,6 +454,97 @@ fn putstatic_array_requires_package_storage_and_rejects_global_arrays() {
 }
 
 #[test]
+fn native_static_roots_are_typed_transactional_instance_fields() {
+    const VIEW: u16 = 0x8200;
+    const REGISTRY: u16 = 0x8109;
+    let mut program = process(&[0x7a]).unwrap();
+    program.interfaces = Shared::new(InterfaceTable {
+        file_view_class: Some(VIEW),
+        registry_class: Some(REGISTRY),
+        implementations: BTreeMap::from([
+            ((Some(VIEW), VIEW), vec![]),
+            ((Some(REGISTRY), REGISTRY), vec![]),
+        ]),
+        native_static_roots: BTreeMap::from([(0, 1)]),
+        ..Default::default()
+    });
+    for (ty, result, value, invalid, word) in [
+        (
+            FieldType::Interface(VIEW),
+            MethodType::Interface(VIEW),
+            Value::Object(0),
+            Value::Object(1),
+            pack_object(FieldType::Object, 1).unwrap(),
+        ),
+        (
+            FieldType::Interface(REGISTRY),
+            MethodType::Interface(REGISTRY),
+            Value::Object(1),
+            Value::Object(0),
+            pack_object(FieldType::Object, 2).unwrap(),
+        ),
+        (
+            FieldType::This,
+            MethodType::This,
+            Value::This,
+            Value::Object(0),
+            1,
+        ),
+    ] {
+        let access = |write| Op::StaticField {
+            index: 0,
+            ty,
+            write,
+        };
+        program.ops = vec![access(true), access(false), Op::Return(Some(result))];
+        let statics = [0.into()];
+        let static_dirty = false.into();
+        let slots = [42.into(), 0.into()];
+        let dirty = false.into();
+        let fields = InstanceFields {
+            slots: &slots,
+            arrays: &mut vec![],
+            engines: &mut vec![],
+            objects: &mut Vec::from([VIEW, REGISTRY].map(|id| HeapObject {
+                class: Some(id),
+                ..Default::default()
+            })),
+            pins: &mut vec![],
+        };
+        let mut cx = program.instance_execution(
+            fields,
+            &dirty,
+            AppletEnvironment {
+                interfaces: Some(&program.interfaces),
+                statics: &statics,
+                static_dirty: Some(&static_dirty),
+                ..Default::default()
+            },
+            &mut [],
+            0,
+        );
+        let read = |cx: &mut Execution<'_>| program.execute_frame(cx, vec![], vec![], 1, &[], None);
+        let write = |cx: &mut Execution<'_>, value| {
+            program.execute_frame(cx, vec![], vec![value], 0, &[], None)
+        };
+        let stored = Ok(Some(value));
+        assert_eq!(read(&mut cx), Ok(Some(Value::Null)));
+        assert_eq!(write(&mut cx, value), stored);
+        assert!(dirty.get());
+        assert_eq!(slots[1].get(), word);
+        assert_eq!(write(&mut cx, invalid), Err(FAULT));
+        assert_eq!(read(&mut cx), stored);
+        cx.begin_transaction();
+        assert_eq!(write(&mut cx, Value::Null), Ok(Some(Value::Null)));
+        cx.abort_transaction().unwrap();
+        assert_eq!(read(&mut cx), stored);
+        assert_eq!(slots[0].get(), 42);
+        assert_eq!(statics[0].get(), 0);
+        assert!(!static_dirty.get());
+    }
+}
+
+#[test]
 fn arithmetic_exception_matches_java_lang_ancestors() {
     let exception = Value::Exception(ExceptionClass::Arithmetic);
     for ty in [
@@ -2852,4 +2943,56 @@ fn volatile_array_getter_checks_selected_and_triggered_contexts() {
             assert!(cx.arrays.is_empty());
         }
     }
+}
+
+#[test]
+fn external_cipher_factories_use_reset_memory_and_validate_arguments() {
+    use Value::{Object, Short};
+    let program = process(&[0x7a]).unwrap();
+    let dirty = false.into();
+    let mut arrays = Vec::new();
+    let mut objects = Vec::new();
+    let mut engines = Vec::new();
+    let mut pins = Vec::new();
+    let mut cx = program.instance_execution(
+        InstanceFields {
+            slots: &[],
+            arrays: &mut arrays,
+            objects: &mut objects,
+            engines: &mut engines,
+            pins: &mut pins,
+        },
+        &dirty,
+        Default::default(),
+        &mut [],
+        0,
+    );
+    let factory = |token| cipher::Call::resolve(0x8d, 6, token, 0x82, Some(0x81), false).unwrap();
+    let algorithm = cipher::Call::resolve(0x8b, 3, 2, 0x82, Some(0x81), false).unwrap();
+    for (token, args) in [
+        (0, &[Short(13), Short(1)][..]),
+        (2, &[Short(1), Short(1), Short(1)][..]),
+    ] {
+        let Ok(Some(cipher @ Object(_))) = factory(token).invoke(&mut cx, args) else {
+            panic!("external AES CBC factory failed");
+        };
+        assert!(matches!(
+            algorithm.invoke(&mut cx, &[cipher]),
+            Ok(Some(Short(13)))
+        ));
+        assert!(cx.raised.is_none());
+    }
+    assert_eq!(cx.arrays.len(), 2);
+    assert!(cx.arrays.iter().all(|a| a.lifetime == Lifetime::Reset));
+    for (token, args) in [
+        (0, &[Short(13), Short(2)][..]),
+        (0, &[Short(127), Short(1)][..]),
+        (2, &[Short(1), Short(1), Short(-1)][..]),
+        (2, &[Short(1), Short(127), Short(1)][..]),
+    ] {
+        assert!(matches!(factory(token).invoke(&mut cx, args), Ok(None)));
+        assert_eq!(cx.raised.take(), Some(ExceptionClass::Crypto));
+        assert_eq!(cx.reasons[ExceptionClass::Crypto as usize], 3);
+    }
+    assert_eq!((cx.objects.len(), cx.arrays.len()), (2, 2));
 }

@@ -416,6 +416,7 @@ struct ScopedFiles<'a> {
     root: &'a [u8],
     domain: FileAccessDomain,
     sim: bool,
+    mf_link_metadata: bool,
 }
 
 impl<'a> ScopedFiles<'a> {
@@ -445,6 +446,21 @@ impl<'a> ScopedFiles<'a> {
         self.tree.scoped_entry(self.root, dir, fid)
     }
 
+    // SELECT returns the addressed EF's FCP. An ordinary ADF FileView with
+    // full grants on both domains may inspect a link to MF storage. Data
+    // operations still resolve through entry(), as do all administrative views.
+    fn selection_entry(self, dir: &[u8], fid: u16) -> Option<&'a InstalledFile> {
+        self.entry(dir, fid).or_else(|| {
+            if !self.mf_link_metadata || !self.contains_directory(dir) {
+                return None;
+            }
+            let backing = self.tree.backing_entry(dir, fid)?;
+            self.tree
+                .contains_scoped_directory(&[], &backing.aid)
+                .then(|| self.tree.entry(dir, fid))?
+        })
+    }
+
     fn select(self, dir: &[u8], fid: u16) -> Option<(alloc::vec::Vec<u8>, Option<u16>)> {
         if fid == 0x3f00 || fid == 0x7fff {
             let root_fid = if self.root.is_empty() { 0x3f00 } else { 0x7fff };
@@ -456,7 +472,10 @@ impl<'a> ScopedFiles<'a> {
             self.contains_directory(&path).then_some((path, None))
         };
         child(dir)
-            .or_else(|| self.entry(dir, fid).map(|_| (dir.to_vec(), Some(fid))))
+            .or_else(|| {
+                self.selection_entry(dir, fid)
+                    .map(|_| (dir.to_vec(), Some(fid)))
+            })
             .or_else(|| {
                 let parent = dir.get(..dir.len().checked_sub(2)?)?;
                 if !parent.starts_with(self.root) {
@@ -930,6 +949,11 @@ impl Method {
                 root,
                 domain,
                 sim,
+                mf_link_metadata: !admin
+                    && !sim
+                    && !root.is_empty()
+                    && domain == FileAccessDomain::Full
+                    && cx.environment.file_domain(&[], false) == FileAccessDomain::Full,
             })
         });
         let Some(files) = scope else {
@@ -1251,7 +1275,7 @@ impl Method {
                             .ok()
                             .filter(|sfi| (1..=30).contains(sfi))
                             .and_then(|sfi| files.tree.file_by_sfi(path, sfi))
-                            .and_then(|f| files.entry(path, f.fid));
+                            .and_then(|f| files.selection_entry(path, f.fid));
                         (file.map(|f| (path.to_vec(), Some(f.fid))), None)
                     }
                     (Self::SelectFcp, [S(fid), target, S(offset), S(length)]) => (
@@ -1275,7 +1299,7 @@ impl Method {
                 };
                 let in_terminated_subtree = match ef {
                     Some(fid) => files
-                        .entry(&df, fid)
+                        .selection_entry(&df, fid)
                         .is_some_and(|file| files.tree.file_in_terminated_subtree(&df, file)),
                     None => files.tree.directory_in_terminated_subtree(&df),
                 };
@@ -1288,13 +1312,19 @@ impl Method {
                     return Ok(None);
                 }
                 let result = if let Some((target, range)) = output {
-                    let Some(response) = cx.environment.file_control.and_then(|card| {
-                        if sim {
-                            card.gsm_fci(files.tree, &df, ef)
-                        } else {
-                            card.fcp(files.tree, &df, ef)
-                        }
-                    }) else {
+                    let response = match cx.environment.file_control {
+                        Some(card) if sim => card.gsm_fci(files.tree, &df, ef),
+                        Some(card) => card.fcp(files.tree, &df, ef),
+                        // Ordinary UICC EFs need only the profile tree. Directory
+                        // PIN state, BER-TLV capacity and GSM FCI require a card.
+                        None if !sim => ef.and_then(|fid| {
+                            let entry = files.selection_entry(&df, fid)?;
+                            let size = files.tree.content(&df, fid)?.len();
+                            Some(crate::apdu::tlv(0x62, &entry.fcp_parameters(size, None)?))
+                        }),
+                        None => None,
+                    };
+                    let Some(response) = response else {
                         cx.raise_with_reason(exception, 5);
                         return Ok(None);
                     };
@@ -1456,4 +1486,44 @@ impl Method {
             _ => Err(util::UtilError::InvalidArguments),
         }
     }
+}
+
+#[test]
+fn selecting_an_adf_link_for_metadata_does_not_expose_mf_contents() {
+    let mut image = crate::install(include_bytes!(
+        "../../../vesta-testkit/fixtures/tca/8.2.3.17-v3.der"
+    ))
+    .unwrap();
+    let adf = image
+        .directories
+        .iter()
+        .find(|dir| !dir.application.is_empty() && dir.path.len() == 2)
+        .unwrap()
+        .path
+        .clone();
+    let backing = image.files.iter().position(|f| f.aid.is_empty()).unwrap();
+    let link = image.files.iter_mut().find(|f| f.aid == adf).unwrap();
+    link.content_index = backing;
+    let fid = link.fid;
+    let files = ScopedFiles {
+        tree: image.file_tree(),
+        root: &adf,
+        domain: FileAccessDomain::Full,
+        sim: false,
+        mf_link_metadata: true,
+    };
+    assert_eq!(files.select(&adf, fid), Some((adf.clone(), Some(fid))));
+    assert!(files
+        .selection_entry(&[], image.files[backing].fid)
+        .is_none());
+    assert!(files.entry(&adf, fid).is_none());
+    assert_eq!(
+        files.accessible(1, &adf, fid, [0, 0xb0, 0, 0]).err(),
+        Some(NOT_FOUND)
+    );
+    let denied = ScopedFiles {
+        mf_link_metadata: false,
+        ..files
+    };
+    assert_eq!(denied.select(&adf, fid), None);
 }

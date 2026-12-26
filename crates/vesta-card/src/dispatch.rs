@@ -531,7 +531,11 @@ impl Card {
             });
         let app_selection = !proprietary && !applet_cla && c.ins == 0xa4 && c.p1 == 4;
         // JCRE 4.6.2 accepts both exact-name P2 variants and all FCI options.
-        let target = if selection_error.is_none() && app_selection && c.p2 & !0x1c == 0 {
+        let target = if selection_error.is_none()
+            && app_selection
+            && c.p2 & !0x1c == 0
+            && self.card_ara_for(c.data).is_none()
+        {
             enabled.and_then(|p| p.image.applets.iter().position(|a| a.aid() == c.data))
         } else {
             None

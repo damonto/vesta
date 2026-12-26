@@ -9,6 +9,16 @@ An enabled Profile can expose native DF.GSM and separate USIM, ISIM and CSIM app
 | ISIM | Select each ISIM AID and compare EF.IST with its provisioned files. For example, SMS-PP delivery depends on IST service 8 for the selected ISIM. | [ISIM files](../../crates/vesta-card/tests/isim_files.rs) · [SMS](../../crates/vesta-card/tests/isim_sms.rs) |
 | CSIM | Read the service table and check negotiated application operations, segmented downloads and application isolation when sharing a Profile with a USIM. | [NAM procedures](../../crates/vesta-card/tests/csim_nam.rs) |
 
+## Directory PIN status in SAIP v2
+
+Some v2 packages encode the complete C6 status template in place of the key list. Vesta validates the template and builds the status bitmap from the current PIN state on SELECT.
+
+A second v2 compatibility case covers a USIM list copied to both DF.TELECOM and a generic DF under MF. When the list consists of local PIN2 (`81`) followed by the MF list including PIN1 (`01`), Vesta omits the copied PIN2 from those directory templates if they have no local PIN context. The USIM must have its own PIN definition, and the two copies under MF must belong to distinct physical directories. Links inherit the target’s list and cannot establish a second copy. Access rules and verification state remain scoped to the original directories under [ETSI TS 102 221 §9.4.3](https://www.etsi.org/deliver/etsi_ts/102200_102299/102221/18.04.00_60/ts_102221v180400p.pdf#page=75). The [PIN status tests](../../crates/vesta-card/tests/pin_status.rs) check that VERIFY returns `6A88` outside the USIM and SAIP v3 still rejects the missing definition.
+
+## Linked elementary files in SAIP v2
+
+Some older encoders include `proprietaryEFInfo` (`A5`) before `linkPath` (`C7`). Vesta accepts an empty `A5` or a single one-byte `C0` field with only the two high bits available. The linked EF inherits both flags from its backing file. A reversed pair, duplicate fields and reserved flag bits fail admission. SAIP v3 rejects `A5` on a linked EF. [Generic file tests](../../crates/vesta-profile/tests/ts48.rs)
+
 ## USIM identity for 5G NSWO
 
 GET IDENTITY in the 5G NSWO context (`80 78 00 02 00`) requires the selected USIM, its PIN access conditions and EF.UST services 124, 125 and 142. Service 130 selects a non-IMSI SUPI. [TS 31.102 §§5.3.48 and 7.5](https://www.etsi.org/deliver/etsi_ts/131100_131199/131102/17.18.00_60/ts_131102v171800p.pdf) and [TS 33.501 §S.3.2, step 3](https://www.3gpp.org/ftp/Specs/archive/33_series/33.501/33501-h90.zip) allow both subscription types.

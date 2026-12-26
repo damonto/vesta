@@ -369,6 +369,29 @@ fn load_hash_is_checked_before_linking() {
 }
 
 #[test]
+fn first_domain_can_only_name_itself_as_a_personalized_parent() {
+    let base = include_bytes!("../../vesta-testkit/fixtures/tca/csim-v2.der");
+    let (prefix, end) = base.split_at(base.len() - 10);
+    // Add the first PE-SecurityDomain with an explicit extraditeSecurityDomainAID.
+    let package = |parent, state| {
+        let domain = [
+            0xa6, 43, 0xa0, 3, 0x81, 1, 43, 0xa1, 36, 0x4f, 5, 0xa0, 0, 0, 0, 1, 0x4f, 5, 0xa0, 0,
+            0, 0, 2, 0x4f, 5, 0xa0, 0, 0, 0, 3, 0x4f, 5, 0xa0, 0, 0, 0, parent, 0x82, 1, 0x80,
+            0x83, 1, state, 0xc9, 0,
+        ];
+        [prefix, &domain, end].concat()
+    };
+    let image = install(&package(3, 15)).unwrap();
+    let issuer = image.security_domains().next().unwrap();
+    assert_eq!(issuer.parent, Some(issuer.aid));
+    assert_eq!(install(&package(4, 15)).err(), Some(Error::Conflict));
+    assert_eq!(
+        install(&package(3, 7)).err(),
+        Some(Error::DomainNotPersonalized)
+    );
+}
+
+#[test]
 fn default_application_domain_requires_personalization() {
     let mut package = include_bytes!("../../vesta-testkit/fixtures/tca/8.2.7.1-v3.der").to_vec();
     let state = [0x82, 3, 0x82, 0xdc, 0, 0x83, 1, 15];
@@ -890,6 +913,34 @@ fn application_reports_unavailable_runtime_and_library_with_its_pe_id() {
             }
         }
     }
+}
+
+#[test]
+fn native_ara_ff_parameter_requires_valid_store_data() {
+    let base = fixture("2.1_NoBERTLV");
+    let (prefix, end) = base.split_at(base.len() - 9);
+    let mut pe = include_bytes!("../../vesta-testkit/fixtures/ara-store-data.der").to_vec();
+    assert_eq!(&pe[48..51], &[0xc9, 0, 0x30]);
+    pe[49] = 1;
+    pe.insert(50, 0xff);
+    for n in [1, 10, 12] {
+        pe[n] += 1;
+    }
+    let replay = |pe: &[u8]| install(&[prefix, pe, end].concat());
+    let expected = include_bytes!("../../vesta-testkit/fixtures/ara-policy.ber");
+    assert_eq!(replay(&pe).unwrap().ara.unwrap().all(), &expected[3..]);
+    let last = pe
+        .windows(4)
+        .position(|w| w == [0x80, 0xe2, 0x90, 1])
+        .unwrap();
+    pe[last + 3] = 0;
+    assert_eq!(replay(&pe).err(), Some(Error::Encoding));
+    let removed = pe.len() - 51;
+    pe.truncate(51);
+    for n in [1, 10, 12] {
+        pe[n] -= removed as u8;
+    }
+    assert_eq!(replay(&pe).err(), Some(Error::Unsupported));
 }
 
 #[test]
@@ -3609,6 +3660,15 @@ fn generic_file_attributes_respect_the_file_type() {
         (0x41, &[0x80, 1, 4, 0xc6, 1, 1][..]),
         (0x41, &[0x80, 2, 0, 4]),
         (0x41, &[0xc7, 2, 0x2f, 5, 0xa5, 0]),
+        (0x41, &[0xc7, 2, 0x2f, 5, 0xa5, 3, 0xc0, 1, 0x40]),
+        (0x41, &[0xa5, 0, 0xa5, 0, 0xc7, 2, 0x2f, 5]),
+        (0x41, &[0xa5, 2, 0xc0, 0, 0xc7, 2, 0x2f, 5]),
+        (0x41, &[0xa5, 3, 0xc0, 1, 1, 0xc7, 2, 0x2f, 5]),
+        (0x41, &[0xa5, 3, 0xc1, 1, 0, 0xc7, 2, 0x2f, 5]),
+        (0x41, &[0xc7, 2, 0x2f, 5, 0xa5, 3, 0xc0, 1, 1]),
+        (0x41, &[0xc7, 2, 0x2f, 5, 0xa5, 3, 0xc1, 1, 0]),
+        (0x41, &[0xc7, 2, 0x2f, 5, 0xa5, 6, 0xc0, 1, 0, 0xc0, 1, 0]),
+        (0x41, &[0xc7, 2, 0x2f, 5, 0x80, 1, 4]),
         (0x78, &[0xc6, 1, 1, 0x80, 1, 4]),
         (0x78, &[0xc6, 1, 1, 0x88, 0]),
         (0x78, &[0xc6, 1, 1, 0xc6, 1, 1]),
@@ -3617,6 +3677,29 @@ fn generic_file_attributes_respect_the_file_type() {
     ] {
         let upp = package(&[kind, 0x21], extras);
         assert_eq!(install(&upp).err(), Some(Error::Encoding));
+    }
+    // A v2 linked EF may include an empty placeholder or repeat file
+    // details before linkPath. Neither form can override EF.PL's flags.
+    for details in [
+        &[0xa5, 0][..],
+        &[0xa5, 3, 0xc0, 1, 0x40],
+        &[0xa5, 3, 0xc0, 1, 0x80],
+    ] {
+        let mut link = package(&[0x41, 0x21], &[details, &[0xc7, 2, 0x2f, 5]].concat());
+        let image = install(&link).unwrap();
+        let source = image.entry(&[], 0x2f05).unwrap();
+        let linked = image.entry(&[], 0x2f71).unwrap();
+        assert_eq!(
+            image.content_id(&[], linked.fid),
+            image.content_id(&[], source.fid)
+        );
+        assert_eq!(linked.high_update_activity, source.high_update_activity);
+        assert_eq!(
+            linked.accessible_when_deactivated,
+            source.accessible_when_deactivated
+        );
+        link[5] = 3; // SAIP v3 still forbids proprietaryEFInfo on a linked EF.
+        assert_eq!(install(&link).err(), Some(Error::Encoding));
     }
     // EF.PL already has SFI 5 under MF. Its FID differs from the GFM EF's.
     let duplicate = package(&[0x41, 0x21], &[0x80, 1, 4, 0x88, 1, 5 << 3]);
@@ -5147,6 +5230,91 @@ fn toolkit_tar_admission_checks_applets_native_recipients_and_gp_installs() {
 }
 
 #[test]
+#[ignore = "requires the controlled formatted broadcast order"]
+fn toolkit_instance_tar_survives_gp_replay_and_event_restore() {
+    use vesta_profile::{
+        install_with_entropy, restore_with_gp_records, ApduTransport, ToolkitEvent,
+    };
+
+    // Install another instance of FormattedBroadcast with MSL 0x16 and a
+    // variable provider field starting at byte 13 of its instance AID.
+    fn record(provider: &[u8], tars: &[u8]) -> Vec<u8> {
+        let mut body = b"\x4f\x05\xf0VEST\x4f\x06\xf0VEST\x01".to_vec();
+        body.extend([0x4f, 12 + provider.len() as u8]);
+        body.extend(b"\xf0VEST\x01abcdef");
+        body.extend(provider);
+        body.extend(b"\x4f\x06\xf0VEST\xd0\x82\x01\x00\xc9\x00");
+        let n = tars.len() as u8;
+        body.extend([0xea, 12 + n, 0x80, 10 + n, 0x10, 0, 0, 0, 0, 2, 1, 0x16, n]);
+        body.extend(tars);
+        body.push(0);
+        let size = body.len() as u8;
+        let mut record = vec![0xa2, size + 2, 0x30, size];
+        record.extend(body);
+        record
+    }
+
+    let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
+    let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-FORMATTED-BROADCAST.der"))
+        .unwrap();
+    let transport = ApduTransport::T0;
+    let mut image = install_with_entropy(&upp, transport, |_| unreachable!()).unwrap();
+    let register = [0x80, 0x42, 0, 0];
+    // The original third instance has a short AID and no explicit TAR.
+    assert_eq!(image.applets[2].process(&register, false), Err(0x6f12));
+    for provider in [b"ABC".as_slice(), b"DEF!"] {
+        image
+            .apply_gp_record(&record(provider, &[]), transport)
+            .unwrap();
+        let app = image.applets.last().unwrap();
+        assert_eq!(app.process(&register, false), Ok(vec![]));
+        assert!(app.subscribes_to(ToolkitEvent::FormattedSmsPpEnv));
+    }
+    // A distinct AID cannot claim a derived TAR, even with an explicit list.
+    for conflict in [record(b"DEF?", &[]), record(b"GHI", b"ABC")] {
+        assert_eq!(
+            image.apply_gp_record(&conflict, transport),
+            Err(Error::Encoding)
+        );
+    }
+    assert_eq!(image.pending_gp_records().len(), 2);
+    // An explicit list replaces the default, so byte 16 may distinguish AIDs.
+    image
+        .apply_gp_record(&record(b"DEF?", b"GHI"), transport)
+        .unwrap();
+    let instances = image
+        .applets
+        .iter()
+        .map(|app| (app.aid().to_vec(), app.modified_fields().unwrap()))
+        .collect();
+    let packages = image
+        .modified_package_fields()
+        .map(|(aid, data)| (aid.to_vec(), data))
+        .collect();
+    let restored = restore_with_gp_records(
+        &upp,
+        transport,
+        |_| unreachable!(),
+        &instances,
+        &packages,
+        image.pending_gp_records(),
+    )
+    .unwrap();
+    assert_eq!(restored.applets.len(), 6);
+    for (app, tar) in restored.applets[3..]
+        .iter()
+        .zip([*b"ABC", *b"DEF", *b"GHI"])
+    {
+        assert_eq!(app.toolkit_addresses(), &[tar]);
+        assert_eq!(app.toolkit_minimum_spi(), 0x16);
+        assert_eq!(
+            app.subscribes_to(ToolkitEvent::FormattedSmsPpEnv),
+            tar != *b"GHI"
+        );
+    }
+}
+
+#[test]
 fn sim_registry_initializes_tca_menu_from_the_install_method() {
     for upp in [
         include_bytes!("../../vesta-testkit/fixtures/tca/8.2.7.16-v2.der").as_slice(),
@@ -5945,4 +6113,42 @@ fn initialized_sha2_uses_full_intermediate_words_even_for_truncated_output() {
         sha512.map(u64::to_be_bytes).concat(),
         &Sha512::digest([0; 130]),
     );
+}
+
+#[test]
+fn ara_master_can_be_a_cap_instance_but_cannot_also_be_native() {
+    use vesta_profile::ARA_M_AID;
+    let base = fixture("2.1_NoBERTLV");
+    let (prefix, end) = base.split_at(base.len() - 9);
+    let mut cap =
+        include_bytes!("../../vesta-testkit/fixtures/javacard/gp-application.der").to_vec();
+    let instances = cap.len() - 44;
+    assert_eq!(&cap[instances..instances + 4], &[0xa2, 42, 0x30, 40]);
+    let aid = instances + 4 + 7 + 8;
+    assert_eq!(&cap[aid..aid + 2], &[0x4f, 7]);
+    cap.splice(aid + 2..aid + 9, ARA_M_AID.iter().copied());
+    for index in [aid + 1, instances + 1, instances + 3] {
+        cap[index] += 2;
+    }
+    let length = (cap.len() - 4) as u16;
+    cap[2..4].copy_from_slice(&length.to_be_bytes());
+    let image = install(&[prefix, &cap, end].concat()).unwrap();
+    assert_eq!(image.applets[0].aid(), ARA_M_AID);
+    assert!(image.ara.is_none());
+    assert_eq!(image.native_application_state(ARA_M_AID), None);
+
+    let mut native = include_bytes!("../../vesta-testkit/fixtures/ara-store-data.der").to_vec();
+    // Use a distinct PE number so only the instance AIDs collide.
+    assert_eq!(&native[6..9], &[0x81, 1, 42]);
+    native[8] = 43;
+    assert!(install(&[prefix, &native, end].concat())
+        .unwrap()
+        .ara
+        .is_some());
+    for (first, second) in [(&cap, &native), (&native, &cap)] {
+        assert_eq!(
+            install(&[prefix, first, second, end].concat()).err(),
+            Some(Error::Conflict)
+        );
+    }
 }

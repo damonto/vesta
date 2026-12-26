@@ -18,6 +18,11 @@ pub use structure::CreatedFile;
 pub(crate) use structure::{EntryState, StructurePlan, StructureUndo};
 use zeroize::Zeroize;
 
+/// Identifiers unavailable to a new EF or DF in the live file tree.
+pub(crate) fn reserved_create_fid(fid: u16) -> bool {
+    matches!(fid, 0x3f00 | 0x3fff | 0x7fff | 0xffff)
+}
+
 #[derive(Clone)]
 pub struct Directory {
     pub(super) entry_state: EntryState,
@@ -25,7 +30,7 @@ pub struct Directory {
     pub path: Vec<u8>,
     pub application: Vec<u8>,
     pub references: Vec<u8>,
-    /// Encoded usage qualifier and key reference objects from an administrative CREATE.
+    /// Encoded usage qualifier and key reference objects supplied in a full PIN status template.
     pub pin_objects: Option<Vec<u8>>,
     /// Identification of the Profile Element that created this directory.
     pub identification: u16,
@@ -206,6 +211,37 @@ struct InstallFileState {
 }
 
 impl InstalledFile {
+    /// TS 102 221 §11.1.1.4 EF parameters inside the 62 template. The caller
+    /// supplies the backing content size and, for BER-TLV files, the A5 value
+    /// reflecting the card's live reservations and available space.
+    pub fn fcp_parameters(&self, size: usize, properties: Option<&[u8]>) -> Option<Vec<u8>> {
+        use crate::apdu::{put, tlv};
+        if self.is_ber() != properties.is_some() {
+            return None;
+        }
+        let mut out = if let FileDescriptor::Record([kind, coding, hi, lo]) = self.descriptor {
+            let n = usize::from(u16::from_be_bytes([hi, lo]));
+            if n == 0 || !size.is_multiple_of(n) {
+                return None;
+            }
+            let count = u8::try_from(size / n).ok()?;
+            tlv(0x82, &[kind, coding, hi, lo, count])
+        } else {
+            tlv(0x82, &self.descriptor)
+        };
+        put(&mut out, 0x83, &self.fid.to_be_bytes());
+        if let Some(props) = properties {
+            put(&mut out, 0xa5, props);
+        }
+        put(&mut out, 0x8a, &[self.life_cycle]);
+        if let Some((tag, value)) = self.security_attributes() {
+            put(&mut out, tag, value);
+        }
+        put(&mut out, 0x80, &u16::try_from(size).ok()?.to_be_bytes());
+        put(&mut out, 0x88, self.sfi.map(|id| id << 3).as_slice());
+        Some(out)
+    }
+
     fn check_resize_len(&self, len: usize) -> Result<()> {
         if len > usize::from(u16::MAX) {
             return Err(Error::Limit);

@@ -2,6 +2,8 @@
 *.log
 __pycache__/
 *.pyc
+.tmp
+.vesta-repro
 
 # Unnecessary files
 docs/design/audits

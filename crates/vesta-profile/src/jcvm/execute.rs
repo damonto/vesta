@@ -672,66 +672,8 @@ impl Program {
                     }
                 }
                 Op::StaticField { index, ty, write } => {
-                    let field = cx.environment.statics.get(index).ok_or(FAULT)?;
                     let value = if write { Some(pop()?) } else { None };
-                    if ty == FieldType::Aid && self.interfaces.static_aids.contains(index) {
-                        if let Some(result) =
-                            aid::access_static(cx, &self.interfaces, index, value)?
-                        {
-                            stack.push(result);
-                        }
-                    } else if ty.reference() && value.is_some_and(|v| cx.restricted_reference(v)) {
-                        cx.raised = Some(ExceptionClass::Security);
-                    } else if let (Some(kind), Some(Value::Array(local, actual))) =
-                        (ty.array_kind(), value)
-                    {
-                        if kind != actual
-                            || !cx
-                                .arrays
-                                .get(local)
-                                .ok_or(FAULT)?
-                                .matches_package_field(ty, &self.interfaces)
-                        {
-                            return Err(FAULT);
-                        }
-                        let word = if local < self.interfaces.static_arrays.len() {
-                            Some(i16::try_from(local + 1).map_err(|_| FAULT)?)
-                        } else {
-                            cx.publish_array(local)?
-                        };
-                        if let Some(word) = word {
-                            if field.get() != word
-                                && cx.record_static_write(&[(index, field.get())])
-                            {
-                                field.set(word);
-                            }
-                        }
-                    } else if !write && ty.array_kind().is_some() && field.get() < 0 {
-                        stack.extend(cx.import_array(field.get(), ty.array_kind().ok_or(FAULT)?)?);
-                    } else if let Some(value) = value {
-                        let value = if ty.reference() {
-                            let (actual, word) =
-                                value.persistent_reference(cx.pins).ok_or(FAULT)?;
-                            if word != 0 && actual != ty
-                                || ty.array_kind().is_some()
-                                    && !self.interfaces.valid_static_array(ty, word)
-                            {
-                                return Err(FAULT);
-                            }
-                            word
-                        } else if ty.byte() {
-                            i16::from(value.short()? as i8)
-                        } else {
-                            value.short()?
-                        };
-                        if field.get() != value && cx.record_static_write(&[(index, field.get())]) {
-                            field.set(value);
-                        }
-                    } else if ty.reference() {
-                        stack.push(Value::from_reference(ty, field.get()).ok_or(FAULT)?);
-                    } else {
-                        stack.push(Value::Short(field.get()));
-                    }
+                    stack.extend(cx.static_field(&self.interfaces, index, ty, value)?);
                 }
                 Op::Field {
                     declared_here: _,
@@ -756,143 +698,26 @@ impl Program {
                     } else {
                         pop()?
                     };
-                    let fields = match (owner, receiver) {
-                        (MethodType::This, Value::This) => Some(cx.fields),
+                    let valid = match (owner, receiver) {
+                        (MethodType::This, Value::This) => true,
                         // Provider field slots use the original client's receiver.
-                        (MethodType::Object, Value::Object(id))
-                            if Some(receiver) == entry_receiver =>
-                        {
-                            cx.objects.get(id).map(|o| o.fields.as_slice())
-                        }
-                        (MethodType::Helper(class), Value::Object(id))
+                        (MethodType::Object, Value::Object(_)) => Some(receiver) == entry_receiver,
+                        (MethodType::Helper(_), Value::Object(_))
                             if cx.library_class_refs.is_some() =>
                         {
-                            cx.objects
-                                .get(id)
-                                .filter(|_| {
-                                    cx.accepts_frame_type(MethodType::Helper(class), receiver)
-                                })
-                                .map(|o| o.fields.as_slice())
+                            cx.accepts_frame_type(owner, receiver)
                         }
                         (MethodType::Helper(class), Value::Object(id)) => cx
                             .objects
                             .get(id)
-                            .filter(|o| {
-                                o.class.is_some_and(|actual| {
-                                    self.interfaces.is_subclass(actual, class)
-                                })
-                            })
-                            .map(|o| o.fields.as_slice()),
-                        _ => None,
-                    }
-                    .ok_or(FAULT)?;
-                    let shared = match receiver {
-                        Value::Object(local) => cx.objects[local].package_id.as_deref().copied(),
-                        _ => None,
+                            .and_then(|o| o.class)
+                            .is_some_and(|actual| self.interfaces.is_subclass(actual, class)),
+                        _ => false,
                     };
-                    if let Some(id) = shared {
-                        stack.extend(cx.package_object_field(id, index, ty, value)?);
-                    } else {
-                        let slot = fields.get(index).ok_or(FAULT)?;
-                        match value {
-                            Some(value) if ty.reference() && cx.restricted_reference(value) => {
-                                cx.raised = Some(ExceptionClass::Security)
-                            }
-                            Some(v) => {
-                                let mut low = None;
-                                let word = if ty == FieldType::Int {
-                                    let [a, b, c, d] = v.integer()?.to_be_bytes();
-                                    low = Some((
-                                        fields.get(index + 1).ok_or(FAULT)?,
-                                        i16::from_be_bytes([c, d]),
-                                    ));
-                                    i16::from_be_bytes([a, b])
-                                } else if ty.reference() {
-                                    let (actual, index) =
-                                        v.persistent_reference(cx.pins).ok_or(FAULT)?;
-                                    if let FieldType::Interface(iface) = ty {
-                                        if !cx.accepts(MethodType::Interface(iface), v) {
-                                            return Err(FAULT);
-                                        }
-                                    }
-                                    if matches!(ty, FieldType::Object | FieldType::Interface(_)) {
-                                        pack_object(actual, index).ok_or(FAULT)?
-                                    } else if actual == FieldType::Object
-                                        && (ty.engine_type().is_some_and(|t| cx.accepts(t, v))
-                                            || (ty == FieldType::Aid
-                                                && cx.accepts(MethodType::Aid, v))
-                                            || (matches!(ty, FieldType::Pin | FieldType::OwnerPin)
-                                                && cx.accepts(MethodType::OwnerPin, v)))
-                                    {
-                                        -index
-                                    } else if let FieldType::Helper(class) = ty {
-                                        if !cx.accepts(MethodType::Helper(class), v) {
-                                            return Err(FAULT);
-                                        }
-                                        if actual == FieldType::Digest {
-                                            -index
-                                        } else {
-                                            index
-                                        }
-                                    } else if index == 0
-                                        || matches!(ty, FieldType::TypedArray(id) if cx.accepts(MethodType::TypedArray(id), v))
-                                        || ty == actual
-                                        || (ty == FieldType::This && v == Value::This)
-                                        || (ty == FieldType::Pin && actual.is_pin())
-                                        || (ty == FieldType::ExtendedPin
-                                            && actual == FieldType::PredecrementPin)
-                                    {
-                                        index
-                                    } else {
-                                        return Err(FAULT);
-                                    }
-                                } else if ty.byte() {
-                                    v.short()? as i8 as i16
-                                } else {
-                                    v.short()?
-                                };
-                                let journaled = match &mut cx.delegated {
-                                    Some(call) => call.record(
-                                        cx.environment.current,
-                                        receiver,
-                                        index,
-                                        slot.get(),
-                                        low.map(|(slot, _)| slot.get()),
-                                        cx.dirty.get(),
-                                    )?,
-                                    None => true,
-                                };
-                                if journaled {
-                                    slot.set(word);
-                                    if let Some((slot, word)) = low {
-                                        slot.set(word);
-                                    }
-                                    cx.dirty.set(true);
-                                } else {
-                                    cx.raise_with_reason(ExceptionClass::Transaction, 3);
-                                }
-                            }
-                            None if ty == FieldType::Int => {
-                                let [a, b] = slot.get().to_be_bytes();
-                                let [c, d] =
-                                    fields.get(index + 1).ok_or(FAULT)?.get().to_be_bytes();
-                                stack.push(Value::Int(i32::from_be_bytes([a, b, c, d])));
-                            }
-                            None if ty.reference() => {
-                                let (actual, word) =
-                                    effective_field(ty, slot.get()).ok_or(FAULT)?;
-                                stack.push(Value::from_reference(actual, word).ok_or(FAULT)?);
-                            }
-                            None => {
-                                let v = slot.get();
-                                stack.push(Value::Short(if ty.byte() {
-                                    v as i8 as i16
-                                } else {
-                                    v
-                                }));
-                            }
-                        }
+                    if !valid {
+                        return Err(FAULT);
                     }
+                    stack.extend(cx.instance_field(receiver, index, ty, value)?);
                 }
                 Op::TypeCheck {
                     target,
@@ -1736,12 +1561,7 @@ impl Program {
                     });
                     stack.push(Value::Short(i16::from(registered)));
                 }
-                Op::UiccVolatileArray
-                    if cx.installing
-                        || cx.environment.volatile_array_contexts
-                            & (1_u64 << cx.environment.current)
-                            == 0 =>
-                {
+                Op::UiccVolatileArray if !cx.can_use_volatile_array() => {
                     cx.raised = Some(ExceptionClass::Security);
                 }
                 Op::UiccVolatileArray => {
