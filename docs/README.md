@@ -1,31 +1,29 @@
 # Vesta documentation
 
-Start with the [Linux quickstart](../README.md#build-and-run) to build Vesta and create a card. Use the guides below when you need to configure a test, trace a command or interpret a result.
+New to Vesta? Start with the [quick start](../README.md#quick-start).
 
-## Run a lab
+## Use Vesta
 
 | Task | Guide |
 | --- | --- |
-| Connect a Linux client to the reader | [USB/IP attachment and PC/SC setup](../crates/vesta-ccid/README.md) |
-| Personalize a card or configure download credentials | [Card and server configuration](configuration.md) · [Public test identity](references/gsma/README.md#ccid-test-identity) |
-| Install, enable and reopen a test profile using an independent LPA | [Linux interoperability walkthroughs and results](design/interoperability.md) |
-| Load access rules or configure a secured eCAT session | [ARA-M access rules](design/ara-m.md) · [eCAT sessions](design/ecat.md) |
-| Install an EUM-signed simulator release | [Linux OS update manager](design/os-update.md) |
+| Install a release, build from source or capture debug logs | [Run Vesta on Linux](running.md) |
+| Attach the reader and connect an LPA | [Linux reader setup](reader.md) |
+| Set card options, download credentials or server trust | [Card configuration](configuration.md) |
+| Download and enable a test profile | [Controlled download walkthrough](design/interoperability.md#controlled-download) |
+| Configure access rules, eCAT or simulator updates | [Access rules](design/ara-m.md) · [eCAT](design/ecat.md) · [OS updates](design/os-update.md) |
 
-## Understand the implementation
+## Develop and test
 
-| Question | Guide |
+- [Contributing](../CONTRIBUTING.md): code entry points, implementation conventions and required checks.
+- [Testing](development/testing.md): public fixtures and single-card benchmarks.
+- [CI and releases](development/releases.md): automated checks and publishing builds.
+
+## Implementation and coverage
+
+| Topic | References |
 | --- | --- |
-| How does a terminal command reach the card and its persistent state? | [Architecture](design/architecture.md) · [Crate entry points](../CONTRIBUTING.md#where-to-make-changes) |
-| What happens on power-up, reset or profile switching? | [Card interface](design/card-api.md) |
-| How does the card authenticate a server and install a profile? | [Profile download](design/profile-download.md) |
-| How are CAP packages installed and applets executed? | [Profile crate](../crates/vesta-profile/README.md) · [Java Card runtime](design/java-card.md) |
-
-## Check coverage against a specification
-
-- [Standards and editions](standards.md) identifies the project baselines and test profiles.
-- [SGP.23 card sequences](design/sgp23-card-cases.md) and [Annex K installation results](design/tca-annex-k.md) describe the cases exercised and known discrepancies.
-- [SIM application coverage](design/sim-coverage.md) maps subscription services to their implementations and tests.
-- [VM opcodes](design/jcvm-3.0.5-opcodes.md) and the [Java Card API inventory](design/jcvm-api-coverage.md) provide instruction- and method-level coverage.
-
-For the checks required when changing the implementation, see the [contributor guide](../CONTRIBUTING.md#verification).
+| Architecture and card behavior | [Architecture](design/architecture.md) · [Card interface](design/card-api.md) |
+| Profile installation and RSP | [Profile download](design/profile-download.md) · [RSP editions](design/rsp-editions.md) · [Profile crate](../crates/vesta-profile/README.md) |
+| Java Card | [Runtime](design/java-card.md) · [Opcode coverage](design/jcvm-3.0.5-opcodes.md) · [API coverage](design/jcvm-api-coverage.md) |
+| Protocol and application coverage | [Interoperability results](design/interoperability.md#recorded-results) · [SGP.23](design/sgp23-card-cases.md) · [Annex K](design/tca-annex-k.md) · [SIM applications](design/sim-coverage.md) |
+| Specifications and test data | [Standards and editions](standards.md) · [Public test identity](references/gsma/README.md#ccid-test-identity) |

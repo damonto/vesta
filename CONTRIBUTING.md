@@ -42,7 +42,17 @@ cargo test --locked --workspace --no-default-features --features rsp-v3
 
 Additional checks depend on the change.
 
-- For installation, persistence, or cross-component behavior, create an isolated lab directory using the [public fixture instructions](README.md#run-all-tests-with-public-fixtures). Set `VESTA_TEST_LAB` and `VESTA_TS48_DER`, then run `cargo test --locked --workspace -- --include-ignored`. Repeat with `--no-default-features --features rsp-v3` before the test argument separator. Report which tests ran and which were skipped.
+- For installation, persistence, or cross-component behavior, create an isolated lab directory using the [public fixture instructions](docs/development/testing.md#run-all-tests-with-public-fixtures). Set `VESTA_TEST_LAB` and `VESTA_TS48_DER`, then run `cargo test --locked --workspace -- --include-ignored`. Repeat with `--no-default-features --features rsp-v3` before the test argument separator. Report which tests ran and which were skipped.
 - For the card kernel, profile implementation, or their dependencies, check the embedded target on nightly with `rust-src` installed. Run `cargo +nightly check --locked -Zbuild-std=core,alloc --target thumbv6m-none-eabi -p vesta-card -p vesta-profile -p vesta-aka -p vesta-scp -p vesta-rsp --no-default-features --features rsp-v2,vesta-scp/scp81` and repeat with `rsp-v3,vesta-scp/scp81`.
 - For public API or rustdoc changes, run `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps`. Repeat for the v3 edition. For Markdown-only changes, verify the affected paths, anchors, and commands.
 - For changes affecting a reader connection, select the applicable Linux USB/IP, PC/SC, or LPA scenario from the [interoperability record](docs/design/interoperability.md) and report which layers you verified.
+
+## Documentation conventions
+
+Write for one reader and task at a time. Keep the README focused on the project's purpose, a first run and links to the next steps.
+
+- Put setup and operation in user guides under `docs/`. Include prerequisites, commands, expected results and relevant limitations.
+- Put test procedures and release maintenance in `docs/development/`. Keep required contributor checks in this guide.
+- Put protocol behavior, implementation decisions and coverage evidence in `docs/design/`; keep crate interfaces and source entry points in crate READMEs or rustdoc.
+- Give each procedure one home and link to it. When moving content, update incoming links and heading anchors. Add new guides to the documentation index.
+- Document changes in the page that owns the behavior. Keep change history in commits and releases rather than appending implementation notes to the README or configuration tables.

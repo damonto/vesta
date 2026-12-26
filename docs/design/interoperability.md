@@ -22,7 +22,7 @@ An independent EAP-SIM peer completed full authentication with the TS.48 USIM, v
 
 ## Controlled download
 
-Build the host as described in the [workspace README](../../README.md). Choose an unused lab path for fixture preparation and use the same path throughout the examples. Use pySim with its osmo-smdpp dependencies and a version supporting `--smdp-address`. Run the server in the lab directory so it can find `smdpp-data`.
+Build the host as described in the [source build instructions](../running.md#build-from-source). Choose an unused lab path for fixture preparation and use the same path throughout the examples. Use pySim with its osmo-smdpp dependencies and a version supporting `--smdp-address`. Run the server in the lab directory so it can find `smdpp-data`.
 
 ```sh
 lab=/tmp/vesta-lab
@@ -39,7 +39,7 @@ target/debug/vesta serve "$lab/card.db" --listen-address 127.0.0.1:3240 \
   --identity-dir "$lab/identity" --smdp-address 127.0.0.1:18443
 ```
 
-Attach the exported reader, then run the following from the repository root. Set `lab` to the prepared lab directory in this terminal. The wrapper starts the client with an isolated PC/SC instance. [Linux reader setup](../../crates/vesta-ccid/README.md)
+Attach the exported reader, then run the following from the repository root. Set `lab` to the prepared lab directory in this terminal. The wrapper starts the client with an isolated PC/SC instance. [Linux reader setup](../reader.md)
 
 ```sh
 python3 crates/vesta-ccid/tools/pcsc-client.py python3 crates/vesta-testkit/tools/lpac-https.py \

@@ -111,7 +111,7 @@ In §§8.2.4.13–15 and 8.2.4.20 the published v3 packages assign identifier 13
 
 For §8.2.3.32, the [v3 file trace](../../crates/vesta-testkit/fixtures/tca/8.2.3.32-v3.apdus) expects SFI 1 (`88 01 08`) when selecting EF.PWS_SNPN under DF.SNPN, following the template in §9.5.13.
 
-From the repository root, use the [public fixture setup](../../README.md#run-all-tests-with-public-fixtures) to create `$lab_parent/lab`. Run both targeted tests without a reader.
+From the repository root, use the [public fixture setup](../development/testing.md#run-all-tests-with-public-fixtures) to create `$lab_parent/lab`. Run both targeted tests without a reader.
 
 ```sh
 VESTA_TEST_LAB="$lab_parent/lab" cargo test --locked -p vesta-host rsp::bpp_failures::annex_k:: -- --ignored

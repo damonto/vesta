@@ -88,7 +88,7 @@ python3 crates/vesta-testkit/tools/test_sgp23_sequences.py
 python3 crates/vesta-testkit/tools/check-sgp23-sequences.py --report "$work/plan.tsv"
 ```
 
-To execute the [automated subset](../../crates/vesta-testkit/tools/sgp23_sequences.py), use Linux with pySim including RSP v3 support, its osmo-smdpp dependencies, cryptography and pyscard installed. The recorded run used pySim revision `aa5048dd4e9370f1524099bf750d372ac9b601b5`. Prepare the [public fixtures](../../README.md#run-all-tests-with-public-fixtures) in an isolated directory. The client connects directly to the loopback USB/IP CCID reader, so it needs local sockets and no kernel USB/IP attachment. The runner records the binary SHA-256 in the TSV and rejects a changed digest at the end.
+To execute the [automated subset](../../crates/vesta-testkit/tools/sgp23_sequences.py), use Linux with pySim including RSP v3 support, its osmo-smdpp dependencies, cryptography and pyscard installed. The recorded run used pySim revision `aa5048dd4e9370f1524099bf750d372ac9b601b5`. Prepare the [public fixtures](../development/testing.md#run-all-tests-with-public-fixtures) in an isolated directory. The client connects directly to the loopback USB/IP CCID reader, so it needs local sockets and no kernel USB/IP attachment. The runner records the binary SHA-256 in the TSV and rejects a changed digest at the end.
 
 ```sh
 work=$(mktemp -d)

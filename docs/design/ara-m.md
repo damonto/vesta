@@ -25,7 +25,7 @@ target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
 
 The [OMAPI example](../../crates/vesta-testkit/fixtures/ara-omapi-policy.ber) contains one rule. Its reference (E1) pairs the [Echo applet](java-card.md) AID `F0564553540101` (4F) with an illustrative 32-byte application signing certificate digest, `00 01 … 1F` (C1). Its access rule (E3) permits APDU access (D0 = 01). For an actual application, use the target applet's AID and the SHA-256 digest of the APK signing certificate. The device's access control enforcer reads the policy and checks access. The [carrier privilege example](../../crates/vesta-testkit/fixtures/ara-policy.ber) uses DB for Android carrier permissions. [Android OMAPI access rules](https://android.googlesource.com/platform/system/secure_element/+/refs/heads/android17-qpr2-release/omapi/README.md)
 
-Attach the exported reader using the [Linux USB/IP instructions](../../crates/vesta-ccid/README.md). Run the following in another terminal. The checker negotiates SEAC 1.1, reads the FF40 object across multiple pages, compares it byte for byte with the file and checks that two DF20 refresh tags match.
+Attach the exported reader using the [Linux USB/IP instructions](../reader.md). Run the following in another terminal. The checker negotiates SEAC 1.1, reads the FF40 object across multiple pages, compares it byte for byte with the file and checks that two DF20 refresh tags match.
 
 ```sh
 python3 crates/vesta-testkit/tools/check-ara.py crates/vesta-testkit/fixtures/ara-omapi-policy.ber --page-size 12

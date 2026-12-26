@@ -8,7 +8,7 @@ To check the copies against the [pinned hashes](SHA256SUMS), run this command **
 sha256sum -c SHA256SUMS
 ```
 
-Use the [public fixture instructions](../../../../README.md#run-all-tests-with-public-fixtures) to create a disposable test lab. SGP.26 identities are shared test credentials.
+Use the [public fixture instructions](../../../../docs/development/testing.md#run-all-tests-with-public-fixtures) to create a disposable test lab. SGP.26 identities are shared test credentials.
 
 | Input | Consumer | Source |
 | --- | --- | --- |

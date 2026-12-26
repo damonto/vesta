@@ -44,7 +44,7 @@ Keep `client.tsv` private to the service account. Supply one UTF-8 row without a
 
 The file is read once. Provision the same fresh key on the client and in the file for each server invocation. The database stores neither the endpoint nor its key usage count. Starting without the option enables ordinary eCAT. Remove the file when retiring the endpoint.
 
-To exercise both suites, build the host and prepare the [public fixtures](../../README.md#run-all-tests-with-public-fixtures). Set `VESTA_TEST_LAB` to the prepared lab directory. With Python assertions enabled and `cryptography` installed, run the [independent client](../../crates/vesta-testkit/tools/check-secure-ecat.py) from the repository root.
+To exercise both suites, build the host and prepare the [public fixtures](../development/testing.md#run-all-tests-with-public-fixtures). Set `VESTA_TEST_LAB` to the prepared lab directory. With Python assertions enabled and `cryptography` installed, run the [independent client](../../crates/vesta-testkit/tools/check-secure-ecat.py) from the repository root.
 
 ```sh
 cargo build --locked -p vesta-host
@@ -64,7 +64,7 @@ Vesta uses fixed counter limits for this proprietary key agreement. Configure a 
 
 Reset clears session keys, connection counters and client state. The PSK usage count survives resets and power cycles of the same card object. Suspension is unavailable while the secured event is requested or active. Session keys are never written to a checkpoint.
 
-The [APDU tests](../../crates/vesta-card/tests/secure_ecat.rs) use independent fixed vectors with deterministic test randomness. Run `cargo test --locked -p vesta-card --test secure_ecat` from the workspace root. The two application directory tests require the [public fixtures](../../README.md#run-all-tests-with-public-fixtures). With `VESTA_TEST_LAB` set, add `-- --include-ignored` to run those tests as well. The tests exercise the card API without a physical terminal.
+The [APDU tests](../../crates/vesta-card/tests/secure_ecat.rs) use independent fixed vectors with deterministic test randomness. Run `cargo test --locked -p vesta-card --test secure_ecat` from the workspace root. The two application directory tests require the [public fixtures](../development/testing.md#run-all-tests-with-public-fixtures). With `VESTA_TEST_LAB` set, add `-- --include-ignored` to run those tests as well. The tests exercise the card API without a physical terminal.
 
 ## References
 

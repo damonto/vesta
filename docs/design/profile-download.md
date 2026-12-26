@@ -13,7 +13,7 @@ Start with an empty single-port card and a test order containing known USIM file
 
 ## Replay local Profiles offline
 
-Use the [replay tool](../../crates/vesta-testkit/tools/replay_profiles.py) with a [public test lab](../../README.md#run-all-tests-with-public-fixtures) and cached Cargo dependencies. Supply a directory containing one or more sets of `upp.der`, `metadata.der` and `configure-isdp.der`. The tool also reads these files from ZIP archives. It deduplicates identical extracted copies by path and checks for new or changed captures after each batch. Keep the inputs and temporary filesystem private.
+Use the [replay tool](../../crates/vesta-testkit/tools/replay_profiles.py) with a [public test lab](../development/testing.md#run-all-tests-with-public-fixtures) and cached Cargo dependencies. Supply a directory containing one or more sets of `upp.der`, `metadata.der` and `configure-isdp.der`. The tool also reads these files from ZIP archives. It deduplicates identical extracted copies by path and checks for new or changed captures after each batch. Keep the inputs and temporary filesystem private.
 
 ```sh
 python3 crates/vesta-testkit/tools/replay_profiles.py --dry-run .vesta-repro
