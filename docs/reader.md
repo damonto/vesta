@@ -81,6 +81,16 @@ The message `Remote UIM available` means the modem accepted the offer. The same 
 
 This mode uses one modem slot per process and one QMI control port. Encrypted command APDUs receive a failure response for that command and leave the session available for subsequent commands. On Ctrl-C or SIGTERM, Vesta waits for acknowledgement of the active APDU response, including its remaining segments, before withdrawing the offer. Target firmware must expose the remote ATR and route ordinary UIM logical-channel commands to the remote card for Sigmo to manage profiles. MBIM-only ports and firmware requiring a vendor-specific activation sequence are outside the tested path.
 
+### Remote UIM startup and recovery
+
+Vesta uses the standard `qmi-proxy` interface. The proxy needs no Remote UIM extensions. An accepted offer does not guarantee that the modem has finished initializing the card.
+
+On the tested QDC507, the modem kernel reported `MBN restart` during initialization of an enabled Profile. The USB device number can stay unchanged while the modem stops acknowledging APDU responses. Vesta logs the missing transaction and reconnects without replaying the APDU. A separate DMS GetMsisdn request from a modem client can also trigger a card power cycle on this firmware.
+
+After a restart, allow time for initialization and retry read-only queries. If USB re-enumerates, verify the control port first. Confirm the EID before managing profiles and check the card state before repeating an interrupted profile change.
+
+When shutting down a shared setup, close the client's logical channels before stopping Vesta. Once Vesta withdraws the card, the modem may reject requests to close those channels.
+
 ### Long responses with Sigmo
 
 Some modems truncate long responses during automatic GET RESPONSE. This can prevent Sigmo from listing profiles or retrieving a pending notification. With a version of Sigmo that supports Vesta's private APDU protocol, add `--uim-remote-compat` when starting the Remote UIM reader.

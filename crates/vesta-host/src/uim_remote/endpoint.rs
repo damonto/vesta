@@ -1,4 +1,5 @@
 //! Linux I/O for a QMUX stream or a packet-oriented modem control port.
+use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -12,6 +13,19 @@ pub(super) enum Endpoint {
 }
 
 impl Endpoint {
+    pub(super) fn proxy(address: &SocketAddrUnix) -> io::Result<Self> {
+        // A full Linux Unix socket backlog can block connect itself. Return
+        // WouldBlock to the reconnect loop without treating the proxy as absent.
+        let socket = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+            None,
+        )?;
+        net::connect(&socket, address)?;
+        Ok(Self::Proxy(socket.into()))
+    }
+
     pub(super) fn direct(path: &str) -> io::Result<Self> {
         let device = OpenOptions::new()
             .read(true)

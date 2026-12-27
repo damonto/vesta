@@ -1,8 +1,9 @@
 //! QMUX over a shared qmi-proxy socket or a dedicated Linux QMI control port.
 use super::{endpoint::Endpoint, wire};
+use rustix::net::SocketAddrUnix;
 use std::io;
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixStream};
+#[cfg(test)]
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 const REMOTE: u8 = 0x32;
@@ -92,20 +93,20 @@ pub(super) struct Transport {
 
 impl Transport {
     pub(super) fn open(device: &str, mode: TransportMode) -> io::Result<Self> {
-        let address = SocketAddr::from_abstract_name(b"qmi-proxy")?;
+        let address = SocketAddrUnix::new_abstract_name(b"qmi-proxy")?;
         Self::open_at(device, &address, mode)
     }
 
     pub(super) fn open_at(
         device: &str,
-        address: &SocketAddr,
+        address: &SocketAddrUnix,
         mode: TransportMode,
     ) -> io::Result<Self> {
         if mode == TransportMode::Direct {
             return Self::initialize(Endpoint::direct(device)?, device);
         }
-        let endpoint = match UnixStream::connect_addr(address) {
-            Ok(socket) => Endpoint::Proxy(socket),
+        let endpoint = match Endpoint::proxy(address) {
+            Ok(endpoint) => endpoint,
             Err(error)
                 if mode == TransportMode::Auto
                     && matches!(
@@ -139,6 +140,7 @@ impl Transport {
 
     #[cfg(test)]
     pub(super) fn attach(socket: UnixStream, device: &str) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
         Self::initialize(Endpoint::Proxy(socket), device)
     }
 
@@ -149,8 +151,7 @@ impl Transport {
             cid: None,
         };
         match transport.endpoint {
-            Endpoint::Proxy(ref socket) => {
-                socket.set_nonblocking(true)?;
+            Endpoint::Proxy(_) => {
                 let size =
                     u16::try_from(device.len()).map_err(|_| invalid("device path too long"))?;
                 let mut path = vec![1];

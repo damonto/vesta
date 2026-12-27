@@ -32,3 +32,4 @@ vesta-scp = { workspace = true, features = ["scp81"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+rustix = { workspace = true, features = ["net"] }

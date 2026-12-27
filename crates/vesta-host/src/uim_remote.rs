@@ -91,7 +91,17 @@ pub(crate) fn serve(
 struct Pending {
     transaction: u16,
     message: u16,
-    deadline: Instant,
+    sent_at: Instant,
+}
+
+impl Pending {
+    fn deadline(&self) -> Instant {
+        self.sent_at + REQUEST_TIMEOUT
+    }
+
+    fn matches(&self, transaction: u16, message: u16) -> bool {
+        self.transaction == transaction && self.message == message
+    }
 }
 
 fn run(
@@ -129,33 +139,42 @@ fn run(
                 pending = Some(Pending {
                     transaction: *transaction,
                     message: req.message,
-                    deadline: Instant::now() + REQUEST_TIMEOUT,
+                    sent_at: Instant::now(),
                 });
             }
         }
         let now = Instant::now();
-        let deadline = pending
-            .as_ref()
-            .map_or(now + POLL, |p| p.deadline.min(now + POLL));
-        if deadline <= now {
+        let request_deadline = pending.as_ref().map(Pending::deadline);
+        if let Some(sent) = pending.as_ref().filter(|sent| sent.deadline() <= now) {
             break Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Remote UIM acknowledgement timed out",
+                format!(
+                    "Remote UIM acknowledgement timed out (message {:#06x}, transaction {})",
+                    sent.message, sent.transaction
+                ),
             ));
         }
+        let deadline = request_deadline.map_or(now + POLL, |deadline| deadline.min(now + POLL));
         let Some(frame) = transport.receive(deadline)? else {
             continue;
         };
         match frame.flags {
             2 => {
-                if pending.as_ref().is_none_or(|p| {
-                    (p.transaction, p.message) != (frame.transaction, frame.message)
-                }) {
+                let Some(sent) = pending
+                    .as_ref()
+                    .filter(|sent| sent.matches(frame.transaction, frame.message))
+                else {
                     continue;
-                }
+                };
                 if let Err(error) = wire::check_result(&frame.body) {
                     break Err(error);
                 }
+                log::debug!(
+                    "Remote UIM slot={slot} ack={:#06x} transaction={} elapsed_us={}",
+                    sent.message,
+                    sent.transaction,
+                    sent.sent_at.elapsed().as_micros()
+                );
                 pending = None;
                 if !offered {
                     available();
@@ -177,8 +196,11 @@ fn run(
                     continue;
                 }
                 // CONNECT may arrive before the modem acknowledges the initial offer.
-                if offered {
-                    pending = None;
+                if let Some(sent) = pending.take_if(|_| offered) {
+                    log::debug!(
+                        "Remote UIM slot={slot} indication superseded transaction={}",
+                        sent.transaction
+                    );
                 }
                 if stop.load(Ordering::Relaxed) {
                     break Ok(());
@@ -201,7 +223,7 @@ fn run(
     };
     if stop.load(Ordering::Relaxed) {
         *transaction = transaction.wrapping_add(1).max(1);
-        withdraw(transport, slot, *transaction)?;
+        return drain_result.and(withdraw(transport, slot, *transaction));
     }
     drain_result
 }

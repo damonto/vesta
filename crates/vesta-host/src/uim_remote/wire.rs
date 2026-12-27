@@ -97,8 +97,21 @@ pub(super) fn parse_indication(id: u16, body: &[u8], slot: u32) -> io::Result<Op
         }
         CONNECT => Indication::Connect,
         DISCONNECT => Indication::Disconnect,
-        POWER_UP => Indication::PowerUp,
-        POWER_DOWN => Indication::PowerDown,
+        POWER_UP => {
+            log::debug!(
+                "Remote UIM slot={slot} power up timeout_ms={:?} voltage={:?}",
+                fields.word(0x10).ok(),
+                fields.word(0x11).ok()
+            );
+            Indication::PowerUp
+        }
+        POWER_DOWN => {
+            log::debug!(
+                "Remote UIM slot={slot} power down mode={:?}",
+                fields.word(0x10).ok()
+            );
+            Indication::PowerDown
+        }
         RESET => Indication::Reset,
         _ => unreachable!(),
     };

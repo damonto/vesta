@@ -1,9 +1,10 @@
 //! Drive transport selection through a real Unix listener and a Linux pseudo-terminal.
 use super::transport::{Transport, TransportMode};
+use rustix::net::SocketAddrUnix;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::net::{SocketAddr, UnixListener};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::{
     mem::MaybeUninit,
     path::PathBuf,
@@ -70,18 +71,24 @@ fn control_reply(
     peer.write_all(reply_body).unwrap();
 }
 
+fn listen(dir: &tempfile::TempDir) -> (UnixListener, SocketAddrUnix) {
+    let path = dir.path().join("proxy");
+    let listener = UnixListener::bind(&path).unwrap();
+    (listener, SocketAddrUnix::new(path).unwrap())
+}
+
 #[test]
 fn absent_proxy_opens_device_and_synchronizes_before_allocating_cid() {
     let dir = tempfile::tempdir().unwrap();
-    let missing = SocketAddr::from_pathname(dir.path().join("proxy")).unwrap();
+    let missing = SocketAddrUnix::new(dir.path().join("proxy")).unwrap();
     check_direct(&missing, TransportMode::Auto);
 }
 
 #[test]
 fn direct_skips_a_listening_proxy() {
     let dir = tempfile::tempdir().unwrap();
-    let listener = UnixListener::bind(dir.path().join("proxy")).unwrap();
-    check_direct(&listener.local_addr().unwrap(), TransportMode::Direct);
+    let (listener, address) = listen(&dir);
+    check_direct(&address, TransportMode::Direct);
     listener.set_nonblocking(true).unwrap();
     assert_eq!(
         listener.accept().unwrap_err().kind(),
@@ -90,10 +97,35 @@ fn direct_skips_a_listening_proxy() {
 }
 
 #[test]
+fn full_proxy_backlog_never_blocks_or_falls_back_to_direct() {
+    let dir = tempfile::tempdir().unwrap();
+    let (listener, address) = listen(&dir);
+    // Linux allows one queued connection with backlog zero.
+    rustix::net::listen(&listener, 0).unwrap();
+    let _queued = UnixStream::connect_addr(&listener.local_addr().unwrap()).unwrap();
+
+    let (send, recv) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        for mode in [TransportMode::Proxy, TransportMode::Auto] {
+            let error = Transport::open_at("/dev/nonexistent-test-modem", &address, mode)
+                .err()
+                .expect("proxy queue full");
+            send.send(error.kind()).unwrap();
+        }
+    });
+    for _ in 0..2 {
+        assert_eq!(
+            recv.recv_timeout(Duration::from_secs(2)),
+            Ok(std::io::ErrorKind::WouldBlock)
+        );
+    }
+    worker.join().unwrap();
+}
+
+#[test]
 fn proxy_does_not_try_the_device_when_the_socket_disappears() {
     let dir = tempfile::tempdir().unwrap();
-    let listener = UnixListener::bind(dir.path().join("proxy")).unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = listen(&dir);
     drop(listener);
     let err = Transport::open_at(
         "/dev/nonexistent-test-modem",
@@ -105,7 +137,7 @@ fn proxy_does_not_try_the_device_when_the_socket_disappears() {
     assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
 }
 
-fn check_direct(address: &SocketAddr, mode: TransportMode) {
+fn check_direct(address: &SocketAddrUnix, mode: TransportMode) {
     let (mut master, slave, path) = pseudo_modem();
     let modem = thread::spawn(move || {
         control_reply(&mut master, 0x27, &[], &[2, 4, 0, 0, 0, 0, 0]);
@@ -141,8 +173,7 @@ fn check_direct(address: &SocketAddr, mode: TransportMode) {
 #[test]
 fn reachable_proxy_rejection_is_reported_without_falling_back() {
     let dir = tempfile::tempdir().unwrap();
-    let listener = UnixListener::bind(dir.path().join("proxy")).unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = listen(&dir);
     let device = "/dev/nonexistent-test-modem";
     let proxy = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();

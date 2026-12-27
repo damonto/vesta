@@ -741,6 +741,7 @@ dependencies = [
  "openssl",
  "roxmltree",
  "rusqlite",
+ "rustix",
  "tempfile",
  "vesta-aka",
  "vesta-card",
