@@ -24,6 +24,7 @@ New to Vesta? Start with the [quick start](../README.md#quick-start).
 | Topic | References |
 | --- | --- |
 | Architecture and card behavior | [Architecture](design/architecture.md) · [Card interface](design/card-api.md) |
+| Remote UIM long responses | [Vesta APDU compatibility protocol v1](design/uim-remote-compat.md) |
 | Profile installation and RSP | [Profile download](design/profile-download.md) · [RSP editions](design/rsp-editions.md) · [Profile crate](../crates/vesta-profile/README.md) |
 | Java Card | [Runtime](design/java-card.md) · [Opcode coverage](design/jcvm-3.0.5-opcodes.md) · [API coverage](design/jcvm-api-coverage.md) |
 | Protocol and application coverage | [Interoperability results](design/interoperability.md#recorded-results) · [SGP.23](design/sgp23-card-cases.md) · [Annex K](design/tca-annex-k.md) · [SIM applications](design/sim-coverage.md) |

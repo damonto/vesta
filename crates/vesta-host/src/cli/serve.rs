@@ -16,7 +16,12 @@ pub(super) struct Serve {
     db: PathBuf,
     /// Bind the USB/IP reader (for example 127.0.0.1:3240).
     #[arg(long, value_name = "LOOPBACK:PORT", help_heading = "Reader")]
-    #[cfg_attr(target_os = "linux", arg(required_unless_present = "uim_remote"))]
+    // Reader-specific options already require --uim-remote. Avoid suggesting
+    // the mutually exclusive listener when the device argument is missing.
+    #[cfg_attr(
+        target_os = "linux",
+        arg(required_unless_present_any = ["uim_remote", "slot", "uim_remote_compat"])
+    )]
     #[cfg_attr(not(target_os = "linux"), arg(required = true))]
     listen_address: Option<String>,
     /// Offer the card to this Qualcomm QMI device (qmi-proxy when available, otherwise direct).
@@ -27,6 +32,15 @@ pub(super) struct Serve {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "uim_remote", conflicts_with = "listen_address", value_parser = clap::value_parser!(u32).range(1..=3), help_heading = "Reader")]
     slot: Option<u32>,
+    /// Enable the negotiated APDU compatibility protocol for Remote UIM.
+    #[cfg(target_os = "linux")]
+    #[arg(
+        long,
+        requires = "uim_remote",
+        conflicts_with = "listen_address",
+        help_heading = "Reader"
+    )]
+    uim_remote_compat: bool,
     /// Bind a protected eCAT endpoint for this run using a private TSV file with a fresh PSK.
     #[arg(long, value_name = "FILE", help_heading = "Reader")]
     ecat_endpoint: Option<PathBuf>,
@@ -86,7 +100,12 @@ impl Serve {
         }
         #[cfg(target_os = "linux")]
         if let Some(device) = &self.uim_remote {
-            return crate::uim_remote::serve(host, device, self.slot.unwrap_or(1));
+            return crate::uim_remote::serve(
+                host,
+                device,
+                self.slot.unwrap_or(1),
+                self.uim_remote_compat,
+            );
         }
         let address = self
             .listen_address
@@ -153,9 +172,26 @@ mod tests {
         assert!(parse(&["addr", "dir", "peer"]).is_err());
         #[cfg(target_os = "linux")]
         {
-            assert!(parse(&["--uim-remote", "/dev/cdc-wdm0", "--slot", "2"]).is_ok());
+            for (args, expected) in [
+                (&["--uim-remote", "/dev/cdc-wdm0", "--slot", "2"][..], false),
+                (
+                    &["--uim-remote", "/dev/cdc-wdm0", "--uim-remote-compat"],
+                    true,
+                ),
+            ] {
+                let super::super::Command::Serve(serve) = parse(args).unwrap().command else {
+                    unreachable!()
+                };
+                assert_eq!(serve.uim_remote_compat, expected);
+            }
+            for args in [&["--slot", "2"][..], &["--uim-remote-compat"]] {
+                let error = parse(args).err().unwrap().to_string();
+                assert!(error.contains("--uim-remote <DEVICE>"));
+                assert!(!error.contains("--listen-address"));
+            }
             for args in [
                 &["--slot", "2", "--listen-address", "addr"][..],
+                &["--uim-remote-compat", "--listen-address", "addr"],
                 &["--uim-remote", "dev", "--slot", "0"],
                 &["--uim-remote", "dev", "--slot", "4"],
                 &["--uim-remote", "dev", "--listen-address", "addr"],

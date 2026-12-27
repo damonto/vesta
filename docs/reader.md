@@ -72,3 +72,13 @@ target/debug/vesta serve card.db --uim-remote /dev/cdc-wdm0 --slot 1
 The message `Remote UIM available` means the modem accepted the offer. The same line identifies the selected transport (`qmi-proxy` or `direct`). When the modem connects, Vesta returns the card's current ATR and processes its T=0 commands. In Sigmo, check the active slot's card type, then open its eSIM profiles and compare the EID and ICCIDs with those of the served database. For a first test, use a card with an enabled test USIM profile. To query eUICCInfo2 or perform a download, supply the usual [download identity options](configuration.md#download-identities).
 
 This mode uses one modem slot per process and one QMI control port. Initial proxy, service allocation and offer failures are reported at startup. After an accepted offer, Vesta reconnects on modem or proxy loss. Encrypted command APDUs receive a failure response for that command and leave the session available for subsequent commands. On Ctrl-C or SIGTERM, Vesta waits for acknowledgement of the active APDU response, including its remaining segments, before withdrawing the offer. Target firmware must expose the remote ATR and route ordinary UIM logical-channel commands to the remote card for Sigmo to manage profiles. MBIM-only ports and firmware requiring a vendor-specific activation sequence are outside the tested path.
+
+### Long responses with Sigmo
+
+Some modems truncate long responses during automatic GET RESPONSE. This can prevent Sigmo from listing profiles or retrieving a pending notification. With a version of Sigmo that supports Vesta's private APDU protocol, add `--uim-remote-compat` when starting the Remote UIM reader.
+
+```sh
+target/debug/vesta serve card.db --uim-remote /dev/cdc-wdm0 --slot 1 --uim-remote-compat
+```
+
+Sigmo detects the additional application identifier (AID) and negotiates the protocol on that logical channel. Clients selecting the standard ISD-R AID keep the usual card behavior and can still encounter the modem's length limit. The option is off by default, requires `--uim-remote` and applies only to the current run. Restart without it to disable the private AID.

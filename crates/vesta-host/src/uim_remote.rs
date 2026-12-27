@@ -1,4 +1,5 @@
 //! Linux Qualcomm Remote UIM reader. The modem originates card commands.
+mod compat;
 #[cfg(test)]
 mod direct_tests;
 mod endpoint;
@@ -23,7 +24,12 @@ extern "C" fn stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
-pub(crate) fn serve(mut host: Host, device: &str, slot: u32) -> Result<(), Error> {
+pub(crate) fn serve(
+    mut host: Host,
+    device: &str,
+    slot: u32,
+    compat_enabled: bool,
+) -> Result<(), Error> {
     if !std::path::Path::new(device).is_absolute() {
         return Err("Remote UIM requires an absolute QMI device path".into());
     }
@@ -45,6 +51,7 @@ pub(crate) fn serve(mut host: Host, device: &str, slot: u32) -> Result<(), Error
                 &mut transport,
                 &mut host,
                 slot,
+                compat_enabled,
                 &STOP,
                 &mut transaction,
                 || {
@@ -87,11 +94,12 @@ fn run(
     transport: &mut Transport,
     card: &mut impl ReaderCard,
     slot: u32,
+    compat_enabled: bool,
     stop: &AtomicBool,
     transaction: &mut u16,
     mut available: impl FnMut(),
 ) -> io::Result<()> {
-    let mut session = Session::new(card, slot);
+    let mut session = Session::new(card, slot).with_compat(compat_enabled);
     let mut pending: Option<Pending> = None;
     let mut offered = false;
     let mut request = Some(Request {

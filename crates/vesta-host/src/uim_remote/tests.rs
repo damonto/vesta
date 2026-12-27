@@ -116,21 +116,77 @@ impl Peer {
             _ => result,
         }
     }
+
+    fn check_long_notification(&mut self, notification: &[u8]) {
+        let expected = crate::der::wrap(0xbf2b, &crate::der::wrap(0xa0, notification));
+        let mut status = self.exchange(&parse_hex_octets("81e2910008bf2b05a003800115").unwrap());
+        for chunk in expected.chunks(256) {
+            assert_eq!(status, [0x61, chunk.len() as u8]);
+            let mut reply = self.exchange(&[0x81, 0xc0, 0, 0, status[1]]);
+            status = reply.split_off(chunk.len());
+            assert_eq!(reply, chunk);
+        }
+        assert_eq!(status, [0x90, 0]);
+    }
+
+    fn check_paged_notification(&mut self, notification: &[u8]) {
+        // Reuse the standard channel number with the private AID.
+        assert_eq!(self.exchange(&[0, 0x70, 0x80, 1, 0]), [0x90, 0]);
+        assert_eq!(self.exchange(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+        assert_eq!(
+            self.exchange(b"\x01\xa4\x04\x0c\x10\xf0VESTA-ISDR-QMI\x01"),
+            [0x90, 0]
+        );
+        assert_eq!(
+            self.exchange(b"\x81\xe2\x7e\x00\x08VST1\x01\x02\x03\x04"),
+            b"VST1\x03\x20\x00\x90\x00"
+        );
+
+        let store = parse_hex_octets("81e2910008bf2b05a003800115").unwrap();
+        let mut raw = crate::der::wrap(0xbf2b, &crate::der::wrap(0xa0, notification));
+        assert_eq!(raw.len(), 1364);
+        raw.extend([0x90, 0]);
+        let mut page = self.exchange(&store);
+        for (index, chunk) in raw.chunks(208).enumerate() {
+            let offset = ((index * 208) as u32).to_be_bytes();
+            let mut read = vec![0x81, 0xe2, 0x7e, 3, 8, 1, 2, 3, 4];
+            read.extend(offset);
+            if index == 0 {
+                // A reader can recover a lost first page without resending STORE DATA.
+                assert_eq!(self.exchange(&read), page);
+            } else {
+                page = self.exchange(&read);
+            }
+            let mut expected = b"VST1\x01\x02\x03\x04".to_vec();
+            expected.extend((raw.len() as u32).to_be_bytes());
+            expected.extend(offset);
+            expected.extend(chunk);
+            let digest = openssl::sha::sha256(&[&store[..], &expected].concat());
+            expected.extend(digest);
+            expected.extend([0x90, 0]);
+            assert_eq!(page, expected);
+        }
+    }
 }
 
 #[test]
 fn modem_reads_eid_and_profile_inventory_from_the_offered_euicc() {
-    check_inventory(None);
+    check_inventory(None, false);
+}
+
+#[test]
+fn compatibility_keeps_standard_isdr_and_pages_the_private_response() {
+    check_inventory(None, true);
 }
 
 #[test]
 #[ignore = "requires the public TS.48 package in VESTA_TS48_DER"]
 fn modem_reads_preinstalled_profile_iccid() {
     let file = std::path::PathBuf::from(std::env::var_os("VESTA_TS48_DER").unwrap());
-    check_inventory(Some(&file));
+    check_inventory(Some(&file), false);
 }
 
-fn check_inventory(package: Option<&std::path::Path>) {
+fn check_inventory(package: Option<&std::path::Path>, compat_enabled: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("card.db");
     let eid = vesta_card::Eid::EXAMPLE.into_bytes();
@@ -150,6 +206,15 @@ fn check_inventory(package: Option<&std::path::Path>) {
         )
     });
     let mut host = Host::open(&path, None).unwrap();
+    // Match the 1364-byte RetrieveNotificationsList response seen over Remote UIM.
+    let payload: Vec<_> = (0..=u8::MAX).cycle().take(1351).collect();
+    let notification = crate::der::wrap(0x30, &payload);
+    host.db
+        .execute(
+            "INSERT INTO notifications VALUES(21,16,x'bf2f00',?)",
+            [&notification],
+        )
+        .unwrap();
     let (client, modem) = UnixStream::pair().unwrap();
     let stopped = AtomicBool::new(false);
     let mut advertised = false;
@@ -189,14 +254,24 @@ fn check_inventory(package: Option<&std::path::Path>) {
             } else {
                 assert!(entries.is_empty());
             }
+            peer.check_long_notification(&notification);
+            if compat_enabled {
+                peer.check_paged_notification(&notification);
+            }
             stopped.store(true, Ordering::Relaxed);
             peer.indicate(0x24, &[1, 4, 0, 1, 0, 0, 0]);
             peer.withdraw();
         });
         let mut transport = Transport::attach(client, "/dev/test").unwrap();
-        run(&mut transport, &mut host, 1, &stopped, &mut 0, || {
-            advertised = true
-        })
+        run(
+            &mut transport,
+            &mut host,
+            1,
+            compat_enabled,
+            &stopped,
+            &mut 0,
+            || advertised = true,
+        )
         .unwrap();
     });
     assert!(advertised);
@@ -276,7 +351,7 @@ fn shutdown_delivers_the_response_acknowledged_after_stop() {
             peer.withdraw();
         });
         let mut transport = Transport::attach(client, "/dev/test").unwrap();
-        run(&mut transport, &mut card, 1, &stopped, &mut 0, || {}).unwrap();
+        run(&mut transport, &mut card, 1, false, &stopped, &mut 0, || {}).unwrap();
     });
     assert_eq!(card.calls, ["transmit", "delivered", "power off"]);
 }

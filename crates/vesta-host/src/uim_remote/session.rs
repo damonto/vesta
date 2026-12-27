@@ -1,4 +1,5 @@
 //! One modem slot and one powered card. QMI acknowledgements are part of delivery.
+use super::compat::{Compat, Receipt};
 use super::wire::{self, Command, Event};
 use std::{collections::VecDeque, io};
 use vesta_ccid::{Protocol, ReaderCard};
@@ -13,13 +14,14 @@ struct Exchange {
     command: Command,
     response: Vec<u8>,
     offset: usize,
-    replay: bool,
+    receipt: Receipt,
 }
 
 pub(super) struct Session<'a, C: ReaderCard> {
     card: &'a mut C,
     slot: u32,
     powered: bool,
+    compat: Option<Compat>,
     queue: VecDeque<(u32, Command)>,
     exchange: Option<Exchange>,
     last: Option<Exchange>,
@@ -31,17 +33,26 @@ impl<'a, C: ReaderCard> Session<'a, C> {
             card,
             slot,
             powered: false,
+            compat: None,
             queue: VecDeque::new(),
             exchange: None,
             last: None,
         }
     }
 
+    pub fn with_compat(mut self, enabled: bool) -> Self {
+        self.compat = enabled.then(Compat::default);
+        self
+    }
+
     fn clear(&mut self) {
+        if let Some(compat) = &mut self.compat {
+            *compat = Compat::default();
+        }
         if self
             .exchange
             .take()
-            .is_some_and(|e| !e.replay && !e.response.is_empty())
+            .is_some_and(|e| e.receipt == Receipt::Pending)
         {
             self.card.response_abandoned();
         }
@@ -97,6 +108,9 @@ impl<'a, C: ReaderCard> Session<'a, C> {
 
     /// Called only when the preceding request has completed or been superseded.
     pub fn next(&mut self) -> io::Result<Option<Request>> {
+        if let Some(compat) = &mut self.compat {
+            compat.expire();
+        }
         if self.exchange.is_none() {
             let Some((id, command)) = self.queue.pop_front() else {
                 return Ok(None);
@@ -104,14 +118,20 @@ impl<'a, C: ReaderCard> Session<'a, C> {
             let exchange = if let Some(mut last) = self.last.take().filter(|e| e.id == id) {
                 same_command(&last.command, &command)?;
                 last.offset = 0;
-                last.replay = true;
                 last
             } else {
                 let mut response = Vec::new();
+                let mut receipt = Receipt::None;
                 if let (true, Command::Plain(bytes)) = (self.powered, &command) {
-                    response = self.card.transmit(bytes);
+                    (response, receipt) = match &mut self.compat {
+                        Some(compat) => compat.transmit(self.card, bytes),
+                        None => (self.card.transmit(bytes), Receipt::Pending),
+                    };
                     if !(2..=65538).contains(&response.len()) {
-                        self.card.response_abandoned();
+                        if receipt == Receipt::Pending {
+                            self.card.response_abandoned();
+                            receipt = Receipt::None;
+                        }
                         response.clear();
                     }
                 }
@@ -120,7 +140,7 @@ impl<'a, C: ReaderCard> Session<'a, C> {
                     command,
                     response,
                     offset: 0,
-                    replay: false,
+                    receipt,
                 }
             };
             self.exchange = Some(exchange);
@@ -146,8 +166,9 @@ impl<'a, C: ReaderCard> Session<'a, C> {
         if e.offset < e.response.len() {
             self.exchange = Some(e);
         } else {
-            if !e.replay && !e.response.is_empty() {
+            if e.receipt == Receipt::Pending {
                 self.card.response_delivered(&e.response);
+                e.receipt = Receipt::None;
             }
             self.last = Some(e);
         }
@@ -189,12 +210,21 @@ mod tests {
         fn power_off(&mut self) {
             self.down += 1;
         }
-        fn transmit(&mut self, _: &[u8]) -> Vec<u8> {
+        fn transmit(&mut self, cmd: &[u8]) -> Vec<u8> {
             self.executions += 1;
-            vec![0xab; 1025]
+            match cmd {
+                [1, 0xa4, ..] => vec![0x90, 0],
+                [0x81, 0xe2, ..] => vec![0x61, 0],
+                [0x81, 0xc0, 0, 0, 0] => {
+                    let mut raw = vec![0xab; 256];
+                    raw.extend([0x91, 0x14]);
+                    raw
+                }
+                _ => vec![0xab; 1025],
+            }
         }
         fn response_delivered(&mut self, response: &[u8]) {
-            assert_eq!(response, vec![0xab; 1025]);
+            assert!(response == [0x90, 0] || response == vec![0xab; 1025]);
             self.delivered += 1;
         }
         fn response_abandoned(&mut self) {
@@ -227,6 +257,38 @@ mod tests {
             (card.executions, card.delivered, card.abandoned, card.down),
             (1, 1, 0, 1)
         );
+    }
+
+    #[test]
+    fn private_responses_relay_proactive_status_once_without_card_receipts() {
+        let mut card = Card::default();
+        let mut session = Session::new(&mut card, 1).with_compat(true);
+        session.power_up(false).unwrap();
+        let select = b"\x01\xa4\x04\x0c\x10\xf0VESTA-ISDR-QMI\x01";
+        let hello = b"\x81\xe2\x7e\x00\x08VST1\x01\x02\x03\x04";
+        let store = [0x81, 0xe2, 0x91, 0, 1, 1, 0];
+        let read = [0x81, 0xe2, 0x7e, 3, 8, 1, 2, 3, 4, 0, 0, 0, 208];
+        for (id, cmd, sw) in [
+            (1, &select[..], [0x90, 0]),
+            (2, hello, [0x90, 0]),
+            (3, &store, [0x91, 0x14]),
+            (4, &read, [0x90, 0]),
+        ] {
+            session.enqueue(id, Command::Plain(cmd.to_vec())).unwrap();
+            let req = session.next().unwrap().unwrap();
+            let data = wire::field(&req.body, 0x11).unwrap();
+            assert!(data.ends_with(&sw));
+            if id == 4 {
+                // The last page still contains the original status inside its digest.
+                assert_eq!(&data[data.len() - 36..data.len() - 34], &[0x91, 0x14]);
+            }
+            session.acknowledged();
+        }
+        session.enqueue(5, Command::Plain(read.to_vec())).unwrap();
+        session.next().unwrap().unwrap();
+        session.down();
+        drop(session);
+        assert_eq!((card.executions, card.delivered, card.abandoned), (3, 1, 0));
     }
 
     #[test]
