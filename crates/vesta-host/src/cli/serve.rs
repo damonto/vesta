@@ -20,14 +20,26 @@ pub(super) struct Serve {
     // the mutually exclusive listener when the device argument is missing.
     #[cfg_attr(
         target_os = "linux",
-        arg(required_unless_present_any = ["uim_remote", "slot", "uim_remote_compat"])
+        arg(required_unless_present_any = ["uim_remote", "slot", "uim_remote_compat", "uim_remote_transport"])
     )]
     #[cfg_attr(not(target_os = "linux"), arg(required = true))]
     listen_address: Option<String>,
-    /// Offer the card to this Qualcomm QMI device (qmi-proxy when available, otherwise direct).
+    /// Offer the card to this Qualcomm QMI device.
     #[cfg(target_os = "linux")]
     #[arg(long, value_name = "DEVICE", conflicts_with_all = ["listen_address", "reader_pin_file"], help_heading = "Reader")]
     uim_remote: Option<String>,
+    /// Keep the same transport on reconnect. Auto tries qmi-proxy first.
+    #[cfg(target_os = "linux")]
+    #[arg(
+        long,
+        value_enum,
+        default_value_t,
+        value_name = "MODE",
+        requires = "uim_remote",
+        conflicts_with = "listen_address",
+        help_heading = "Reader"
+    )]
+    uim_remote_transport: crate::uim_remote::TransportMode,
     /// Modem slot for Remote UIM (default 1).
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "uim_remote", conflicts_with = "listen_address", value_parser = clap::value_parser!(u32).range(1..=3), help_heading = "Reader")]
@@ -105,6 +117,7 @@ impl Serve {
                 device,
                 self.slot.unwrap_or(1),
                 self.uim_remote_compat,
+                self.uim_remote_transport,
             );
         }
         let address = self
@@ -172,19 +185,27 @@ mod tests {
         assert!(parse(&["addr", "dir", "peer"]).is_err());
         #[cfg(target_os = "linux")]
         {
-            for (args, expected) in [
-                (&["--uim-remote", "/dev/cdc-wdm0", "--slot", "2"][..], false),
-                (
-                    &["--uim-remote", "/dev/cdc-wdm0", "--uim-remote-compat"],
-                    true,
-                ),
+            use crate::uim_remote::TransportMode::{Auto, Direct, Proxy};
+
+            for (args, compat, mode) in [
+                (&["--slot", "2"][..], false, Auto),
+                (&["--uim-remote-compat"], true, Auto),
+                (&["--uim-remote-transport", "auto"], false, Auto),
+                (&["--uim-remote-transport", "direct"], false, Direct),
+                (&["--uim-remote-transport", "proxy"], false, Proxy),
             ] {
-                let super::super::Command::Serve(serve) = parse(args).unwrap().command else {
+                let args = [&["--uim-remote", "/dev/cdc-wdm0"], args].concat();
+                let super::super::Command::Serve(serve) = parse(&args).unwrap().command else {
                     unreachable!()
                 };
-                assert_eq!(serve.uim_remote_compat, expected);
+                assert_eq!(serve.uim_remote_compat, compat);
+                assert_eq!(serve.uim_remote_transport, mode);
             }
-            for args in [&["--slot", "2"][..], &["--uim-remote-compat"]] {
+            for args in [
+                &["--slot", "2"][..],
+                &["--uim-remote-compat"],
+                &["--uim-remote-transport", "proxy"],
+            ] {
                 let error = parse(args).err().unwrap().to_string();
                 assert!(error.contains("--uim-remote <DEVICE>"));
                 assert!(!error.contains("--listen-address"));
@@ -192,6 +213,8 @@ mod tests {
             for args in [
                 &["--slot", "2", "--listen-address", "addr"][..],
                 &["--uim-remote-compat", "--listen-address", "addr"],
+                &["--uim-remote-transport=proxy", "--listen-address", "addr"],
+                &["--uim-remote", "dev", "--uim-remote-transport", "unknown"],
                 &["--uim-remote", "dev", "--slot", "0"],
                 &["--uim-remote", "dev", "--slot", "4"],
                 &["--uim-remote", "dev", "--listen-address", "addr"],

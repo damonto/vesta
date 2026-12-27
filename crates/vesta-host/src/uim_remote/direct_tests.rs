@@ -1,5 +1,5 @@
 //! Drive transport selection through a real Unix listener and a Linux pseudo-terminal.
-use super::transport::Transport;
+use super::transport::{Transport, TransportMode};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -74,6 +74,38 @@ fn control_reply(
 fn absent_proxy_opens_device_and_synchronizes_before_allocating_cid() {
     let dir = tempfile::tempdir().unwrap();
     let missing = SocketAddr::from_pathname(dir.path().join("proxy")).unwrap();
+    check_direct(&missing, TransportMode::Auto);
+}
+
+#[test]
+fn direct_skips_a_listening_proxy() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(dir.path().join("proxy")).unwrap();
+    check_direct(&listener.local_addr().unwrap(), TransportMode::Direct);
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn proxy_does_not_try_the_device_when_the_socket_disappears() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(dir.path().join("proxy")).unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let err = Transport::open_at(
+        "/dev/nonexistent-test-modem",
+        &address,
+        TransportMode::Proxy,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+}
+
+fn check_direct(address: &SocketAddr, mode: TransportMode) {
     let (mut master, slave, path) = pseudo_modem();
     let modem = thread::spawn(move || {
         control_reply(&mut master, 0x27, &[], &[2, 4, 0, 0, 0, 0, 0]);
@@ -93,9 +125,9 @@ fn absent_proxy_opens_device_and_synchronizes_before_allocating_cid() {
         master.read_exact(&mut release).unwrap();
         assert_eq!(&release[8..], &[0x23, 0, 5, 0, 1, 2, 0, 0x32, 7]);
     });
-    let mut transport = Transport::open_at(path.to_str().unwrap(), &missing).unwrap();
+    let mut transport = Transport::open_at(path.to_str().unwrap(), address, mode).unwrap();
     drop(slave);
-    assert_eq!(transport.mode(), "direct");
+    assert_eq!(transport.mode(), TransportMode::Direct);
     let frame = transport
         .receive(Instant::now() + Duration::from_secs(5))
         .unwrap()
@@ -121,7 +153,7 @@ fn reachable_proxy_rejection_is_reported_without_falling_back() {
         path.extend_from_slice(device.as_bytes());
         control_reply(&mut stream, 0xff00, &path, &[2, 4, 0, 1, 0, 3, 0]);
     });
-    let err = Transport::open_at(device, &address)
+    let err = Transport::open_at(device, &address, TransportMode::Auto)
         .err()
         .expect("proxy refused");
     proxy.join().unwrap();

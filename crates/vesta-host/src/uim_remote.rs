@@ -13,6 +13,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use transport::Transport;
+pub(crate) use transport::TransportMode;
 use vesta_ccid::ReaderCard;
 use wire::{Event, Indication};
 
@@ -29,6 +30,7 @@ pub(crate) fn serve(
     device: &str,
     slot: u32,
     compat_enabled: bool,
+    requested_mode: TransportMode,
 ) -> Result<(), Error> {
     if !std::path::Path::new(device).is_absolute() {
         return Err("Remote UIM requires an absolute QMI device path".into());
@@ -40,12 +42,14 @@ pub(crate) fn serve(
             return Err(io::Error::last_os_error().into());
         }
     }
-    let mut connected_once = false;
+    // Once an offer is accepted, a proxy outage must never trigger a direct CTL_SYNC.
+    let mut accepted_mode = None;
     let mut delay = 1;
     // A shared proxy can retain outstanding transactions after releasing a CID.
     let mut transaction = 0u16;
     while !STOP.load(Ordering::Relaxed) {
-        let result = Transport::open(device).and_then(|mut transport| {
+        let next_mode = accepted_mode.unwrap_or(requested_mode);
+        let result = Transport::open(device, next_mode).and_then(|mut transport| {
             let mode = transport.mode();
             run(
                 &mut transport,
@@ -56,7 +60,7 @@ pub(crate) fn serve(
                 &mut transaction,
                 || {
                     eprintln!("Remote UIM available on {device}, slot {slot} ({mode})");
-                    connected_once = true;
+                    accepted_mode = Some(mode);
                     delay = 1;
                 },
             )
@@ -68,7 +72,7 @@ pub(crate) fn serve(
             if STOP.load(Ordering::Relaxed) {
                 return Err(format!("Remote UIM shutdown on {device}: {e}").into());
             }
-            if !connected_once {
+            if accepted_mode.is_none() {
                 return Err(format!("Remote UIM on {device}: {e}").into());
             }
             eprintln!("Remote UIM on {device}: {e}. Reconnecting in {delay}s");

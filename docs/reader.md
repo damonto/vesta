@@ -63,22 +63,30 @@ sudo usbip detach -p PORT
 
 ## Offer the card to a Qualcomm modem
 
-On Linux, Vesta can serve an existing card database directly over QMI UIM Remote (service 0x32). Use a modem with Remote UIM enabled in its firmware and a native QMI control port. Vesta probes the Linux abstract `qmi-proxy` socket at startup and on reconnect. When the socket has no listener, Vesta opens the device directly and synchronizes the QMI control point. Direct access requires read/write permission and exclusive use of the control port. When Sigmo provides the shared proxy, start Sigmo first and wait for it to discover the target modem before starting Vesta. The availability message should then show `qmi-proxy`. When using a standalone proxy with ModemManager, start the proxy before either client opens the device. A reachable proxy's handshake or service errors are reported to the caller. Select the modem's active physical slot (1–3, default 1).
+On Linux, Vesta can serve an existing card database directly over QMI UIM Remote (service 0x32). Use a modem with Remote UIM enabled in its firmware and a native QMI control port. Select the modem's active physical slot (1–3, default 1).
+
+Use `--uim-remote-transport` to choose how Vesta opens the device.
+
+- `proxy` connects only through the Linux abstract `qmi-proxy` socket. Use this when sharing a port with Sigmo. Start Sigmo first and wait for it to discover the modem. With a standalone proxy and ModemManager, start the proxy before either client.
+- `direct` opens the device and synchronizes the QMI control point. It requires read/write permission and exclusive use of the port.
+- `auto` (default) tries the proxy first and opens the device directly only if the socket has no listener. Proxy handshake and service errors propagate to the caller.
+
+Once the modem accepts the initial offer, Vesta reconnects using the same transport even if the proxy starts or stops. If the initial connection, service allocation or offer fails, Vesta exits with an error.
 
 ```sh
-target/debug/vesta serve card.db --uim-remote /dev/cdc-wdm0 --slot 1
+target/debug/vesta serve card.db --uim-remote /dev/cdc-wdm0 --uim-remote-transport proxy --slot 1
 ```
 
 The message `Remote UIM available` means the modem accepted the offer. The same line identifies the selected transport (`qmi-proxy` or `direct`). When the modem connects, Vesta returns the card's current ATR and processes its T=0 commands. In Sigmo, check the active slot's card type, then open its eSIM profiles and compare the EID and ICCIDs with those of the served database. For a first test, use a card with an enabled test USIM profile. To query eUICCInfo2 or perform a download, supply the usual [download identity options](configuration.md#download-identities).
 
-This mode uses one modem slot per process and one QMI control port. Initial proxy, service allocation and offer failures are reported at startup. After an accepted offer, Vesta reconnects on modem or proxy loss. Encrypted command APDUs receive a failure response for that command and leave the session available for subsequent commands. On Ctrl-C or SIGTERM, Vesta waits for acknowledgement of the active APDU response, including its remaining segments, before withdrawing the offer. Target firmware must expose the remote ATR and route ordinary UIM logical-channel commands to the remote card for Sigmo to manage profiles. MBIM-only ports and firmware requiring a vendor-specific activation sequence are outside the tested path.
+This mode uses one modem slot per process and one QMI control port. Encrypted command APDUs receive a failure response for that command and leave the session available for subsequent commands. On Ctrl-C or SIGTERM, Vesta waits for acknowledgement of the active APDU response, including its remaining segments, before withdrawing the offer. Target firmware must expose the remote ATR and route ordinary UIM logical-channel commands to the remote card for Sigmo to manage profiles. MBIM-only ports and firmware requiring a vendor-specific activation sequence are outside the tested path.
 
 ### Long responses with Sigmo
 
 Some modems truncate long responses during automatic GET RESPONSE. This can prevent Sigmo from listing profiles or retrieving a pending notification. With a version of Sigmo that supports Vesta's private APDU protocol, add `--uim-remote-compat` when starting the Remote UIM reader.
 
 ```sh
-target/debug/vesta serve card.db --uim-remote /dev/cdc-wdm0 --slot 1 --uim-remote-compat
+target/debug/vesta serve card.db --uim-remote /dev/cdc-wdm0 --uim-remote-transport proxy --slot 1 --uim-remote-compat
 ```
 
 Sigmo detects the additional application identifier (AID) and negotiates the protocol on that logical channel. Clients selecting the standard ISD-R AID keep the usual card behavior and can still encounter the modem's length limit. The option is off by default, requires `--uim-remote` and applies only to the current run. Restart without it to disable the private AID.

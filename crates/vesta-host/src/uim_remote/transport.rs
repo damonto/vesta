@@ -66,6 +66,24 @@ fn take_frame(input: &mut Vec<u8>) -> io::Result<Option<Frame>> {
     Ok(Some(frame))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum TransportMode {
+    #[default]
+    Auto,
+    Direct,
+    Proxy,
+}
+
+impl std::fmt::Display for TransportMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::Direct => "direct",
+            Self::Proxy => "qmi-proxy",
+        })
+    }
+}
+
 pub(super) struct Transport {
     endpoint: Endpoint,
     input: Vec<u8>,
@@ -73,19 +91,27 @@ pub(super) struct Transport {
 }
 
 impl Transport {
-    pub(super) fn open(device: &str) -> io::Result<Self> {
+    pub(super) fn open(device: &str, mode: TransportMode) -> io::Result<Self> {
         let address = SocketAddr::from_abstract_name(b"qmi-proxy")?;
-        Self::open_at(device, &address)
+        Self::open_at(device, &address, mode)
     }
 
-    pub(super) fn open_at(device: &str, address: &SocketAddr) -> io::Result<Self> {
+    pub(super) fn open_at(
+        device: &str,
+        address: &SocketAddr,
+        mode: TransportMode,
+    ) -> io::Result<Self> {
+        if mode == TransportMode::Direct {
+            return Self::initialize(Endpoint::direct(device)?, device);
+        }
         let endpoint = match UnixStream::connect_addr(address) {
             Ok(socket) => Endpoint::Proxy(socket),
             Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                ) =>
+                if mode == TransportMode::Auto
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                    ) =>
             {
                 Endpoint::direct(device).map_err(|e| {
                     io::Error::new(
@@ -104,10 +130,10 @@ impl Transport {
         Self::initialize(endpoint, device)
     }
 
-    pub(super) fn mode(&self) -> &'static str {
+    pub(super) fn mode(&self) -> TransportMode {
         match self.endpoint {
-            Endpoint::Proxy(_) => "qmi-proxy",
-            Endpoint::Direct(_) => "direct",
+            Endpoint::Proxy(_) => TransportMode::Proxy,
+            Endpoint::Direct(_) => TransportMode::Direct,
         }
     }
 
