@@ -3,6 +3,7 @@ from pathlib import Path
 import runpy
 
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles, profiles_by_iccid
 from smartcard.scard import SCARD_RESET_CARD
 from sgp23 import PROFILE_STATE_CHANGE, initialize as initialize_port, terminal_profile
 
@@ -30,6 +31,21 @@ def configure(connection, send, mode, initialize, terminal=TERMINAL, *, mep_b_pr
             select_port(send, port)
             initialize_port(connection, send, terminal, reset=False)
         select_port(send, 0)
+
+
+def assigned_a2_port(reply, occupied=()):
+    """Check an MEP-A2 EnableProfileResponse against the two configured data ports."""
+    target = reply.get('targetEsimPort')
+    assert target in (1, 2) and target not in occupied, (reply, occupied)
+    assert reply == {'enableResult': 0, 'targetEsimPort': target}, reply
+    return target
+
+
+def enabled_state(entry, mode, target, command):
+    # SGP.22 §5.7.15 permits either state only for LPM on another MEP-B port.
+    state = entry['profileState']
+    assert state == 1 or (mode == 'b' and target != command and state == 0), (entry, target, command)
+    return state
 
 
 def refresh_port(send, mode, target, changed):
@@ -79,12 +95,10 @@ def switch_profile(args, peer, rpm, profile, first=None, first_port=None):
                 request = asn1_v3.encode(operation + 'ProfileRequest', fields)
                 sw = (0x910e if mode == 'a1' else 0x910b) if refresh else 0x9000
                 reply = asn1_v3.decode(operation + 'ProfileResponse', store(request, sw))
-                expected = {operation.lower() + 'Result': 0}
                 if enabled and mode == 'a2':
-                    target = reply['targetEsimPort']
-                    assert target in ports and target != first_port, reply
-                    expected['targetEsimPort'] = target
-                assert reply == expected, reply
+                    target = assigned_a2_port(reply, (first_port,))
+                else:
+                    assert reply == {operation.lower() + 'Result': 0}, reply
                 if refresh:
                     refresh_port(send, mode, target, changed)
                     initialize_port(connection, send, terminal, reset=False)
@@ -99,13 +113,13 @@ def switch_profile(args, peer, rpm, profile, first=None, first_port=None):
                                            'ProfileInfoListResponse')
                 expected_profiles = [dict(profile, profileState=int(enabled))]
                 if first:
-                    state = listing[1][0]['profileState'] if mode == 'b' else 1
-                    assert state in (0, 1)
+                    original, _ = profiles_by_iccid(listing, [first['iccid'], profile['iccid']])
+                    state = enabled_state(original, mode, first_port, command_port)
                     expected_profiles.insert(0, dict(first, profileState=state))
                     select_port(send, first_port)
                     send(bytes.fromhex('00a4000c022fe2'))
                     assert send(bytes.fromhex('00b000000a')) == first['iccid']
-                assert listing == ('profileInfoListOk', expected_profiles), listing
+                assert_profiles(listing, expected_profiles)
                 select_port(send, target)
                 send(bytes.fromhex('00a4000c022fe2'), 0x9000 if enabled else 0x6a82)
                 if enabled:
@@ -145,45 +159,69 @@ def busy_memory_reset(connection, send, store, mode, targets, iccids):
     sms = runpy.run_path(str(Path(__file__).with_name('check-switch-errors.py')))
     query = asn1_v3.encode('ProfileInfoListRequest', {})
     before = asn1_v3.decode('ProfileInfoListResponse', store(query))
-    assert before[0] == 'profileInfoListOk' and [p['iccid'] for p in before[1]] == list(iccids[:2]), before
+    entries = profiles_by_iccid(before, iccids)
+    command_port = 1 if mode == 'b' else 0
+    for entry, port in zip(entries, targets, strict=True):
+        enabled_state(entry, mode, port, command_port)
+    # §§4.2.24.2.4/6/8 prescribe ascending SMS ports even when A2
+    # assigned Profile 1 to the higher port.
+    targets = sorted(targets)
     receipts = []
     for counter, port in enumerate(targets, start=1):
         select_port(send, port)
         receipts.append(sms['queue_mno_status'](connection, counter))
-    command_port = targets[-1] if mode == 'b' else 0
     select_port(send, command_port)
     reset = asn1_v3.encode('EuiccMemoryResetRequest', {'resetOptions': (bytes([0x80]), 1)})
-    allowed = (0x9000, 0x9100 | receipts[-1][0]) if mode == 'b' else 0x9000
+    # 91XX refers to the first receipt for A1/A2 and 91YY to the second for B.
+    allowed = (0x9000, 0x9100 | receipts[1 if mode == 'b' else 0][0])
     reply = asn1_v3.decode('EuiccMemoryResetResponse', store(reset, allowed))
     assert reply == {'resetResult': 5}, reply
     for port, receipt in reversed(list(zip(targets, receipts, strict=True))):
         select_port(send, port)
         sms['confirm_sms_receipt'](send, *receipt)
     select_port(send, command_port)
-    assert asn1_v3.decode('ProfileInfoListResponse', store(query)) == before
+    assert_profiles(asn1_v3.decode('ProfileInfoListResponse', store(query)), before[1])
     print(f'4.2.24.2.{2 * MODES[mode] + 2}/02 passed with two SMS receipts', flush=True)
 
 
-def enable_on_ports(send, store, mode, iccids, peer, rpm):
-    ports = (0, 1) if mode == 'b' else (1, 2)
+def enable_on_ports(send, store, mode, iccids, peer, rpm, *, first_port=0):
+    """Complete the default local switch on each initialized port (§2.2.3.2)."""
+    ports = (0, 1)[first_port:] if mode == 'b' else (1, 2)
+    assert len(iccids) <= len(ports), (mode, first_port, len(iccids))
     targets = []
-    for index, (target, iccid) in enumerate(zip(ports, iccids)):
-        fields = {'profileIdentifier': ('iccid', iccid), 'refreshFlag': False}
-        expected = {'enableResult': 0}
+    for index, iccid in enumerate(iccids):
+        target = ports[index]
+        fields = {'profileIdentifier': ('iccid', iccid), 'refreshFlag': mode != 'a2'}
         if mode == 'a1':
             fields['targetEsimPort'] = target
         elif mode == 'b' and index:
-            send(bytes.fromhex('01708001'))
+            # The preceding Reset LSE has closed the old channel.
             select_port(send, target)
             store = rpm['select_isdr'](send)
-        observed = peer['exchange'](store, 'EnableProfileRequest', fields, 'EnableProfileResponse')
         if mode == 'a2':
-            target = observed.get('targetEsimPort')
-            assert target in ports and target not in targets, observed
-            expected['targetEsimPort'] = target
-        assert observed == expected, (observed, expected)
+            observed = peer['exchange'](store, 'EnableProfileRequest', fields, 'EnableProfileResponse')
+            target = assigned_a2_port(observed, targets)
+        else:
+            request = asn1_v3.encode('EnableProfileRequest', fields)
+            raw = store(request, 0x910e if mode == 'a1' else 0x910b)
+            assert asn1_v3.decode('EnableProfileResponse', raw) == {'enableResult': 0}
+            refresh_port(send, mode, target, changed=False)
+            if mode == 'a1':
+                select_port(send, 0)
         targets.append(target)
     return targets
+
+
+def check_port_list(response, iccids, targets, mode, command):
+    entries = profiles_by_iccid(response, iccids)
+    assert len(targets) == 2 and len(iccids) == 3
+    for entry, iccid, target in zip(entries, iccids, [*targets, None], strict=True):
+        expected = {'iccid': iccid, 'profileState': 0}
+        if target is not None:
+            expected['enabledOnEsimPort'] = target
+            expected['profileState'] = enabled_state(entry, mode, target, command)
+        assert entry == expected, (entry, expected)
+    return entries
 
 
 def perform(args, peer, rpm, install_profile, iccids):
@@ -201,34 +239,40 @@ def perform(args, peer, rpm, install_profile, iccids):
         switch_errors(args, peer, rpm, first, enabled=True)
         second_aid = install_profile(args, 2, iccids[1], peer, rpm)
         return switch_profile(args, peer, rpm, profile_info(args, 2, iccids[1], second_aid), first, first_port)
-    nominal = args.client == 'mep-list'
-    busy = args.client == 'mep-busy'
     count = {'mep-list': 3, 'mep-busy': 2, 'mep-reset': 1}[args.client]
     installed = iccids[:count]
     for i, iccid in enumerate(installed, start=1):
         install_profile(args, i, iccid, peer, rpm)
 
     connection, send = rpm['connect_card']()
-    configure(connection, send, args.mep, initialize=False)
+    try:
+        return check_installed(args, connection, send, peer, rpm, installed)
+    finally:
+        connection.disconnect()
+
+
+def check_installed(args, connection, send, peer, rpm, iccids):
+    nominal = args.client == 'mep-list'
+    busy = args.client == 'mep-busy'
+    configure(connection, send, args.mep, initialize=True)
     store = rpm['select_isdr'](send)
     if nominal:
         response = peer['exchange'](store, 'SetNicknameRequest', {'iccid': iccids[2], 'profileNickname': 'Nickname 3'},
                                     'SetNicknameResponse')
         assert response == {'setNicknameResult': 0}
-    targets = enable_on_ports(send, store, args.mep, installed, peer, rpm)
+    # The third Profile in the list case must stay disabled.
+    enabled = iccids[:2]
+    targets = enable_on_ports(send, store, args.mep, enabled, peer, rpm)
 
     # §4.2.24 memory reset and §4.2.20 profile queries use different MEP-B priorities.
     configure(connection, send, args.mep, initialize=True, mep_b_priority='030102' if busy else '030201')
-    for iccid, port in zip(installed, targets):
+    for iccid, port in zip(enabled, targets, strict=True):
         select_port(send, port)
         assert send(bytes.fromhex('00a4000c022fe2')) == b''
         assert send(bytes.fromhex('00b000000a')) == iccid
     if busy:
         select_port(send, targets[-1] if args.mep == 'b' else 0)
-        try:
-            return busy_memory_reset(connection, send, rpm['select_isdr'](send), args.mep, targets, iccids)
-        finally:
-            connection.disconnect()
+        return busy_memory_reset(connection, send, rpm['select_isdr'](send), args.mep, targets, enabled)
     select_port(send, 0)
     store = rpm['select_isdr'](send)
     if nominal:
@@ -238,16 +282,8 @@ def perform(args, peer, rpm, install_profile, iccids):
                 select_port(send, port)
                 store = rpm['select_isdr'](send)
             request = {'tagList': bytes.fromhex('5a9f709f24')}
-            result, entries = peer['exchange'](store, 'ProfileInfoListRequest', request, 'ProfileInfoListResponse')
-            assert result == 'profileInfoListOk' and len(entries) == 3, (result, entries)
-            for index, (entry, iccid) in enumerate(zip(entries, iccids, strict=True)):
-                expected = {'iccid': iccid, 'profileState': int(index < 2)}
-                if index < 2:
-                    expected['enabledOnEsimPort'] = targets[index]
-                    if args.mep == 'b' and targets[index] != port:
-                        assert entry['profileState'] in (0, 1)
-                        expected['profileState'] = entry['profileState']
-                assert entry == expected, (entry, expected)
+            listing = peer['exchange'](store, 'ProfileInfoListRequest', request, 'ProfileInfoListResponse')
+            entries = check_port_list(listing, iccids, targets, args.mep, port)
             print(f'MEP-{args.mep.upper()} command port {port}, tag 9F24, '
                   f'reported ports {[entry.get("enabledOnEsimPort") for entry in entries]}', flush=True)
     else:

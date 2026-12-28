@@ -2086,15 +2086,21 @@ fn stripped_arrays_require_typed_initializers_and_well_typed_reference_bindings(
     assert_eq!(linked.static_fields.last(), Some(&(4, FieldType::Object)));
     assert_eq!(&linked.initial_statics[..3], &[1, 2, 0]);
 
-    // Omitting the descriptor of a package with an instance reference
-    // leaves that field's class or component type unknown.
-    let mut unknown = load_block(include_bytes!(
+    // The constructor binds its instance field to the initialized byte[].
+    // Pointing the same getstatic_a at the short[] must fail verification
+    // because process() reads the alias with baload.
+    let mut alias = load_block(include_bytes!(
         "../../../vesta-testkit/fixtures/javacard/static-arrays.der"
     ))
     .to_vec();
-    let descriptor = component_range(&unknown, 11);
-    unknown.drain(descriptor.start - 3..descriptor.end);
-    assert!(matches!(Package::link(&unknown), Err(Error::Unsupported)));
+    let descriptor = component_range(&alias, 11);
+    alias.drain(descriptor.start - 3..descriptor.end);
+    let linked = Package::link(&alias).unwrap();
+    assert_eq!(linked.field_types.unwrap()[0], FieldType::ByteArray);
+    let load = component_range(&alias, 7).start + 8;
+    assert_eq!(&alias[load..load + 3], &[0x7b, 0, 1]);
+    alias[load + 2] = 9;
+    assert!(matches!(Package::link(&alias), Err(Error::Encoding)));
 }
 
 #[test]

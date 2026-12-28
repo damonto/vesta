@@ -1,6 +1,7 @@
 """Enterprise Profile download cases from SGP.23-1 §4.2.5.2.3."""
 from pySim.esim import rsp, saip
 from sgp23 import make_operational_package, profile_icon
+from sgp23_mep import assigned_a2_port
 
 
 def check_enterprise_downloads(store, enterprise_terminal, start_download, receipt, promote_reference, on_pass, icons, mep):
@@ -87,7 +88,11 @@ def check_enterprise_downloads(store, enterprise_terminal, start_download, recei
     enable = dict(profileIdentifier=('iccid', first['iccid']), refreshFlag=False)
     target = {'targetEsimPort': 1} if mep == 'a1' else {}
     raw = store(encode('EnableProfileRequest', dict(enable, **target)))
-    assert decode('EnableProfileResponse', raw)['enableResult'] == 0
+    reply = decode('EnableProfileResponse', raw)
+    if mep == 'a2':
+        assigned_a2_port(reply)
+    else:
+        assert reply == {'enableResult': 0}, reply
     reference = rules(0xe0)
     promote_reference(first['iccid'], reference)
     download(second, error=22, **standard(2))
@@ -139,10 +144,8 @@ def execute(args, mode, sequence, work):
 
         def change(operation, iccid):
             nonlocal store
-            change_profile(store, port, operation, iccid)
-            assert send.power_on()
-            switch['initialize_ports'](send, port, capability=0x27)
-            store = rpm['select_isdr'](send)
+            store, assigned = change_profile(send, store, port, operation, iccid, capability=0x27)
+            return assigned
 
         initial = enterprise(None if number == 4 else 0x60)
         install(1, initial)
@@ -156,10 +159,10 @@ def execute(args, mode, sequence, work):
         elif number == 3:
             install(2, None)
 
-        change('enable', first)
+        profile_port = change('enable', first)
         inspect(store, first, '5abd', enterpriseConfiguration=initial)
         if port in ('a1', 'a2'):
-            select_port(send, 1)
+            select_port(send, profile_port)
         fields, tail = rpm['field'](encode('UpdateMetadataRequest', {'enterpriseConfiguration': enterprise(0xe0)}),
                                     0xbf2a)
         assert not tail

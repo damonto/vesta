@@ -1,4 +1,5 @@
 //! Private Remote UIM application. See docs/design/uim-remote-compat.md.
+use super::RemoteCard;
 use openssl::sha::Sha256;
 use std::{
     collections::BTreeMap,
@@ -66,9 +67,13 @@ impl Compat {
 
     pub(super) fn transmit(
         &mut self,
-        card: &mut impl ReaderCard,
+        card: &mut impl RemoteCard,
         cmd: &[u8],
     ) -> (Vec<u8>, Receipt) {
+        // REFRESH, termination and receipt delivery can close a channel
+        // between requests. Check the card before serving any cached bytes.
+        self.channels
+            .retain(|&number, _| card.isdr_selected(number));
         let &[cla, ins, p1, p2, ..] = cmd else {
             return (card.transmit(cmd), Receipt::Pending);
         };
@@ -272,8 +277,53 @@ mod tests {
     }
 
     #[test]
+    fn probe_preserves_mode_and_request_id_and_excludes_le_from_digest() {
+        let mut channel = Channel::default();
+        assert_eq!(
+            channel.control(b"\x81\xe2\x7e\x00\x08VST1\0\0\0\0"),
+            [0x6a, 0x80]
+        );
+        assert_eq!(
+            channel.control(b"\x81\xe2\x7e\x00\x08VST1\0\0\0\x01"),
+            b"VST1\x03\x20\x00\x90\x00"
+        );
+        let probe = b"\x81\xe2\x7e\x01\x04VST1\0";
+        let mut expected = b"VST1\0\0\0\0\0\0\x03\xd0\0\0\0\0".to_vec();
+        expected.extend((0..974).map(|i| (i % 251) as u8));
+        expected.extend([0x90, 0]);
+        let digest = openssl::sha::sha256(&[&probe[..9], &expected].concat());
+        expected.extend(digest);
+        expected.extend([0x90, 0]);
+
+        struct NoCard;
+        impl ReaderCard for NoCard {
+            fn power_on(&mut self) -> Vec<u8> {
+                unreachable!()
+            }
+            fn power_off(&mut self) {
+                unreachable!()
+            }
+            fn transmit(&mut self, _: &[u8]) -> Vec<u8> {
+                unreachable!()
+            }
+        }
+        assert!(!channel.framed);
+        for mode in [2, 1] {
+            assert_eq!(channel.control(&[0x81, 0xe2, 0x7e, 2, 1, mode]), [0x90, 0]);
+            assert_eq!(channel.store(&mut NoCard, probe), expected);
+            assert_eq!(channel.framed, mode == 2);
+            assert_eq!(channel.next_id, Some(1));
+        }
+    }
+
+    #[test]
     fn read_is_bound_to_the_latest_request_and_channel() {
         struct Card;
+        impl RemoteCard for Card {
+            fn isdr_selected(&self, _: u8) -> bool {
+                true
+            }
+        }
         impl ReaderCard for Card {
             fn power_on(&mut self) -> Vec<u8> {
                 unreachable!()
@@ -342,6 +392,11 @@ mod tests {
     #[test]
     fn selection_and_port_changes_drop_previous_session() {
         struct Card;
+        impl RemoteCard for Card {
+            fn isdr_selected(&self, _: u8) -> bool {
+                true
+            }
+        }
         impl ReaderCard for Card {
             fn power_on(&mut self) -> Vec<u8> {
                 unreachable!()

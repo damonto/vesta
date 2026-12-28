@@ -147,18 +147,25 @@ def open_isdr(terminal_capability=None, *, initialize=None):
     return select_isdr(send)
 
 
+def store_data(send, channel_bits, raw, expected, case3, intermediate):
+    # SGP.23-1 Annex C, MTD_STORE_DATA_SCRIPT. Case 4 includes Le in every block.
+    if not raw:
+        raise ValueError('STORE DATA requires a nonempty payload')
+    for i, start in enumerate(range(0, len(raw), 255)):
+        block = raw[start:start+255]
+        last = start + len(block) == len(raw)
+        p1 = (0x90 if last else 0x10) | int(not case3)
+        header = bytes([0x80 | channel_bits, 0xe2, p1, i % 256, len(block)])
+        command = header + block + (bytes(1) if not case3 else b'')
+        response = send(command, expected if last else intermediate)
+        if last:
+            return response
+        assert not response
+
+
 def select_isdr(send, *, enabled=None, select_status=0x9000):
-    def store(raw, expected=0x9000, *, case3=False):
-        for i, start in enumerate(range(0, len(raw), 220)):
-            block = raw[start:start+220]
-            last = start + len(block) == len(raw)
-            p1 = (0x90 if last else 0x10) | int(not case3)
-            header = bytes([0x80 | channel_bits, 0xe2, p1, i % 256, len(block)])
-            command = header + block + (bytes(1) if last and not case3 else b'')
-            response = send(command, expected if last else 0x9000)
-            if last:
-                return response
-            assert not response
+    def store(raw, expected=0x9000, *, case3=False, intermediate=0x9000):
+        return store_data(send, channel_bits, raw, expected, case3, intermediate)
 
     channel, = send(bytes.fromhex('0070000001'), select_status)
     assert 1 <= channel <= 19, channel

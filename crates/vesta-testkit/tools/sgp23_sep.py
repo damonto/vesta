@@ -4,6 +4,7 @@ import runpy
 import subprocess
 
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles
 from sgp23 import initialize, profile_icon
 from sgp23_reset import Connection
 
@@ -45,6 +46,7 @@ def execute(args, mode, sequence, work):
         certs, identity = args.lab / 'smdpp-data/certs', args.lab / 'identity'
 
         def install(number, *, enabled=False, reject=False):
+            nonlocal store
             iccid = switches['ICCIDS'][number] if number != 3 else switch['tool']('check-profiles-info.py')['ICCIDS'][2]
             metadata = switch['operational_metadata'](number, iccid, args.icons)
             result = switch['install_order'](store, number, certs, identity, linux['EID'], DP1,
@@ -52,14 +54,14 @@ def execute(args, mode, sequence, work):
             if reject:
                 return
             if enabled:
-                change_profile(store, 'sep', 'enable', iccid)
+                store, _ = change_profile(send, store, 'sep', 'enable', iccid)
             return dict(iccid=iccid, isdpAid=result[1], profileState=int(enabled), profileClass=2,
                         serviceProviderName=f'SP Name {number}', profileName=f'Operational Profile Name {number}',
                         iconType=1, icon=profile_icon(args.icons, number))
 
         def assert_listing(*entries):
             response = store(asn1_v3.encode('ProfileInfoListRequest', {}))
-            assert asn1_v3.decode('ProfileInfoListResponse', response) == ('profileInfoListOk', list(entries))
+            assert_profiles(asn1_v3.decode('ProfileInfoListResponse', response), entries)
 
         def ppr1_forbidden():
             data = asn1_v3.decode('EUICCInfo2', store(bytes.fromhex('bf2200')))
@@ -71,13 +73,13 @@ def execute(args, mode, sequence, work):
             assert ppr1_forbidden()
             install(4, reject=True)
             assert_listing(first)
-            change_profile(store, 'sep', 'delete', first['iccid'])
+            change_profile(send, store, 'sep', 'delete', first['iccid'])
             assert not ppr1_forbidden()
         elif sequence == ADDITIONAL:
             assert store(bytes.fromhex('bf4300')) == rat.read_bytes()
             fourth = install(4)
             assert_listing(fourth)
-            change_profile(store, 'sep', 'delete', fourth['iccid'])
+            change_profile(send, store, 'sep', 'delete', fourth['iccid'])
             assert_listing(install(3))
         elif sequence == DURING_AUTH:
             first = install(1, enabled=True)

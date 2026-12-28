@@ -105,13 +105,18 @@ fn aid<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     bytes(input, n.into())
 }
 
-// VM spec 6.10.3. All offsets are relative to the Method component body.
-fn exception_handlers<'a>(methods: &'a [u8], pool: &[[u8; 4]]) -> Result<Cow<'a, [[u8; 8]]>> {
+// JCVM §6.10. The first method starts immediately after the exception table.
+// Both offsets and handler targets are relative to the Method component body.
+fn method_header(methods: &[u8]) -> Result<(usize, &[[u8; 8]])> {
     let mut input = methods;
     let count = usize::from(bytes(&mut input, 1)?[0]);
     let handlers = bytes(&mut input, 8 * count)?.as_chunks::<8>().0;
+    Ok((methods.len() - input.len(), handlers))
+}
+
+fn exception_handlers<'a>(methods: &'a [u8], pool: &[[u8; 4]]) -> Result<Cow<'a, [[u8; 8]]>> {
+    let (first_method, handlers) = method_header(methods)?;
     let mut canonical = Cow::Borrowed(handlers);
-    let first_method = methods.len() - input.len();
     let mut previous = 0;
     for (i, &[a, b, c, d, e, f, g, h]) in handlers.iter().enumerate() {
         let start = usize::from(u16::from_be_bytes([a, b]));

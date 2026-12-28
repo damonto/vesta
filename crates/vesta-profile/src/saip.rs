@@ -1021,7 +1021,9 @@ pub(super) fn interpret_profile(
         }
         if pe != 0xb0 && !matches!(pe, 0xb3..=0xb6) {
             validate_fields(fields, 0)?;
-            if fields.is_empty() && pe != 0xbf21 {
+            // A template ID alone is valid when every File is optional (e.g.
+            // PE-OPT-CSIM, §8.3.4.6.2). The template parser checks required Files.
+            if encoded_fields.is_empty() {
                 return Err(Error::Encoding);
             }
             img.provisioning.push(ProvisioningRecord {

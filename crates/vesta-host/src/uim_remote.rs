@@ -104,9 +104,19 @@ impl Pending {
     }
 }
 
+trait RemoteCard: ReaderCard {
+    fn isdr_selected(&self, channel: u8) -> bool;
+}
+
+impl RemoteCard for Host {
+    fn isdr_selected(&self, channel: u8) -> bool {
+        !self.failed && self.card.isdr_selected(channel)
+    }
+}
+
 fn run(
     transport: &mut Transport,
-    card: &mut impl ReaderCard,
+    card: &mut impl RemoteCard,
     slot: u32,
     compat_enabled: bool,
     stop: &AtomicBool,

@@ -1,5 +1,6 @@
 """SGP.23-1 §4.2.28.2.9. Enterprise rules and signed RPM responses."""
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles
 
 import sgp23_mep as mep
 from sgp23_rpm import reader, refresh, signed_command
@@ -44,13 +45,14 @@ def execute(args, mode, sequence, work):
     with reader(args, mode, work, capability=capability) as send:
         store = rpm['select_isdr'](send)
 
+        profile_port = None
+
         def local(profile, enable):
-            nonlocal store
-            change_profile(store, port, 'enable' if enable else 'disable', profile['iccid'])
+            nonlocal store, profile_port
+            operation = 'enable' if enable else 'disable'
+            store, profile_port = change_profile(send, store, port, operation, profile['iccid'],
+                                                 capability=capability, occupied=(profile_port,))
             profile['profileState'] = int(enable)
-            assert send.power_on()
-            switch['initialize_ports'](send, port, capability=capability)
-            store = rpm['select_isdr'](send)
 
         def install(number, config, *, reference=0, enabled=False, tags=None):
             wire = switch['iccids'][number - 1]
@@ -120,7 +122,7 @@ def execute(args, mode, sequence, work):
 
         def directory():
             reply = asn1_v3.decode('ProfileInfoListResponse', store(bytes.fromhex('bf2d00')))
-            assert reply == ('profileInfoListOk', profiles)
+            assert_profiles(reply, profiles)
 
         directory()
         if case == 8:
@@ -136,7 +138,7 @@ def execute(args, mode, sequence, work):
             store = rpm['select_isdr'](send)
             directory()
             if port != 'sep':
-                mep.select_port(send, 0 if port == 'b' else 1)
+                mep.select_port(send, profile_port)
             send(bytes.fromhex('00a4000c022fe2'))
             assert send(bytes.fromhex('00b000000a')) == second
         elif case in (4, 5, 6, 7, 10):
@@ -150,13 +152,13 @@ def execute(args, mode, sequence, work):
             le = signed_command(store, args.lab, ('enable', dict(iccid=first)), expected,
                                 enterprise=case != 9, proactive=success)
             if success:
-                store = refresh(send, port, le, capability=capability)
+                store, profile_port = refresh(send, port, le, capability=capability)
                 profiles[0]['profileState'] = 1
         directory()
         if case in (1, 3):
             request = asn1_v3.encode('ProfileInfoListRequest', dict(searchCriteria=('iccid', first)))
-            assert asn1_v3.decode('ProfileInfoListResponse', store(request)) == ('profileInfoListOk', profiles)
+            assert_profiles(asn1_v3.decode('ProfileInfoListResponse', store(request)), profiles)
             if port in ('a1', 'a2'):
-                mep.select_port(send, 1)
+                mep.select_port(send, profile_port)
             assert not send(bytes.fromhex('00a4000c022fe2'))
             assert send(bytes.fromhex('00b000000a')) == first

@@ -325,7 +325,8 @@ fn waiting_interval(reader: &Reader<impl ReaderCard>) -> Duration {
     // Half the negotiated waiting time, capped at one second. T=1's BWT
     // additionally includes eleven ETUs; omitting them schedules us early.
     let factor = if reader.protocol == 0 {
-        let fi = if matches!(reader.parameters[0], 0x94 | 0x95) {
+        // TS 102 221 §7.2.2.1: WWT = 960 × WI × Fi / f, independent of Di.
+        let fi = if reader.parameters[0] >> 4 == 9 {
             512
         } else {
             372
@@ -656,20 +657,41 @@ mod tests {
         assert!(results.recv().is_err());
     }
 
-    #[test]
-    fn zero_host_waiting_integer_preserves_the_cards_waiting_interval() {
-        struct Card;
-        impl ReaderCard for Card {
+    fn t0_reader(atr: &[u8]) -> Reader<impl ReaderCard + '_> {
+        struct Card<'a>(&'a [u8]);
+        impl ReaderCard for Card<'_> {
             fn power_on(&mut self) -> Vec<u8> {
-                vec![0x3b, 0x80, 0x40, 2]
+                self.0.to_vec()
             }
             fn power_off(&mut self) {}
             fn transmit(&mut self, _: &[u8]) -> Vec<u8> {
-                vec![0x90, 0]
+                unreachable!()
             }
         }
-        let mut reader = Reader::new(Card);
-        reader.exchange(&[0x62, 0, 0, 0, 0, 0, 1, 1, 0, 0]).unwrap();
+        let mut reader = Reader::new(Card(atr));
+        assert_eq!(
+            reader.exchange(&[0x62, 0, 0, 0, 0, 0, 1, 1, 0, 0]).unwrap()[7],
+            0
+        );
+        reader
+    }
+
+    #[test]
+    fn t0_extension_interval_depends_on_fi_across_all_advertised_rates() {
+        let mut reader = t0_reader(&[0x3b, 0x10, 0x97]);
+        assert_eq!(waiting_interval(&reader), Duration::from_micros(446_400));
+        for fi_di in 0x94..=0x97 {
+            let reply = reader
+                .exchange(&[0x61, 5, 0, 0, 0, 0, 2, 0, 0, 0, fi_di, 0, 0, 10, 0])
+                .unwrap();
+            assert_eq!(reply[7], 0);
+            assert_eq!(waiting_interval(&reader), Duration::from_micros(614_400));
+        }
+    }
+
+    #[test]
+    fn zero_host_waiting_integer_preserves_the_cards_waiting_interval() {
+        let mut reader = t0_reader(&[0x3b, 0x80, 0x40, 2]);
         let reply = reader
             .exchange(&[0x61, 5, 0, 0, 0, 0, 2, 0, 0, 0, 0x11, 0, 0, 0, 0])
             .unwrap();

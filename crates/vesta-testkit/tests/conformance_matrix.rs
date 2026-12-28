@@ -1,8 +1,5 @@
 //! Operator-independent CAP variants with source-defined APDU and recovery oracles.
 //! Tests the Profile runtime, not BPP transport or SQLite recovery.
-//! With no selectors, the declared regression scope excludes stripped helper
-//! and static-array CAPs: their known installation gaps are still executable
-//! through explicit selectors and must remain visible in framework reports.
 use std::{collections::BTreeMap, path::Path, process::Command};
 use vesta_profile::{
     apdu::tlv, install_with_entropy, restore_with_entropy, ApduTransport, Applet, InstalledProfile,
@@ -32,12 +29,7 @@ fn cases(values: Vec<Option<String>>) -> Vec<Vec<String>> {
                 })
                 .collect();
         }
-        return rows
-            .into_iter()
-            .filter(|row| {
-                row[1] == "present" || matches!(row[0].as_str(), "static-fields" | "static-int")
-            })
-            .collect();
+        return rows;
     }
     assert!(
         values.iter().all(Option::is_some),
@@ -400,9 +392,7 @@ fn descriptor_transform_preserves_executable_components() {
 
 #[test]
 fn matrix_selectors_reject_missing_or_unknown_values() {
-    assert_eq!(cases(vec![None; 4]).len(), 24);
-    // Explicit selections never suppress a known gap. The lifecycle assertion
-    // still requires a successful installation, so the audit records failure.
+    assert_eq!(cases(vec![None; 4]).len(), 32);
     assert_eq!(
         cases(vec![
             Some("helper".into()),

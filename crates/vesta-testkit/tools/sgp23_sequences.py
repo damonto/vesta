@@ -21,7 +21,8 @@ import sgp23_rpm_multi
 import sgp23_rpm_notifications
 import sgp23_reset
 import sgp23_sep
-from sgp23 import TERMINAL_PROFILE, terminal_profile
+import sgp23_mep
+from sgp23 import TERMINAL_PROFILE, fetch_refresh, proactive_response, terminal_profile
 
 
 def tool(name):
@@ -172,22 +173,45 @@ def check_info(store, sequence):
         assert info['bits'](second['euiccRspCapability']) == set(range(25)) - {1, 19}
 
 
-def change_profile(store, port, operation, iccid):
-    fields = ('iccid', iccid)
-    if operation != 'delete':
-        fields = {'profileIdentifier': fields, 'refreshFlag': False}
-        if operation == 'enable' and port == 'a1':
-            fields['targetEsimPort'] = 1
+def change_profile(send, store, port, operation, iccid, *, capability=7, occupied=()):
+    """SGP.23-1 §2.2.3.2. Return the active ISD-R channel and newly enabled port."""
+    identifier = ('iccid', iccid)
+    if operation == 'delete':
+        result = notifications['exchange'](store, 'DeleteProfileRequest', identifier, 'DeleteProfileResponse')
+        assert result == {'deleteResult': 0}, result
+        return store, None
+
+    assert operation in ('enable', 'disable'), operation
+    enabling = operation == 'enable'
+    target = 1 if port == 'a1' else 0
+    fields = {'profileIdentifier': identifier, 'refreshFlag': port != 'a2'}
+    if enabling and port == 'a1':
+        fields['targetEsimPort'] = target
     name = operation.capitalize() + 'Profile'
-    result = notifications['exchange'](store, name + 'Request', fields, name + 'Response')
     expected = {operation + 'Result': 0}
-    if operation == 'enable' and port == 'a2':
-        assert result['targetEsimPort'] in (1, 2)
-        expected['targetEsimPort'] = result['targetEsimPort']
-    assert result == expected, result
+    if port == 'a2':
+        result = notifications['exchange'](store, name + 'Request', fields, name + 'Response')
+        if enabling:
+            target = sgp23_mep.assigned_a2_port(result, occupied)
+        else:
+            assert result == expected, result
+    else:
+        raw, le = proactive_response(store(asn1_v3.encode(name + 'Request', fields), None))
+        result = asn1_v3.decode(name + 'Response', raw)
+        assert result == expected, result
+        if port == 'sep':
+            fetch_refresh(send, le, 4)
+        else:
+            assert le == (14 if port == 'a1' else 11), le
+            sgp23_mep.refresh_port(send, port, target, changed=False)
+
+    # A switch clears terminal state. Reinitialize before further operations.
+    assert send.power_on()
+    switch['initialize_ports'](send, port, capability=capability)
+    return rpm['select_isdr'](send), target if enabling else None
 
 
-def check_notifications(args, port, sequence, lab, store):
+def check_notifications(args, port, sequence, lab, send, store):
     operation, index, steps = NOTIFICATIONS[sequence]
     identity = lab / 'identity'
     receipts = {}
@@ -212,7 +236,8 @@ def check_notifications(args, port, sequence, lab, store):
         assert result == {'deleteNotificationStatus': 0}
 
     def change(step):
-        change_profile(store, port, step, switch['iccids'][0])
+        nonlocal store
+        store, _ = change_profile(send, store, port, step, switch['iccids'][0])
 
     notifications['check_empty_card'](store)
     expected, metadata, installs = notifications['prepare_notifications'](
@@ -249,16 +274,16 @@ def check_lifecycle(args, port, session):
             for address in (DP1, DP2)
         ],
     })
-    with session() as store:
+    with session() as (_, store):
         receipt, _ = switch['install_order'](store, 1, args.lab / 'smdpp-data/certs', identity,
                                              linux['EID'], DP1, metadata, bytes.fromhex('b805800388370a'))
         numbers = switch['check_queue'](store, identity, [('profileInstallationResult', 1, 128)], receipt)
         switch['acknowledge'](store, numbers)
         seq, = numbers
     for operation, event in [('enable', 64), ('disable', 32), ('delete', 16)]:
-        with session() as store:
-            change_profile(store, port, operation, iccid)
-        with session() as store:
+        with session() as (send, store):
+            change_profile(send, store, port, operation, iccid)
+        with session() as (_, store):
             seq = notifications['check_recipients'](store, identity, switch['verify_notification'], event, seq)
 
 
@@ -274,7 +299,7 @@ def check_profiles(args, port, sequence, work, session):
 
     ids = profiles['ICCIDS']
     aids = []
-    with session() as store:
+    with session() as (send, store):
         for number in range(1, count + 1):
             icon = switch['profile_icon'](args.icons, number)
             (work / f'profile_O{number}.png').write_bytes(icon)
@@ -289,18 +314,18 @@ def check_profiles(args, port, sequence, work, session):
             result = notifications['exchange'](store, 'SetNicknameRequest', fields, 'SetNicknameResponse')
             assert result == {'setNicknameResult': 0}
         if enabled:
-            change_profile(store, port, 'enable', ids[enabled - 1])
+            change_profile(send, store, port, 'enable', ids[enabled - 1])
 
     if sequence in QUERIES:
-        with session() as store:
+        with session() as (_, store):
             def listing(request):
                 return store(asn1_v3.encode('ProfileInfoListRequest', request))
             return profiles['verify_queries'](listing, aids, work, only=index)
     if sequence in NICKNAMES:
-        with session() as store:
+        with session() as (_, store):
             nickname['verify'](index, 'prepare', store)
     for phase in ('exercise', 'reopen'):
-        with session() as store:
+        with session() as (_, store):
             if sequence in NICKNAMES:
                 nickname['verify'](index, phase, store)
             else:
@@ -369,7 +394,7 @@ def execute(args, mode, sequence, work):
     def session():
         with release['reader'](args.vesta, db, lab, linux, address=None if sequence in SERVER_ERRORS else DP1) as send:
             switch['initialize_ports'](send, port)
-            yield rpm['select_isdr'](send)
+            yield send, rpm['select_isdr'](send)
 
     if sequence == '5.2.8.2.1/01':
         return check_lifecycle(args, port, session)
@@ -399,7 +424,7 @@ def execute(args, mode, sequence, work):
             terminal_profile(send, TERMINAL_PROFILE)
         return
 
-    with session() as store:
+    with session() as (send, store):
         if sequence in SERVER_ERRORS:
             first = asn1_v3.decode('EUICCInfo1', store(bytes.fromhex('bf2000')))
             return auth['verify_v3_server_error'](store, first, server, variant, int(sequence[-2:]))
@@ -414,7 +439,7 @@ def execute(args, mode, sequence, work):
         elif sequence in info['SEQUENCES']:
             return check_info(store, sequence)
         elif sequence in NOTIFICATIONS:
-            return check_notifications(args, port, sequence, lab, store)
+            return check_notifications(args, port, sequence, lab, send, store)
         elif sequence == '4.2.20.2.1/26':
             assert store(bytes.fromhex('bf2d00')) == bytes.fromhex('bf2d02a000')
             return
@@ -423,7 +448,7 @@ def execute(args, mode, sequence, work):
             return
         else:
             raise ValueError(sequence)
-    with session() as store:
+    with session() as (_, store):
         read_addresses(store, replacement)
 
 

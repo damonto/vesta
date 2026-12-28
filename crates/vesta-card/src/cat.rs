@@ -1281,9 +1281,11 @@ mod tests {
         let profile = [0x80, 0x10, 0, 0, 3, 0, 0, 0x80];
         let get_response = [0, 0xc0, 0, 0, 0];
         assert_eq!(card.transmit(&profile), [0x91, 11]);
-        assert_eq!(card.transmit(&[1, 0xc0, 0, 0, 0]), [0x69, 0x85]);
+        // The other channel has no response and polling it loses the
+        // original response. Neither channel can collect the notice now.
+        assert_eq!(card.transmit(&[1, 0xc0, 0, 0, 0]), [0x6f, 0]);
         assert_eq!(card.transmit(&get_response), [0x6f, 0]);
-        assert_eq!(card.transmit(&get_response), [0x69, 0x85]);
+        assert_eq!(card.transmit(&get_response), [0x6f, 0]);
 
         assert_eq!(card.transmit(&profile), [0x91, 11]);
         card.interrupt_t0();

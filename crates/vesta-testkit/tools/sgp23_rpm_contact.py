@@ -44,10 +44,7 @@ def execute(args, mode, sequence, work):
                                 linux['EID'], DP1, asn1_v3.encode('StoreMetadataRequest', metadata))
         enabled = case not in (5, 6)
         if enabled:
-            change_profile(store, port, 'enable', wire)
-            assert send.power_on()
-            switch['initialize_ports'](send, port)
-            store = rpm['select_isdr'](send)
+            store, _ = change_profile(send, store, port, 'enable', wire)
         query = asn1_v3.encode('ProfileInfoListRequest', dict(tagList=bytes.fromhex('5a9f70bc')))
         profile = dict(iccid=wire, profileState=int(enabled))
         if case not in (4, 7):

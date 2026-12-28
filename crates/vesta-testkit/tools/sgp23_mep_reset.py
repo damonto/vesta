@@ -1,5 +1,6 @@
 """SGP.23-1 §4.2.24.2 memory reset of MEP cards, including cold readback."""
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles, profiles_by_iccid
 from sgp23_mep import busy_memory_reset, configure, enable_on_ports, select_port
 
 
@@ -10,6 +11,14 @@ def run_sequence(args, info, peer, rpm, free_memory, root_ds, *, connect_card, i
     enabled = number in (4, 5)
     keep_profiles = number in (2, 5)
     expected_dp = info['ADDRESS'] if number in (0, 1, 4) else None
+    targets = (0, 1) if args.mep == 'b' else (1, 2)
+    if enabled and args.mep == 'a2':
+        # The configure, exercise and reopen phases can run in different processes.
+        # Preserve the original EnableProfile assignments for independent readback.
+        mapping = args.state_dir / f'mep-a2-reset-{number}.ports'
+        if args.phase != 'configure':
+            targets = tuple(mapping.read_bytes())
+            assert sorted(targets) == [1, 2], targets
     if args.phase == 'configure':
         for i, iccid in zip(pair, ids, strict=True):
             if install is None:
@@ -21,7 +30,6 @@ def run_sequence(args, info, peer, rpm, free_memory, root_ds, *, connect_card, i
     try:
         configure(connection, send, args.mep, initialize=True, mep_b_priority='030102')
         if args.phase in ('busy', 'busy-reopen'):
-            targets = (0, 1) if args.mep == 'b' else (1, 2)
             for port, iccid in zip(targets, ids, strict=True):
                 select_port(send, port)
                 assert send(bytes.fromhex('00a4000c022fe2')) == b''
@@ -45,7 +53,9 @@ def run_sequence(args, info, peer, rpm, free_memory, root_ds, *, connect_card, i
             if keep_profiles:
                 assert query('SetNickname', {'iccid': ids[1], 'profileNickname': 'Nickname 3'}) == {'setNicknameResult': 0}
             if enabled:
-                enable_on_ports(send, store, args.mep, ids, peer, rpm)
+                assigned = enable_on_ports(send, store, args.mep, ids, peer, rpm)
+                if args.mep == 'a2':
+                    mapping.write_bytes(bytes(assigned))
                 configure(connection, send, args.mep, initialize=True, mep_b_priority='030102')
                 store = rpm['select_isdr'](send)
             for item in notices():
@@ -56,8 +66,7 @@ def run_sequence(args, info, peer, rpm, free_memory, root_ds, *, connect_card, i
         if args.phase == 'exercise':
             config = query('EuiccConfiguredData')
             assert (config['rootDsAddress'], config['defaultDpAddress']) == (root_ds, info['ADDRESS'])
-            kind, before = query('ProfileInfoList')
-            assert kind == 'profileInfoListOk' and [p['iccid'] for p in before] == ids, before
+            before = profiles_by_iccid(query('ProfileInfoList'), ids)
             if number == 1:
                 available = free_memory(store)
             mask = 0x20 if keep_profiles else 0xa0 if number == 3 else 0x80
@@ -76,10 +85,9 @@ def run_sequence(args, info, peer, rpm, free_memory, root_ds, *, connect_card, i
             if number == 1:
                 assert free_memory(store) > available
             if keep_profiles:
-                assert query('ProfileInfoList') == (kind, before)
+                assert_profiles(query('ProfileInfoList'), before)
 
-        kind, after = query('ProfileInfoList')
-        assert kind == 'profileInfoListOk' and [p['iccid'] for p in after] == (ids if keep_profiles else []), after
+        after = profiles_by_iccid(query('ProfileInfoList'), ids if keep_profiles else [])
         if keep_profiles:
             assert after[1]['profileNickname'] == 'Nickname 3'
         config = query('EuiccConfiguredData')
@@ -97,7 +105,7 @@ def run_sequence(args, info, peer, rpm, free_memory, root_ds, *, connect_card, i
                 assert number == 4 and event['profileManagementOperation'] == peer['bit_string'](peer['DISABLE'])
                 disabled.append(iccid)
         assert sorted(deleted) == sorted(expected_ids) and len(set(disabled)) == len(disabled), events
-        for index, port in enumerate((0, 1) if args.mep == 'b' else (1, 2)):
+        for index, port in enumerate(targets):
             select_port(send, port)
             present = enabled and keep_profiles
             send(bytes.fromhex('00a4000c022fe2'), 0x9000 if present else 0x6a82)

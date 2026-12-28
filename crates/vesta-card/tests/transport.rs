@@ -584,6 +584,30 @@ fn terminal_negotiates_each_lpa_interface_again_after_reset() {
 }
 
 #[test]
+fn t0_get_response_requires_a_related_command() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.power_on();
+
+    // TS 102 230-2 §6.10.1.1.3. A SELECT with FCP has data to collect,
+    // whereas STATUS with P2=0C does not start a response exchange.
+    let select = card.transmit(&[0, 0xa4, 0, 4, 2, 0x3f, 0]);
+    assert_eq!(select[0], 0x61);
+    let fcp = card.transmit(&[0, 0xc0, 0, 0, select[1]]);
+    assert!(fcp.ends_with(&[0x90, 0]));
+    assert_eq!(fcp[0], 0x62);
+    assert!(fcp.windows(4).any(|field| field == [0x83, 2, 0x3f, 0]));
+    assert_eq!(card.transmit(&[0x80, 0xf2, 0, 12, 0]), [0x90, 0]);
+    assert_eq!(card.transmit(&[0, 0xc0, 0, 0, 0]), [0x6f, 0]);
+
+    // §6.8.3.1.3 steps 29–36. A rejected instruction also leaves no
+    // response. Invalid CLA and closed channel retain their own errors.
+    assert_eq!(card.transmit(&[0, 0x6f, 0, 0, 0]), [0x6d, 0]);
+    assert_eq!(card.transmit(&[0, 0xc0, 0, 0, 0]), [0x6f, 0]);
+    assert_eq!(card.transmit(&[0x30, 0xc0, 0, 0, 0]), [0x6e, 0]);
+    assert_eq!(card.transmit(&[0x81, 0xf2, 0, 0, 0]), [0x68, 0x81]);
+}
+
+#[test]
 fn interleaving_a_command_on_another_channel_discards_a_t0_response() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.power_on();

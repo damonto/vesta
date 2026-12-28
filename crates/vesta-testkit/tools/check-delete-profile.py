@@ -12,6 +12,7 @@ import tempfile
 from zipfile import ZipFile
 
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles
 from sgp23 import initialize
 
 TOOLS = Path(__file__).resolve().parent
@@ -69,7 +70,7 @@ def verify_delete(store, aids, icons, case, sequence, phase):
         fields = {} if criteria is None else {'searchCriteria': criteria}
         return PEER['exchange'](store, 'ProfileInfoListRequest', fields, 'ProfileInfoListResponse')
     if phase == 'exercise':
-        assert listing() == ('profileInfoListOk', profiles)
+        assert_profiles(listing(), profiles)
         request = asn1_v3.encode('DeleteProfileRequest', selector)
         if case == 3:
             assert store(request, (0x9000, 0x6a82, 0x6985, 0x6985)[expected], case3=True) == b''
@@ -77,7 +78,7 @@ def verify_delete(store, aids, icons, case, sequence, phase):
             assert asn1_v3.decode('DeleteProfileResponse', store(request)) == {'deleteResult': expected}
     if expected == 0:
         assert listing(selector) == ('profileInfoListOk', [])
-    assert listing() == ('profileInfoListOk', profiles if expected else [])
+    assert_profiles(listing(), profiles if expected else [])
 
 
 def main():

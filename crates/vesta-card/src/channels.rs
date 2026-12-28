@@ -58,6 +58,13 @@ impl Channel {
         (data, 0x6100 | u16::from(remaining as u8))
     }
 
+    pub(super) fn is_file_channel(&self) -> bool {
+        self.platform.is_none()
+            && self.ara.is_none()
+            && self.domain.is_none()
+            && self.applet.is_none()
+    }
+
     pub(super) fn gsm_application_selected(&self) -> bool {
         self.applet.is_some() && vesta_profile::is_gsm_application(&self.aid)
     }
@@ -71,6 +78,19 @@ impl Channel {
 }
 
 impl Card {
+    /// Whether the terminal channel on the current port still selects ISD-R.
+    /// A reset or termination can close it without a MANAGE CHANNEL command.
+    pub fn isdr_selected(&self, channel: u8) -> bool {
+        self.powered
+            && !self.port.terminated
+            && self
+                .port
+                .channels
+                .get(usize::from(channel))
+                .and_then(Option::as_deref)
+                .is_some_and(|ch| ch.platform == Some(PlatformDomain::Isdr))
+    }
+
     pub(super) fn manage(&mut self, origin: usize, c: &Command) -> Result<Vec<u8>> {
         if !c.data.is_empty() {
             return Err(Sw::LENGTH);

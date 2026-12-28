@@ -912,13 +912,9 @@ fn other_file_channels(
     origin: Option<usize>,
 ) -> impl Iterator<Item = &Channel> {
     channels.iter().enumerate().filter_map(move |(i, channel)| {
-        channel.as_deref().filter(|ch| {
-            Some(i) != origin
-                && ch.platform.is_none()
-                && ch.ara.is_none()
-                && ch.domain.is_none()
-                && ch.applet.is_none()
-        })
+        channel
+            .as_deref()
+            .filter(|ch| Some(i) != origin && ch.is_file_channel())
     })
 }
 

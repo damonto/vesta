@@ -57,11 +57,8 @@ def execute(args, mode, sequence, work):
             assert notifications['exchange'](store, 'SetNicknameRequest', nickname, 'SetNicknameResponse') == {
                 'setNicknameResult': 0}
             records[2].update(nickname)
-            change_profile(store, 'sep', 'enable', ids[0])
+            store, _ = change_profile(send, store, 'sep', 'enable', ids[0])
             records[0]['profileState'] = 1
-            assert send.power_on()
-            switch['initialize_ports'](send, 'sep')
-            store = rpm['select_isdr'](send)
 
         if case in (2, 4, 5, 9, 13, 14):
             search = ('profileOwnerOid', '2.888.999' if case == 9 else OWNER)
@@ -85,6 +82,7 @@ def execute(args, mode, sequence, work):
                 if raw.startswith(bytes.fromhex('bf44')):
                     data, pending = proactive_response(store(enable, None, case3=True))
                     assert not data
+                    return store(raw, expected, intermediate=0x9100 | pending)
                 return store(raw, expected)
 
             expected = dict(rpmCommandResultData=('listProfileInfoResult', ('profileInfoListError', 11)))

@@ -2,6 +2,7 @@
 import subprocess
 
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles, profiles_by_iccid
 from sgp23 import PROFILE_STATE_CHANGE, TERMINAL_PROFILE, fetch_refresh, initialize, profile_icon, terminal_profile
 import sgp23_mep as mep
 from sgp23_reset import Connection
@@ -110,14 +111,16 @@ def execute(args, mode, sequence, work):
                 entries[2].update(nickname)
             if port == 'sep':
                 if enabled:
-                    change_profile(store, port, 'enable', ids[0])
+                    change_profile(send, store, port, 'enable', ids[0])
                 targets = [0] if enabled else []
             else:
-                if operation == 'select' and n == 9:
+                first_port = int(operation == 'select' and n == 9)
+                if first_port:
                     send(bytes.fromhex('01708001'))
                     mep.select_port(send, 1)
                     store = rpm['select_isdr'](send)
-                targets = mep.enable_on_ports(send, store, port, ids[:enabled], notifications, rpm)
+                targets = mep.enable_on_ports(send, store, port, ids[:enabled], notifications, rpm,
+                                              first_port=first_port)
         connection = Connection(send)
         if operation == 'select':
             if n <= 2:
@@ -144,10 +147,7 @@ def execute(args, mode, sequence, work):
                 store = rpm['select_isdr'](send)
                 query = {'tagList': bytes.fromhex('5a9f709f24')}
                 result = notifications['exchange'](store, 'ProfileInfoListRequest', query, 'ProfileInfoListResponse')
-                expected = [dict(iccid=iccid, profileState=1, enabledOnEsimPort=target)
-                            for iccid, target in zip(ids, targets)]
-                expected.append(dict(iccid=ids[2], profileState=0))
-                assert result == ('profileInfoListOk', expected), result
+                mep.check_port_list(result, ids, targets, port, command)
                 send(bytes.fromhex('01708001'))
             return
         if operation.startswith('busy'):
@@ -176,7 +176,7 @@ def pending(send, store, port, n, entries):
     assert send.power_on()
     switch['initialize_ports'](send, port)
     actual = asn1_v3.decode('ProfileInfoListResponse', rpm['select_isdr'](send)(query))
-    assert actual == ('profileInfoListOk', entries), actual
+    assert_profiles(actual, entries)
     if port == 'sep':
         check_iccid(send, entries[0]['iccid'] if n == 1 else None)
 
@@ -274,9 +274,9 @@ def exercise_switch(connection, send, port, operation, n, entries, targets):
             status = 0x910e if port == 'a1' else 0x910b
         result = asn1_v3.decode(name + 'ProfileResponse', store(request, status))
         if not negative and auto and enable:
-            target = result.pop('targetEsimPort')
-            assert target in (1, 2) and target not in targets
-        assert len(result) == 1 and result[name.lower() + 'Result'] in codes, result
+            target = mep.assigned_a2_port(result, targets)
+        else:
+            assert len(result) == 1 and result[name.lower() + 'Result'] in codes, result
         if not negative:
             if enable:
                 targets.append(target)
@@ -327,10 +327,9 @@ def verify_directory(store, entries, targets, command, port, selector=None):
     query = asn1_v3.encode('ProfileInfoListRequest', fields)
     kind, actual = asn1_v3.decode('ProfileInfoListResponse', store(query))
     expected = [entry for entry in entries if not selector or entry[selector[0]] == selector[1]]
-    assert kind == 'profileInfoListOk' and len(actual) == len(expected), kind
-    for item, entry in zip(actual, expected):
-        # Annex E PROFILE_INFO{1,2}_MEPB allows either state on another port.
-        if port == 'b' and entry['profileState'] and targets[entries.index(entry)] != command:
-            assert item['profileState'] in (0, 1)
-            entry = dict(entry, profileState=item['profileState'])
+    ordered = profiles_by_iccid((kind, actual), [entry['iccid'] for entry in expected])
+    for item, entry in zip(ordered, expected, strict=True):
+        if port == 'b' and entry['profileState']:
+            state = mep.enabled_state(item, port, targets[entries.index(entry)], command)
+            entry = dict(entry, profileState=state)
         assert item == entry, (item['iccid'], item['profileState'])

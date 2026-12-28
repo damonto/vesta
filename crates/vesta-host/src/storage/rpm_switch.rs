@@ -2,7 +2,7 @@
 //! or reset consumes the work in the transaction that updates the directory.
 use super::schema;
 use crate::Error;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, Row};
 use vesta_card::{Card, RpmSwitch};
 
 pub(super) const SCHEMA: &str = "
@@ -14,19 +14,30 @@ pub(super) const SCHEMA: &str = "
         CHECK(disable_iccid IS NOT NULL OR enable_iccid IS NOT NULL),
         CHECK(delete_disabled=0 OR disable_iccid IS NOT NULL))";
 
+// Both recovery and incremental writes must reject a malformed flag.
+// SQLite's bool conversion would interpret any nonzero integer as a deletion.
+fn read_plan(row: &Row<'_>) -> Result<RpmSwitch, Error> {
+    let delete = match row.get::<_, i64>(1)? {
+        0 => false,
+        1 => true,
+        _ => return Err("invalid stored RPM delete flag".into()),
+    };
+    Ok(RpmSwitch {
+        disable: row.get(0)?,
+        delete,
+        enable: row.get(2)?,
+    })
+}
+
 pub(crate) fn restore(db: &Connection, card: &mut Card) -> Result<(), Error> {
     // Load local switches first so cross-port conflicts are visible to the card.
     let mut stmt = db.prepare(
-        "SELECT port,disable_iccid,delete_disabled,enable_iccid FROM rpm_pending ORDER BY port",
+        "SELECT disable_iccid,delete_disabled,enable_iccid,port FROM rpm_pending ORDER BY port",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let plan = RpmSwitch {
-            disable: row.get(1)?,
-            delete: row.get(2)?,
-            enable: row.get(3)?,
-        };
-        card.select_port(row.get(0)?)
+        let plan = read_plan(row)?;
+        card.select_port(row.get(3)?)
             .map_err(|_| "invalid stored RPM port")?;
         card.restore_rpm_switch(Some(plan))
             .map_err(|_| "invalid stored RPM switch")?;
@@ -34,19 +45,11 @@ pub(crate) fn restore(db: &Connection, card: &mut Card) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn save(db: &Connection, port: u8, plan: Option<RpmSwitch>) -> rusqlite::Result<()> {
-    let stored = db
-        .prepare_cached(
-            "SELECT disable_iccid,delete_disabled,enable_iccid FROM rpm_pending WHERE port=?",
-        )?
-        .query_row([port], |row| {
-            Ok(RpmSwitch {
-                disable: row.get(0)?,
-                delete: row.get(1)?,
-                enable: row.get(2)?,
-            })
-        })
-        .optional()?;
+pub(super) fn save(db: &Connection, port: u8, plan: Option<RpmSwitch>) -> Result<(), Error> {
+    let mut stmt = db.prepare_cached(
+        "SELECT disable_iccid,delete_disabled,enable_iccid FROM rpm_pending WHERE port=?",
+    )?;
+    let stored = stmt.query([port])?.next()?.map(read_plan).transpose()?;
     if plan == stored {
         return Ok(());
     }

@@ -77,6 +77,19 @@ pub(crate) fn check_format(db: &Connection) -> Result<(), Error> {
     if let Some(table) = orphaned_table {
         return Err(format!("invalid stored foreign key in {table}").into());
     }
+    // Validate the destructive reset intent before any recovery writes. The
+    // shared format carries all five SGP.22 v3.1 §5.7.19 options, including
+    // when a v2 reader reopens a card. Zero denotes an empty selection.
+    let invalid_reset: bool = db.query_one(
+        "SELECT EXISTS(SELECT 1 FROM pending_memory_reset
+         WHERE slot<>1 OR port NOT IN (SELECT port FROM card_ports)
+            OR typeof(mask)<>'integer' OR mask NOT BETWEEN 0 AND 248 OR (mask & 7)<>0)",
+        [],
+        |row| row.get(0),
+    )?;
+    if invalid_reset {
+        return Err("invalid stored memory reset marker".into());
+    }
     Ok(())
 }
 

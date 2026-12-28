@@ -1,5 +1,6 @@
 """SGP.23-1 §4.2.28.2.10. Keep a proactive SMS receipt pending during RPM Enable."""
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles
 
 import sgp23_mep as mep
 from sgp23_reset import Connection
@@ -30,23 +31,20 @@ def execute(args, mode, sequence, work):
             keys = ('iccid', 'serviceProviderName', 'profileName', 'iconType', 'icon')
             profiles.append(dict(isdpAid=aid, profileClass=2, profileState=int(number == 1),
                                  **{k: data[k] for k in keys}))
-        change_profile(store, port, 'enable', first)
-        assert send.power_on()
-        switch['initialize_ports'](send, port)
-        store = rpm['select_isdr'](send)
-        profile_port = 1 if port in ('a1', 'a2') else 0
+        store, profile_port = change_profile(send, store, port, 'enable', first)
         receipt = None
 
         def with_pending_receipt(raw, expected=0x9000):
             nonlocal receipt
             if raw.startswith(bytes.fromhex('bf44')):
                 # Arm the proactive command after authentication and before LoadRPMPackage.
-                assert receipt is None and len(raw) <= 220
+                assert receipt is None
                 if profile_port:
                     mep.select_port(send, profile_port)
                 receipt = switches['queue_mno_status'](Connection(send), 1)
                 if profile_port:
                     mep.select_port(send, 0)
+                return store(raw, expected, intermediate=0x9100 | receipt[0])
             return store(raw, expected)
 
         result = dict(iccid=second, rpmCommandResultData=('enableResult', dict(enableResult=5)))
@@ -57,5 +55,4 @@ def execute(args, mode, sequence, work):
         switches['confirm_sms_receipt'](send, *receipt)
         if profile_port:
             mep.select_port(send, 0)
-        assert asn1_v3.decode('ProfileInfoListResponse', store(bytes.fromhex('bf2d00'))) == (
-            'profileInfoListOk', profiles)
+        assert_profiles(asn1_v3.decode('ProfileInfoListResponse', store(bytes.fromhex('bf2d00'))), profiles)

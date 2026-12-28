@@ -120,6 +120,39 @@ fn cd_and_telecom_accept_only_one_pe_under_mf() {
 }
 
 #[test]
+fn optional_csim_can_omit_all_files() {
+    // TCA §8.3.4.6.2 only requires the PE header and template ID.
+    for base in [
+        include_bytes!("../../vesta-testkit/fixtures/tca/8.2.4.13-v2.der").as_slice(),
+        include_bytes!("../../vesta-testkit/fixtures/tca/8.2.4.13-v3.der").as_slice(),
+    ] {
+        let mut rest = base;
+        while rest.first() != Some(&0xba) {
+            take(&mut rest).unwrap();
+        }
+        let prefix = &base[..base.len() - rest.len()];
+        let fields = required(&mut rest, 0xba).unwrap();
+        let mut files = fields;
+        required(&mut files, 0xa0).unwrap();
+        required(&mut files, 0x81).unwrap();
+        let header = &fields[..fields.len() - files.len()];
+        let empty = [&[0xba, header.len() as u8], header].concat();
+        let package = [prefix, &empty, rest].concat();
+        let expected = install(&[prefix, rest].concat()).unwrap();
+        for image in [
+            install(&package),
+            relink_profile(&package, ApduTransport::T0.into(), |_| panic!("unused")),
+        ] {
+            let image = image.unwrap();
+            assert_eq!(image.files.len(), expected.files.len());
+            assert!(image.provisioning.iter().any(|r| r.tag == 0xba));
+        }
+        let duplicate = [prefix, &empty, &empty, rest].concat();
+        assert_eq!(install(&duplicate).err(), Some(Error::Conflict));
+    }
+}
+
+#[test]
 fn optional_usim_requires_its_own_adf_and_one_pe_per_instance() {
     let usim = include_bytes!("../../vesta-testkit/fixtures/tca/8.2.3.17-v3.der");
     let csim = include_bytes!("../../vesta-testkit/fixtures/tca/8.2.3.10-v3.der");

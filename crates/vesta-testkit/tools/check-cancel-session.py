@@ -123,7 +123,7 @@ def replacement_test_package(session, binding, upp, case):
 
 
 def bpp_segments(tx, card_point, eid, binding, *, header_iccid=None, replace_keys=False, proprietary=b'', estimate=None,
-                 store_metadata=None, replacement_test=None, package=None, host_id=b'cancel01'):
+                 store_metadata=None, replacement_test=None, package=None, host_id=b'GSMA SM-XX'):
     private = ec.generate_private_key(binding.get_curve())
     peer = ec.EllipticCurvePublicKey.from_encoded_point(private.curve, card_point)
     public = private.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
@@ -545,12 +545,12 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons, 
 
     for sequence, reason in enumerate((5, 2, 3, 4), 1):
         with patch.object(es8p, 'gen_initialiseSecureChannel', initial_request):
-            tx, parts = start_download(host_id=b'GSMA SM-XX', store_metadata=encode('StoreMetadataRequest', common))
+            tx, parts = start_download(store_metadata=encode('StoreMetadataRequest', common))
         result = check_receipt(tx, store(next(parts)), None)
         assert result == ('errorResult', {'bppCommandId': 0, 'errorReason': reason}), result
         passed(f'4.2.3.2.1/{sequence:02}')
 
-    _, parts = start_download(host_id=b'GSMA SM-XX', store_metadata=encode('StoreMetadataRequest', common))
+    _, parts = start_download(store_metadata=encode('StoreMetadataRequest', common))
     init = next(parts)
     assert store(init) == b'' and store(next(parts)) == b''
     assert store(init, (0x6985, 0x6a88)) == b''
@@ -571,7 +571,8 @@ def check_downloads(store, check_receipt, curve, start_download, common, icons, 
         finish_download(tx, parts)
         passed(f'4.2.11.2.{1 if curve == "NIST" else 2}/{sequence:02}')
 
-    tx, parts = start_download(replacement_test='invalid-size')
+    # §4.2.6.2.1 #01 uses METADATA_OP_PROF1, including the icon, owner and notifications.
+    tx, parts = start_download(replacement_test='invalid-size', store_metadata=encode('StoreMetadataRequest', common))
     for segment in parts:
         if segment[0] == 0xa2:
             kind, failure = check_receipt(tx, store(segment), ICCID)

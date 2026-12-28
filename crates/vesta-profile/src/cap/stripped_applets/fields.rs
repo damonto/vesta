@@ -91,6 +91,16 @@ pub(super) fn recover(
                 }
             }
             value = match (op, entry) {
+                // getstatic_a can initialize an instance alias. Only a local
+                // reference with a known array type provides array evidence.
+                (0x7b, Some(&[5, 0, hi, lo])) => {
+                    let offset = usize::from(u16::from_be_bytes([hi, lo]));
+                    statics
+                        .binary_search_by_key(&offset, |field| field.0)
+                        .ok()
+                        .map(|i| statics[i].1)
+                        .filter(|ty| ty.array_kind().is_some())
+                }
                 (0x15 | 0x18..=0x1b, _) => {
                     let slot = if op == 0x15 { args[0] } else { op - 0x18 };
                     parameters.get(&usize::from(slot)).copied()
@@ -258,6 +268,36 @@ mod tests {
         )?
         .get(&(20, 0))
         .copied())
+    }
+
+    #[test]
+    fn instance_alias_requires_a_known_local_array_type() {
+        let alias = |source, ty| {
+            let methods = [0, 2, 0x10, 0x18, 0x7b, 0, 1, 0x87, 0, 0x7a];
+            recover(
+                &methods,
+                &[(1, Entry::Constructor)],
+                &[[2, 0, 20, 0], source],
+                &MemberAccess::default(),
+                Imports::default(),
+                20,
+                &mut [(2, ty)],
+            )
+            .unwrap()
+            .get(&(20, 0))
+            .copied()
+        };
+        for ty in [
+            FieldType::ByteArray,
+            FieldType::BooleanArray,
+            FieldType::ShortArray,
+            FieldType::IntArray,
+        ] {
+            assert_eq!(alias([5, 0, 0, 2], ty), Some(ty));
+        }
+        assert_eq!(alias([5, 0x80, 0, 2], FieldType::ByteArray), None);
+        assert_eq!(alias([5, 0, 0, 0], FieldType::ByteArray), None);
+        assert_eq!(alias([5, 0, 0, 2], FieldType::Object), None);
     }
 
     #[test]

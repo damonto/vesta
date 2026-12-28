@@ -133,7 +133,8 @@ fn t0_case_four_envelope_keeps_the_fetch_notice_without_response_data() {
     assert_eq!(exchange(0x6f, &envelope), notice);
     // The reader already collected the empty optional response. Only FETCH
     // may now obtain the proactive command.
-    assert_eq!(exchange(0x6f, &hex("00c0000000")), hex("6985"));
+    // A second GET RESPONSE is out of sequence (TS 102 221 §12.1.1.1).
+    assert_eq!(exchange(0x6f, &hex("00c0000000")), hex("6f00"));
     // A case 3 call leaves its optional GET RESPONSE uncollected. A
     // command on a different channel must invalidate that continuation.
     assert_eq!(exchange(0x6f, &envelope[..envelope.len() - 1]), notice);

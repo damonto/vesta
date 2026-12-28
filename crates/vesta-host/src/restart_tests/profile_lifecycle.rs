@@ -119,7 +119,9 @@ fn refresh_survives_host_restart_and_restores_operational_profile() {
         switch(&mut third, 0xbf32, &test, false),
         [0xbf, 0x32, 3, 0x80, 1, 0, 0x90, 0]
     );
-    assert_eq!(third.transmit(&[2, 0xc0, 0, 0, 0]), [0x69, 0x85]);
+    // TS 102 221 §12.1.1.1: the switch on channel 1 interrupted
+    // the SELECT / GET RESPONSE sequence on channel 2.
+    assert_eq!(third.transmit(&[2, 0xc0, 0, 0, 0]), [0x6f, 0]);
     assert_eq!(third.transmit(&[2, 0xa4, 0, 12, 2, 0x3f, 0]), [0x90, 0]);
     drop(third);
 
@@ -1526,6 +1528,105 @@ fn vendor_metadata_capacity_survives_update_and_reopen() {
         assert_eq!(host.card.profiles()[0].details.size, initial_size + bytes);
     }
     drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn cold_open_rejects_invalid_rpm_delete_flags_before_replaying_a_switch() {
+    let path = database_with_upp("rpm-flag", OPERATIONAL_PROFILE_1, None);
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    db.execute(
+        "INSERT INTO rpm_pending(port,disable_iccid,delete_disabled)
+         SELECT esim_port,iccid,0 FROM profiles",
+        [],
+    )
+    .unwrap();
+    let host = Host::open(&path, None).unwrap();
+    let enabled = crate::storage::enabled_profiles(&host.card);
+    for invalid in [-1, 2] {
+        db.execute("UPDATE rpm_pending SET delete_disabled=?", [invalid])
+            .unwrap();
+        // A writer must not silently normalize corruption after opening the card.
+        let tx = db.unchecked_transaction().unwrap();
+        assert!(
+            matches!(crate::storage::sync(&host.card, &tx, &enabled, None), Err(e)
+            if e.to_string() == "invalid stored RPM delete flag")
+        );
+        tx.rollback().unwrap();
+    }
+    drop(host);
+    for invalid in [-1, 2] {
+        db.execute("UPDATE rpm_pending SET delete_disabled=?", [invalid])
+            .unwrap();
+        assert!(matches!(Host::open(&path, None), Err(e)
+            if e.to_string() == "invalid stored RPM delete flag"));
+        let stored: i64 = db
+            .query_one("SELECT delete_disabled FROM rpm_pending", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, invalid);
+    }
+    for delete in [false, true] {
+        db.execute("UPDATE rpm_pending SET delete_disabled=?", [delete])
+            .unwrap();
+        let host = Host::open(&path, None).unwrap();
+        let pending = host.card.port_states().next().unwrap().pending_rpm.unwrap();
+        assert_eq!(pending.delete, delete);
+        assert_eq!(pending.disable, Some(host.card.profiles()[0].wire_iccid()));
+    }
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn cold_open_rejects_invalid_memory_reset_markers_without_deleting_profiles() {
+    let path = database_with_upp("reset-mask", OPERATIONAL_PROFILE_1, None);
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    // An operational Profile must not be deleted if any reserved bit is set.
+    for marker in [
+        (1, 0, 0x81),
+        (1, 0, 0x82),
+        (1, 0, 0x84),
+        (1, 0, 0xff),
+        (1, 0, -8),
+        (1, 0, 256),
+        (2, 0, 0x80),
+        (1, 1, 0x80),
+    ] {
+        db.execute(
+            "INSERT INTO pending_memory_reset(slot,port,mask) VALUES(?,?,?)",
+            marker,
+        )
+        .unwrap();
+        assert!(matches!(Host::open(&path, None), Err(e)
+            if e.to_string() == "invalid stored memory reset marker"));
+        let stored: (i32, i32, i32) = db
+            .query_one("SELECT slot,port,mask FROM pending_memory_reset", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(stored, marker);
+        let count: usize = db
+            .query_one("SELECT count(*) FROM profiles", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        db.execute("DELETE FROM pending_memory_reset", []).unwrap();
+    }
+    // SQLite INTEGER affinity can still store a fractional value. Bitwise
+    // operations alone would truncate it to the valid destructive mask 128.
+    db.execute("INSERT INTO pending_memory_reset VALUES(1,0,128.5)", [])
+        .unwrap();
+    assert!(matches!(Host::open(&path, None), Err(e)
+        if e.to_string() == "invalid stored memory reset marker"));
+    db.execute("DELETE FROM pending_memory_reset", []).unwrap();
+    // Shared format, including the two options added in SGP.22 v3.
+    db.execute("INSERT INTO pending_memory_reset VALUES(1,0,248)", [])
+        .unwrap();
+    assert!(Host::open(&path, None).unwrap().card.profiles().is_empty());
+    drop(db);
     std::fs::remove_file(path).unwrap();
 }
 

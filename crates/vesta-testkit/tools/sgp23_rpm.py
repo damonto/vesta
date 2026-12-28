@@ -5,6 +5,7 @@ import subprocess
 import sgp23_mep as mep
 from sgp23 import fetch_refresh
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles
 
 
 OPERATIONS = {
@@ -64,18 +65,24 @@ def signed_commands(store, lab, commands, expected, *, proactive=False, fault=No
     return le
 
 
-def refresh(send, port, le, *, capability=7):
+def refresh(send, port, le, *, capability=7, expected_port=None):
     from sgp23_sequences import rpm, switch
+    target = 0
     if port in ('a1', 'a2'):
+        # SGP.22 §5.7.16 allows either free port for these untargeted
+        # enables. A disable must refresh the port assigned at setup.
         request = send(bytes([0x80, 0x12, 0, 0, le]))
-        assert request == bytes.fromhex('d00c810301790082028182920101'), request.hex()
+        assert len(request) == le == 14 and request[:-1] == bytes.fromhex('d00c8103017900820281829201'), request.hex()
+        target = request[-1]
+        assert target in (1, 2), target
+        assert expected_port is None or target == expected_port, (target, expected_port)
         send(bytes.fromhex('801400000c810301790082028281830100'))
-        mep.select_port(send, 1)
+        mep.select_port(send, target)
         le = 11
     fetch_refresh(send, le, 4)
     assert send.power_on()
     switch['initialize_ports'](send, port, capability=capability)
-    return rpm['select_isdr'](send)
+    return rpm['select_isdr'](send), target
 
 
 def execute(args, mode, sequence, work):
@@ -99,7 +106,10 @@ def execute(args, mode, sequence, work):
     with reader(args, mode, work, rat) as send:
         store = rpm['select_isdr'](send)
 
+        profile_port = None
+
         def install(number, enabled):
+            nonlocal store, profile_port
             wire = switch['iccids'][number - 1]
             raw = switch['operational_metadata'](number, wire, args.icons)
             metadata = asn1_v3.decode('StoreMetadataRequest', raw)
@@ -114,7 +124,7 @@ def execute(args, mode, sequence, work):
             _, aid = switch['install_order'](store, number, args.lab / 'smdpp-data/certs', args.lab / 'identity',
                                              linux['EID'], DP1, asn1_v3.encode('StoreMetadataRequest', metadata))
             if enabled:
-                change_profile(store, port, 'enable', wire)
+                store, profile_port = change_profile(send, store, port, 'enable', wire)
             fields = ('iccid', 'serviceProviderName', 'profileName', 'iconType', 'icon')
             return dict(isdpAid=aid, profileClass=2, profileState=int(enabled),
                         **{key: metadata[key] for key in fields})
@@ -130,13 +140,7 @@ def execute(args, mode, sequence, work):
         profiles.append(profile)
         if op == 'enable' and case == 5:
             profiles.append(install(2, True))
-        # A local switch clears the target port's TERMINAL PROFILE. Repeat
-        # initialization before starting the common RPM procedure.
-        if any(entry['profileState'] for entry in profiles):
-            assert send.power_on()
-            switch['initialize_ports'](send, port)
-            store = rpm['select_isdr'](send)
-        assert listing({}) == ('profileInfoListOk', profiles)
+        assert_profiles(listing({}), profiles)
         operation = (op, {'iccid': target})
         if case == 10:
             tx = bytes(range(16))
@@ -150,15 +154,15 @@ def execute(args, mode, sequence, work):
             le = signed_command(store, args.lab, operation, expected, proactive=case == 1 and op != 'delete',
                                 fault={8: 'transaction', 9: 'signature'}.get(case))
             if le is not None:
-                store = refresh(send, port, le)
+                store, profile_port = refresh(send, port, le, expected_port=profile_port)
                 profile['profileState'] = int(op == 'enable')
             elif code == 0:
                 profiles.remove(profile)
         query = {} if case == 2 or (op == 'enable' and case == 5) else {'searchCriteria': ('iccid', iccid)}
-        assert listing(query) == ('profileInfoListOk', [profile] if query and profiles else profiles)
+        assert_profiles(listing(query), [profile] if query and profiles else profiles)
         if case == 1 and op != 'delete':
             if port in ('a1', 'a2'):
-                mep.select_port(send, 1)
+                mep.select_port(send, profile_port)
             assert send(bytes.fromhex('00a4000c022fe2'), 0x9000 if op == 'enable' else 0x6a82) == b''
             if op == 'enable':
                 assert send(bytes.fromhex('00b000000a')) == iccid

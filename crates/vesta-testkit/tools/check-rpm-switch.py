@@ -14,6 +14,7 @@ from pySim.esim.rsp import asn1_v3
 from pySim.esim.x509_cert import CertificateSet
 from smartcard.System import readers
 from sgp23 import proactive_response
+from sgp23_lists import expected_rpm_results
 
 tools = Path(__file__).resolve().parent
 rpm = runpy.run_path(str(tools / 'check-rpm.py'))
@@ -73,7 +74,7 @@ def signed_package(store, lab, address, commands, expected, *, target_port=None,
     if fault in ('transaction', 'signature'):
         wanted = ('loadRpmPackageErrorCodeSigned', {'transaction': 5, 'signature': 2}[fault])
     else:
-        wanted = ('rpmPackageExecutionResult', expected)
+        wanted = ('rpmPackageExecutionResult', expected_rpm_results(expected, data['finalResult']))
     # Encode the complete expected signed data. Decoding and comparing
     # dotted OIDs loses the first two arcs for identifiers such as 2.999.10.
     wanted_data = dict(transactionId=tx, notificationMetadata=data['notificationMetadata'],

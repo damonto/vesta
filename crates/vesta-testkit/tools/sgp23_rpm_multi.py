@@ -1,5 +1,6 @@
 """SGP.23-1 §4.2.28.2.7. Multiple commands in one signed RPM package."""
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles
 
 from sgp23_rpm import reader, refresh, signed_commands
 from sgp23_rpm_metadata import LPR, OWNER, TAGS
@@ -94,19 +95,17 @@ def execute(args, mode, sequence, work):
             return asn1_v3.decode('ProfileInfoListResponse', store(bytes.fromhex('bf2d00')))
 
         first, second = install(1), install(2)
+        profile_port = None
         if case in (1, 4, 5, 7):
-            change_profile(store, port, 'enable', first['iccid'])
+            store, profile_port = change_profile(send, store, port, 'enable', first['iccid'])
             first['profileState'] = 1
-            assert send.power_on()
-            switch['initialize_ports'](send, port)
-            store = rpm['select_isdr'](send)
-        assert listing() == ('profileInfoListOk', [first, second])
+        assert_profiles(listing(), [first, second])
         commands, expected = package(case, first, second)
         le = signed_commands(store, args.lab, commands, expected, proactive=case <= 3)
         if case <= 3:
-            store = refresh(send, port, le)
+            store, _ = refresh(send, port, le, expected_port=profile_port)
             second['profileState'] = int(case != 1)
             remaining = [second]
         else:
             remaining = [first] if case == 4 else [first, second]
-        assert listing() == ('profileInfoListOk', remaining)
+        assert_profiles(listing(), remaining)

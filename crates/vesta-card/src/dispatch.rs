@@ -672,11 +672,13 @@ impl Card {
                 return Ok((Vec::new(), status));
             }
             if ch.pending.is_empty() {
-                return Err(if core::mem::take(&mut ch.response_lost) || gsm_t0 {
-                    Sw(0x6f00)
-                } else {
-                    Sw::CONDITIONS
-                });
+                // TS 102 221 §12.1.1 applies even if the preceding command
+                // offered no data, e.g. STATUS with P2=0C.
+                let lost = core::mem::take(&mut ch.response_lost);
+                if lost || gsm_t0 || (t0_tpdu && ch.is_file_channel()) {
+                    return Err(Sw(0x6f00));
+                }
+                return Err(Sw::CONDITIONS);
             }
             // A corrected T=0 GET RESPONSE retrieves the same pending bytes.
             if self.transport == ApduTransport::T0
@@ -845,13 +847,15 @@ impl Card {
                     success_status = sw;
                     data
                 }
+                // ETSI TS 102 221 §7.4.2.1 requires a pending FETCH on
+                // the basic channel even when a domain also handles INS 12.
                 (_, 0xca)
                 | (false, 0xcb)
                 | (
                     true,
                     0x12 | 0x2a | 0x50 | 0x78 | 0x7a | 0x82 | 0xd8 | 0xe2 | 0xe4 | 0xe6 | 0xe8
                     | 0xf0 | 0xf2,
-                ) if ch.domain.is_some() => {
+                ) if ch.domain.is_some() && !cat_exchange => {
                     let (data, sw, authenticated) = self.manage_domain(i, &c, protected, rsp)?;
                     authenticated_status = authenticated;
                     success_status = sw;

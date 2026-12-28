@@ -245,7 +245,7 @@ def execute(args, mode, sequence, work):
             initial['notificationConfigurationInfo'] = order['notificationConfigurationInfo']
         verify_profile(store, initial, VENDOR1 if family == 3 else b'')
         if number != 8:
-            change_profile(store, 'sep', 'enable', iccid)
+            change_profile(send, store, 'sep', 'enable', iccid)
     with release['reader'](args.vesta, db, args.lab, linux, address=address) as send:
         if family == 1:
             initialize(None, send, reset=False)

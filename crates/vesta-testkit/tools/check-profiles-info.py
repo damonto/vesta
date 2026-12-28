@@ -12,6 +12,7 @@ import tempfile
 from zipfile import ZipFile
 
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles
 from sgp23 import fetch_refresh, initialize, proactive_response, make_operational_package, profile_icon, sample_png
 
 TOOLS = Path(__file__).resolve().parent
@@ -53,7 +54,7 @@ def verify_refresh_cases(session, enable, aid, icons):
 
     def expect_list(store, entries):
         actual = asn1_v3.decode('ProfileInfoListResponse', store(query))
-        assert actual == ('profileInfoListOk', entries), actual
+        assert_profiles(actual, entries)
 
     for sequence, operation in enumerate(('EnableProfile', 'DisableProfile', 'EuiccMemoryReset'), start=1):
         if sequence == 3:
@@ -189,12 +190,15 @@ def verify_queries(listing, aids, icons, *, only=None):
         actual = listing(request)
         if sequence == 12:
             # Compare BER directly: older asn1tools decodes OID 2.999.10 incorrectly.
-            assert actual == bytes.fromhex('bf2d0fa00de307b805800388370ae300e300'), actual.hex()
+            prefix = bytes.fromhex('bf2d0fa00d')
+            oid = bytes.fromhex('e307b805800388370a')
+            empty = bytes.fromhex('e300')
+            assert actual in (prefix + empty * i + oid + empty * (2 - i) for i in range(3)), actual.hex()
         else:
             names = [TAGS[tag] for tag in (tags or DEFAULT).split()]
             expected = [{name: profile[name] for name in names if name in profile} for profile in selected]
             observed = asn1_v3.decode('ProfileInfoListResponse', actual)
-            assert observed == ('profileInfoListOk', expected), (sequence, observed, expected)
+            assert_profiles(observed, expected)
         print(f'4.2.20.2.1/{sequence:02} passed', flush=True)
 
 

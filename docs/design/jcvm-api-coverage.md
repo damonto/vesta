@@ -1,6 +1,6 @@
 # Java Card API coverage
 
-Of the 486 constructors and methods in scope, 357 have a direct call in at least one of the 400 DER fixtures scanned. Each linked fixture identifies a CAP load block containing the call. For runtime behavior and expected results, inspect the corresponding APDU or Rust test. [Applet fixtures](../../crates/vesta-testkit/fixtures/javacard) · [Profile runtime fixtures](../../crates/vesta-profile/tests/fixtures)
+Of the 486 constructors and methods in scope, 357 have a direct call in at least one of the 401 DER fixtures scanned. Each linked fixture identifies a CAP load block containing the call. For runtime behavior and expected results, inspect the corresponding APDU or Rust test. [Applet fixtures](../../crates/vesta-testkit/fixtures/javacard) · [Profile runtime fixtures](../../crates/vesta-profile/tests/fixtures)
 
 The inventory covers the eleven packages in SGP.22 v3.1 §2.4.11.1 Table 2. It counts each overload at its declaring class using the Oracle Classic 3.0.5 Javadoc, ETSI Release 9 annexes and public and protected GlobalPlatform 1.6 API. Constants, class initialization and the optional NFC packages in Table 3 fall outside its scope.
 

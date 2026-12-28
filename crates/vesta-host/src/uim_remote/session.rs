@@ -1,8 +1,9 @@
 //! One modem slot and one powered card. QMI acknowledgements are part of delivery.
 use super::compat::{Compat, Receipt};
 use super::wire::{self, Command, Event};
+use super::RemoteCard;
 use std::{collections::VecDeque, io};
-use vesta_ccid::{Protocol, ReaderCard};
+use vesta_ccid::Protocol;
 
 pub(super) struct Request {
     pub message: u16,
@@ -17,7 +18,7 @@ struct Exchange {
     receipt: Receipt,
 }
 
-pub(super) struct Session<'a, C: ReaderCard> {
+pub(super) struct Session<'a, C: RemoteCard> {
     card: &'a mut C,
     slot: u32,
     powered: bool,
@@ -27,7 +28,7 @@ pub(super) struct Session<'a, C: ReaderCard> {
     last: Option<Exchange>,
 }
 
-impl<'a, C: ReaderCard> Session<'a, C> {
+impl<'a, C: RemoteCard> Session<'a, C> {
     pub fn new(card: &'a mut C, slot: u32) -> Self {
         Self {
             card,
@@ -186,7 +187,7 @@ fn same_command(previous: &Command, next: &Command) -> io::Result<()> {
     }
 }
 
-impl<C: ReaderCard> Drop for Session<'_, C> {
+impl<C: RemoteCard> Drop for Session<'_, C> {
     fn drop(&mut self) {
         self.down();
     }
@@ -203,7 +204,12 @@ mod tests {
         abandoned: u32,
         down: u32,
     }
-    impl ReaderCard for Card {
+    impl RemoteCard for Card {
+        fn isdr_selected(&self, channel: u8) -> bool {
+            channel == 1
+        }
+    }
+    impl vesta_ccid::ReaderCard for Card {
         fn power_on(&mut self) -> Vec<u8> {
             vec![0x3b, 0]
         }
@@ -289,6 +295,33 @@ mod tests {
         session.down();
         drop(session);
         assert_eq!((card.executions, card.delivered, card.abandoned), (3, 1, 0));
+    }
+
+    #[test]
+    fn full_queue_coalesces_identical_commands_and_rejects_conflicting_ids() {
+        let mut card = Card::default();
+        let mut session = Session::new(&mut card, 1);
+        session.power_up(false).unwrap();
+        let command = || Command::Plain(vec![1, 0xa4, 4, 12]);
+        for id in 0..32 {
+            session.enqueue(id, command()).unwrap();
+        }
+        session.enqueue(31, command()).unwrap();
+        assert!(session.enqueue(32, command()).is_err());
+        for id in 0..32u32 {
+            let request = session.next().unwrap().unwrap();
+            assert_eq!(wire::field(&request.body, 3).unwrap(), id.to_le_bytes());
+            for duplicate in [id, 31] {
+                let conflict = session
+                    .enqueue(duplicate, Command::Plain(vec![0x88]))
+                    .unwrap_err();
+                assert_eq!(conflict.kind(), io::ErrorKind::InvalidData);
+            }
+            session.acknowledged();
+        }
+        assert!(session.next().unwrap().is_none());
+        drop(session);
+        assert_eq!((card.executions, card.delivered), (32, 32));
     }
 
     #[test]

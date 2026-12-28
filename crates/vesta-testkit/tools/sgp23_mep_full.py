@@ -3,8 +3,21 @@ from pathlib import Path
 import runpy
 
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import profiles_by_iccid
 from sgp23 import initialize
 from sgp23_mep import TERMINAL, configure, select_port
+
+
+def snapshot(store, iccids):
+    """Compare Profile and notification content independently of response order."""
+    def query(name):
+        request = asn1_v3.encode(name + 'Request', {})
+        return asn1_v3.decode(name + 'Response', store(request))
+
+    profiles = profiles_by_iccid(query('ProfileInfoList'), iccids)
+    choice, notices = query('ListNotification')
+    assert choice == 'notificationMetadataList', choice
+    return profiles, sorted(notices, key=lambda notice: notice['seqNumber'])
 
 
 def check(args, peer, rpm, iccids):
@@ -28,11 +41,7 @@ def check(args, peer, rpm, iccids):
             command_port = port if mode == 'b' else 0
             select_port(send, command_port)
             store = rpm['select_isdr'](send)
-            query = asn1_v3.encode('ProfileInfoListRequest', {})
-            notifications = asn1_v3.encode('ListNotificationRequest', {})
-            directory, notices = store(query), store(notifications)
-            choice, profiles = asn1_v3.decode('ProfileInfoListResponse', directory)
-            assert choice == 'profileInfoListOk' and [p['iccid'] for p in profiles] == list(iccids)
+            profiles, notices = snapshot(store, iccids)
             assert profiles[2]['profileNickname'] == 'Nickname 3' and profiles[2]['profileState'] == 0
 
             def reject(operation, selector, codes, *, busy_length=0):
@@ -49,7 +58,7 @@ def check(args, peer, rpm, iccids):
                 reject('Disable', (kind, profiles[2][kind]), (2,))
                 if mode == 'a2':
                     reject('Enable', (kind, profiles[2][kind]), (10,))
-                assert store(query) == directory and store(notifications) == notices
+                assert snapshot(store, iccids) == (profiles, notices)
             for counter, operation in enumerate(('Disable',) if mode == 'a2' else ('Disable', 'Enable'), start=1):
                 target = profiles[index if operation == 'Disable' else 2]
                 receipts = []
@@ -69,7 +78,7 @@ def check(args, peer, rpm, iccids):
                     select_port(send, target_port)
                     send(response)
                 select_port(send, command_port)
-                assert store(query) == directory and store(notifications) == notices
+                assert snapshot(store, iccids) == (profiles, notices)
             send(bytes.fromhex('01708001'))
             for target_port, iccid in zip(ports, iccids):
                 select_port(send, target_port)
@@ -86,12 +95,10 @@ def check(args, peer, rpm, iccids):
 def check_failed_refresh(connection, send, mode, target, rpm, iccids):
     """SGP.22 §§5.7.16–17 preserve the enabled Profile when the terminal cannot refresh."""
     command_port = 0 if mode == 'a1' else target
-    query = asn1_v3.encode('ProfileInfoListRequest', {})
-    notifications = asn1_v3.encode('ListNotificationRequest', {})
     configure(connection, send, mode, initialize=True)
     select_port(send, command_port)
     store = rpm['select_isdr'](send)
-    before = store(query), store(notifications)
+    before = snapshot(store, iccids)
     for operation, iccid, result in [('Enable', iccids[2], '83022000'), ('Disable', iccids[1], '830130')]:
         fields = {'profileIdentifier': ('iccid', iccid), 'refreshFlag': True}
         if operation == 'Enable' and mode == 'a1':
@@ -109,11 +116,11 @@ def check_failed_refresh(connection, send, mode, target, rpm, iccids):
         data = bytes.fromhex('810301010482028281' + result)
         send(bytes.fromhex('80140000') + bytes([len(data)]) + data)
         select_port(send, command_port)
-        assert (store(query), store(notifications)) == before
+        assert snapshot(store, iccids) == before
         configure(connection, send, mode, initialize=True)
         select_port(send, command_port)
         store = rpm['select_isdr'](send)
-        assert (store(query), store(notifications)) == before
+        assert snapshot(store, iccids) == before
         select_port(send, target)
         send(bytes.fromhex('00a4000c022fe2'))
         assert send(bytes.fromhex('00b000000a')) == iccids[1]

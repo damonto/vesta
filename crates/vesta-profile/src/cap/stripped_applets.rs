@@ -116,14 +116,15 @@ pub(super) fn callbacks(
 }
 
 fn handler_targets(methods: &[u8]) -> Result<BTreeSet<usize>> {
-    let mut data = methods;
-    let count = usize::from(bytes(&mut data, 1)?[0]);
-    Ok(bytes(&mut data, count * 8)?
-        .as_chunks::<8>()
-        .0
+    let (_, handlers) = method_header(methods)?;
+    Ok(collect_targets(handlers))
+}
+
+fn collect_targets(handlers: &[[u8; 8]]) -> BTreeSet<usize> {
+    handlers
         .iter()
         .map(|handler| usize::from(u16::from_be_bytes([handler[4], handler[5]])))
-        .collect())
+        .collect()
 }
 
 fn method_code(methods: &[u8], start: usize, end: usize) -> Result<&[u8]> {
@@ -168,9 +169,17 @@ fn unreferenced(
     pool: &[[u8; 4]],
     classes: &BTreeMap<u16, ClassInfo>,
 ) -> Result<Vec<(usize, Entry)>> {
-    let handlers = handler_targets(methods)?;
-    let known: Vec<_> = boundaries.iter().copied().collect();
+    let (first, table) = method_header(methods)?;
+    let handlers = collect_targets(table);
+    // The first method may be an unused constructor with no constant pool or virtual entry.
     let mut extra = Vec::new();
+    if first >= methods.len() || boundaries.first().is_some_and(|&offset| offset < first) {
+        return Err(Error::Encoding);
+    }
+    if boundaries.insert(first) {
+        extra.push(first);
+    }
+    let known: Vec<_> = boundaries.iter().copied().collect();
     for span in known.windows(2) {
         let (start, end) = (span[0], span[1]);
         let mut code = method_code(methods, start, end)?;
@@ -317,7 +326,7 @@ impl<'a> Installers<'a> {
 
         // Only relocated operands can identify an allocation or invocation.
         // Skip any handler catch_type_index.
-        let code_start = 1 + 8 * usize::from(*methods.first().ok_or(Error::Encoding)?);
+        let (code_start, _) = method_header(methods)?;
         let mut narrow = Locations::read(&mut relocations)?;
         let mut narrow_operands = BTreeSet::new();
         while !narrow.deltas.is_empty() {
@@ -909,6 +918,24 @@ mod tests {
         ] {
             assert_eq!(initial_receiver_store(code, &pool), Err(Error::Unsupported));
         }
+    }
+
+    #[test]
+    fn leading_unreferenced_method_follows_the_handler_table() {
+        let methods = [
+            1, 0, 15, 0x80, 2, 0, 19, 0, 0, // handler for the second method
+            1, 0x10, 0x1c, 0x78, // unreferenced short identity
+            2, 0, 1, 0x92, 0x3b, 0x7a, 0x3b, 0x7a,
+        ];
+        let mut boundaries = BTreeSet::from([13, methods.len()]);
+        let entries = unreferenced(&methods, &mut boundaries, &[], &BTreeMap::new()).unwrap();
+        assert!(matches!(entries.as_slice(), [(9, Entry::Method(sig))]
+            if sig.arguments.as_ref() == [MethodType::Short] && sig.result == Some(MethodType::Short)));
+        boundaries.insert(2);
+        assert!(matches!(
+            unreferenced(&methods, &mut boundaries, &[], &BTreeMap::new()),
+            Err(Error::Encoding)
+        ));
     }
 
     #[test]

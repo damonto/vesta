@@ -68,7 +68,8 @@ def execute(args, mode, sequence, work):
 
     phases = ('configure', 'busy', 'busy-reopen') if busy else ('configure', 'exercise', 'reopen')
     for phase in phases:
-        client = SimpleNamespace(mep=None if mode == 'SEP' else port, sequence=number, phase=phase, fixtures=work)
+        client = SimpleNamespace(mep=None if mode == 'SEP' else port, sequence=number, phase=phase,
+                                 fixtures=work, state_dir=work)
         with release['reader'](args.vesta, db, args.lab, linux, address=reset['ADDRESS']) as send:
             if phase == 'configure':
                 switch['initialize_ports'](send, port)
@@ -79,7 +80,7 @@ def execute(args, mode, sequence, work):
                     if busy:
                         install(2, ids[1])
                     if number == 2:
-                        change_profile(store, port, 'enable', ids[0])
+                        change_profile(send, store, port, 'enable', ids[0])
                     else:
                         install(3, ids[2])
             reset['client'](client, connect_card=connect_card, install=install)

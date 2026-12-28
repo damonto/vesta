@@ -9,6 +9,25 @@ mod remote;
 mod secure_channel;
 
 #[test]
+fn pending_refresh_is_fetchable_with_a_security_domain_selected() {
+    let mut card = Card::new(crate::Eid::EXAMPLE);
+    card.add_profile(profile_with_domains(&[])).unwrap();
+    card.power_on();
+    assert_eq!(card.transmit(&[0x80, 0x10, 0, 0, 3, 0, 0, 0x80]), [0x90, 0]);
+    let select = [0, 0xa4, 4, 0, 6, 0xf0, 1, 2, 3, 4, 101, 0];
+    assert_eq!(card.transmit(&select)[0], 0x6f);
+    card.port.refresh_qualifier = 4;
+    card.port.refresh = Some(([0; 10], false));
+    // A protected GP command with the same INS must still reach the domain.
+    assert_eq!(card.transmit(&[0x84, 0x12, 0, 0x80]), [0x69, 0x82]);
+    assert_eq!(card.transmit(&[0x80, 0x12, 0, 0, 1]), [0x6c, 11]);
+    assert_eq!(
+        card.transmit(&[0x80, 0x12, 0, 0, 11]),
+        [0xd0, 9, 0x81, 3, 1, 1, 4, 0x82, 2, 0x81, 0x82, 0x90, 0]
+    );
+}
+
+#[test]
 fn registry_prefix_selects_first_and_next_domains_on_the_addressed_channel() {
     let mut card = Card::new(crate::Eid::EXAMPLE);
     let mut profile = profile_with_domains(&[]);

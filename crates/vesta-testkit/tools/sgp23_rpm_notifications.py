@@ -41,7 +41,7 @@ def execute(args, mode, sequence, work):
         def remote_enable():
             nonlocal store
             receipt, le = tool('check-rpm-switch.py')['signed_switch'](store, args.lab, DP1, [('enable', iccid)])
-            store = refresh(send, MODES[mode], le)
+            store, _ = refresh(send, MODES[mode], le)
             return receipt
 
         notifications['check_empty_card'](store)

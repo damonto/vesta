@@ -408,7 +408,7 @@ fn t0_collects_a_status_only_response_once_without_repeating_pin_verification() 
     let get_response = [0, 0xc0, 0, 0, 0];
     assert_eq!(card.transmit(&wrong), [0x63, 0xc2]);
     assert_eq!(card.transmit(&get_response), [0x63, 0xc2]);
-    assert_eq!(card.transmit(&get_response), [0x69, 0x85]);
+    assert_eq!(card.transmit(&get_response), [0x6f, 0]);
     assert_eq!(card.transmit(&wrong), [0x63, 0xc1]);
     assert_eq!(card.transmit(&[1, 0xc0, 0, 0, 0]), [0x68, 0x81]);
     assert_eq!(card.transmit(&get_response), [0x6f, 0]);

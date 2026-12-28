@@ -10,6 +10,7 @@ import tempfile
 from zipfile import ZipFile
 
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles
 from pySim.ota import OtaDialectSms, OtaKeyset, SPI
 from pySim.sms import SMS_SUBMIT
 from pySim.utils import dec_iccid
@@ -104,10 +105,7 @@ def verify_rejection(operation, error, profiles, target, case, kind, connect_car
         read_all = error == 3 and operation == 'Enable'
         criteria = {} if read_all else {'searchCriteria': (kind, target[kind])}
         observed = PEER['exchange'](store, 'ProfileInfoListRequest', criteria, 'ProfileInfoListResponse')
-        choice, entries = observed
-        assert choice == 'profileInfoListOk'
-        assert sorted(entries, key=lambda p: p['iccid']) == sorted(
-            profiles if read_all else [target], key=lambda p: p['iccid']), observed
+        assert_profiles(observed, profiles if read_all else [target])
     finally:
         connection.disconnect()
 
@@ -175,7 +173,7 @@ def verify_busy(operation, profiles, target, case, kind, counter, connect_card):
         confirm_sms_receipt(send, length, keys, spi)
         criteria = {} if operation == 'Enable' else {'searchCriteria': (kind, target[kind])}
         observed = PEER['exchange'](store, 'ProfileInfoListRequest', criteria, 'ProfileInfoListResponse')
-        assert observed == ('profileInfoListOk', profiles), observed
+        assert_profiles(observed, profiles)
     finally:
         connection.disconnect()
 

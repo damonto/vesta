@@ -16,7 +16,7 @@ def checks(mode):
 
 
 def execute(args, mode, sequence, work):
-    from sgp23_sequences import MODES, DP1, change_profile, linux, notifications, release, rpm, switch
+    from sgp23_sequences import MODES, DP1, change_profile, linux, release, rpm, switch
     assert sequence in checks(mode)
     port = MODES[mode]
     ports = [] if mode == 'SEP' else [f'--mep-{port}-ports', '2' if port == 'b' else '3']
@@ -37,14 +37,9 @@ def execute(args, mode, sequence, work):
         def enable():
             select(0)
             store = rpm['select_isdr'](send)
-            if mode == 'SEP':
-                change_profile(store, port, 'enable', iccid)
-                return 0
-            target, = mep.enable_on_ports(send, store, port, [iccid], notifications, rpm)
-            return target
+            return change_profile(send, store, port, 'enable', iccid)
 
         def check_applications(target):
-            initialize()
             select(target)
             fcp, tail = rpm['field'](send(SELECT_USIM), 0x62)
             assert fcp and not tail
@@ -55,10 +50,10 @@ def execute(args, mode, sequence, work):
         store = rpm['select_isdr'](send)
         switch['install'](store, 1, args.lab / 'smdpp-data/certs', args.lab / 'identity', args.icons, linux['EID'])
         initialize()
-        target = enable()
+        store, target = enable()
         check_applications(target)
         select(0)
-        change_profile(rpm['select_isdr'](send), port, 'disable', iccid)
+        change_profile(send, store, port, 'disable', iccid)
         select(target)
         assert send(SELECT_USIM, 0x6a82) == b''
         assert send(SELECT_SSD, 0x6a82) == b''
@@ -66,4 +61,5 @@ def execute(args, mode, sequence, work):
         select(target)
         send_script(send, [DELETE_SSD], disabled=True)
         # A rejected envelope may have no receipt. Confirm the SSD actually survived.
-        check_applications(enable())
+        _, target = enable()
+        check_applications(target)

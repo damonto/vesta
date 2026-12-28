@@ -100,7 +100,8 @@ fn card_policy_supersedes_the_profile_ara_applet_until_removed() {
     card.set_card_ara(Some(CardAraPolicy::parse(&[], [7; 8]).unwrap()));
     assert_eq!(card.current_port(), 1);
     card.select_port(0).unwrap();
-    assert_eq!(card.transmit(&[1, 0xc0, 0, 0, 2]), [0x69, 0x85]);
+    // The override returned this channel to MF and ended the applet exchange.
+    assert_eq!(card.transmit(&[1, 0xc0, 0, 0, 2]), [0x6f, 0]);
     assert_eq!(card.transmit(&refresh), [0x6d, 0]);
     assert_eq!(select(&mut card, 1, ARA_M_AID), [0x90, 0]);
     assert_eq!(card.transmit(&refresh), tag);

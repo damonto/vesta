@@ -12,6 +12,7 @@ import tempfile
 from zipfile import ZipFile
 
 from pySim.esim.rsp import asn1_v3
+from sgp23_lists import assert_profiles, profiles_by_iccid
 from sgp23 import fetch_refresh, initialize, proactive_response
 
 TOOLS = Path(__file__).resolve().parent
@@ -54,17 +55,13 @@ def client(args, *, connect_card=RPM['connect_card'], install=None):
             assert kind == choice, kind
             return items
 
-        def profiles():
-            return entries('ProfileInfoList', 'profileInfoListOk')
-
         def notices():
             return entries('ListNotification', 'notificationMetadataList')
 
         sequence = args.sequence
         if args.phase in ('busy', 'busy-reopen'):
-            before = profiles()
-            assert [(p['iccid'], p['profileState']) for p in before] == [
-                (INFO['ICCIDS'][0], 1), (INFO['ICCIDS'][1], 0)]
+            before = profiles_by_iccid(query('ProfileInfoList'), INFO['ICCIDS'][:2])
+            assert [p['profileState'] for p in before] == [1, 0]
             if args.phase == 'busy':
                 sms = runpy.run_path(str(TOOLS / 'check-switch-errors.py'))
                 length, keys, spi = sms['queue_mno_status'](connection, 1)
@@ -72,7 +69,7 @@ def client(args, *, connect_card=RPM['connect_card'], install=None):
                 raw = store(request, (0x9000, 0x9100 | length))
                 assert asn1_v3.decode('EuiccMemoryResetResponse', raw) == {'resetResult': 5}
                 sms['confirm_sms_receipt'](send, length, keys, spi)
-                assert profiles() == before
+                assert_profiles(query('ProfileInfoList'), before)
             return
         if args.phase == 'configure':
             assert query('SetDefaultDpAddress', {'defaultDpAddress': ADDRESS}) == {'setDefaultDpAddressResult': 0}
@@ -84,11 +81,10 @@ def client(args, *, connect_card=RPM['connect_card'], install=None):
             return
 
         if args.phase == 'exercise':
-            before = profiles()
             wanted = [] if sequence == 0 else [INFO['ICCIDS'][0]]
             if sequence in (1, 3, 4):
                 wanted.append(INFO['ICCIDS'][2])
-            assert [item['iccid'] for item in before] == wanted
+            before = profiles_by_iccid(query('ProfileInfoList'), wanted)
             assert all(item['profileState'] == int(sequence == 2) for item in before)
             if sequence in (1, 3):
                 assert before[1]['profileNickname'] == 'Nickname 3'
@@ -106,13 +102,13 @@ def client(args, *, connect_card=RPM['connect_card'], install=None):
                 fetch_refresh(send, le, 4)
                 initialize(connection, send)
                 store = RPM['select_isdr'](send)
-            assert profiles() == (before if sequence == 3 else [])
+            assert_profiles(query('ProfileInfoList'), before if sequence == 3 else [])
             if sequence == 1:
                 assert free_memory(store) > free_before
 
-        remaining = profiles()
+        wanted = [INFO['ICCIDS'][0], INFO['ICCIDS'][2]] if sequence == 3 else []
+        remaining = profiles_by_iccid(query('ProfileInfoList'), wanted)
         if sequence == 3:
-            assert [item['iccid'] for item in remaining] == [INFO['ICCIDS'][0], INFO['ICCIDS'][2]]
             assert all(item['profileState'] == 0 for item in remaining) and remaining[1]['profileNickname'] == 'Nickname 3'
         else:
             assert not remaining
@@ -151,6 +147,8 @@ def main():
     args.lab = args.fixtures / 'lab'
     args.ca = args.fixtures / 'ci.pem'
     if args.phase:
+        if args.mep == 'a2' and args.sequence in (4, 5) and not args.state_dir:
+            parser.error('MEP-A2 sequences 4 and 5 require --state-dir shared by all phases')
         return client(args)
     if not args.vesta or not args.smdpp:
         parser.error('--vesta and --smdpp are required')
@@ -181,7 +179,8 @@ def main():
         with linux['mounted'](args, db, args.lab / 'identity', ADDRESS):
             for phase in phases:
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--phase', phase,
-                                '--sequence', str(sequence), '--fixtures', args.fixtures, '--lpac', args.lpac,
+                                '--sequence', str(sequence), '--state-dir', work,
+                                '--fixtures', args.fixtures, '--lpac', args.lpac,
                                 '--dp-port', str(args.dp_port), *client_options], check=True)
 
     with linux['local_smdpp'](args.smdpp.resolve(), dp, args.dp_port, dp / 'server.log', address=ADDRESS):
