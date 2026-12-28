@@ -40,7 +40,7 @@ cargo build --locked -p vesta-host --no-default-features --features rsp-v3 --tar
 VESTA_SGP23_BINARY="$PWD/target/conformance-v3/debug/vesta" python3 crates/vesta-testkit/tools/check-conformance.py --tier release --lab .tmp/conformance-lab --output .tmp/conformance-release
 ```
 
-The separate [Annex K procedure gate](tca-annex-k.md#reproduce-the-installation-checks) compares published and local expectations and fails on any difference. Its result reflects the current inventory; it does not execute the installation checks. Passing the existing installation regression does not waive that gate. The SGP.23 adapter retains the underlying runner's scope and conditional coverage limits; consult its TSV as well as the framework report.
+The separate [Annex K procedure gate](tca-annex-k.md#reproduce-the-installation-checks) compares published and local expectations and fails on any difference. Its result reflects the current inventory; it does not execute the installation checks. Passing the existing installation regression does not waive that gate. The SGP.23 adapter fingerprints the v3 binary and the [Vesta lab options](../../crates/vesta-testkit/tools/conformance/sgp23-vesta-v3.json). It requires zero pending mandatory sequences, zero unresolved executable conditions and all 12 [SGP.22 precedence checks](sgp23-card-cases.md#sgp22-precedence) to pass. A failed sequence or download batch still fails the suite. See [option evaluation](sgp23-card-cases.md#evaluate-the-vesta-lab-options) for the raw and effective TSV columns.
 
 Private operator inputs are optional supplementary evidence. This suite runs the existing strict replay, without isolated scratch comparisons:
 

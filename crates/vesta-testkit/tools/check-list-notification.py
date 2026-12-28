@@ -145,14 +145,15 @@ def signed_metadata(open_card, expected):
 
 
 def remote_enable(open_card, args, address):
+    from sgp23_rpm_package import signed_switch
+
     def start(connection, send):
         nonlocal terminal
         initialize(connection, send)
         terminal = send
     terminal = None
     store = open_card(initialize=start)
-    switch = runpy.run_path(str(TOOLS / 'check-rpm-switch.py'))['signed_switch']
-    receipt, le = switch(store, args.lab, address, [('enable', WIRE_IDS[0])])
+    receipt, le = signed_switch(store, args.lab, address, [('enable', WIRE_IDS[0])])
     fetch_refresh(terminal, le, 4)
     # Terminal executes REFRESH in UICC Reset mode. The next initialization
     # reconnects with SCARD_RESET_CARD while the switch is pending.

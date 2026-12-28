@@ -1,10 +1,12 @@
 """SGP.23-1 §4.2.28.2.10. Keep a proactive SMS receipt pending during RPM Enable."""
+from contextlib import contextmanager
+
 from pySim.esim.rsp import asn1_v3
 from sgp23_lists import assert_profiles
 
 import sgp23_mep as mep
 from sgp23_reset import Connection
-from sgp23_rpm import reader, signed_command
+from sgp23_rpm import prepare_command, reader, submit
 from sgp23_rpm_metadata import OWNER
 from sgp23_sep import switches
 
@@ -13,7 +15,8 @@ def checks(mode):
     yield '4.2.28.2.10/01'
 
 
-def execute(args, mode, sequence, work):
+@contextmanager
+def prepared(args, mode, work):
     from sgp23_sequences import DP1, MODES, change_profile, linux, rpm, switch
     port = MODES[mode]
     first, second = switch['iccids']
@@ -32,27 +35,32 @@ def execute(args, mode, sequence, work):
             profiles.append(dict(isdpAid=aid, profileClass=2, profileState=int(number == 1),
                                  **{k: data[k] for k in keys}))
         store, profile_port = change_profile(send, store, port, 'enable', first)
-        receipt = None
+        yield send, store, profile_port, profiles
 
-        def with_pending_receipt(raw, expected=0x9000):
-            nonlocal receipt
-            if raw.startswith(bytes.fromhex('bf44')):
-                # Arm the proactive command after authentication and before LoadRPMPackage.
-                assert receipt is None
-                if profile_port:
-                    mep.select_port(send, profile_port)
-                receipt = switches['queue_mno_status'](Connection(send), 1)
-                if profile_port:
-                    mep.select_port(send, 0)
-                return store(raw, expected, intermediate=0x9100 | receipt[0])
-            return store(raw, expected)
 
-        result = dict(iccid=second, rpmCommandResultData=('enableResult', dict(enableResult=5)))
-        size = signed_command(with_pending_receipt, args.lab, ('enable', dict(iccid=second)), result, proactive=True)
+def enable_with_sms(send, store, lab, profile_port, second, *, code=5):
+    request = prepare_command(store, lab, ('enable', dict(iccid=second)))
+    if profile_port:
+        mep.select_port(send, profile_port)
+    receipt = switches['queue_mno_status'](Connection(send), 1)
+    if profile_port:
+        mep.select_port(send, 0)
+
+    result = dict(iccid=second, rpmCommandResultData=('enableResult', dict(enableResult=code)))
+    intermediate = 0x9100 | receipt[0] if code == 5 else 0x9000
+    size = submit(store, lab, request, [result], proactive=True, intermediate=intermediate)
+    if code == 5:
         assert size == receipt[0]
-        if profile_port:
-            mep.select_port(send, profile_port)
-        switches['confirm_sms_receipt'](send, *receipt)
-        if profile_port:
-            mep.select_port(send, 0)
+    if profile_port:
+        mep.select_port(send, profile_port)
+    switches['confirm_sms_receipt'](send, *receipt)
+    if profile_port:
+        mep.select_port(send, 0)
+    return size
+
+
+def execute(args, mode, sequence, work):
+    with prepared(args, mode, work) as (send, store, profile_port, profiles):
+        second = profiles[0]['iccid']
+        enable_with_sms(send, store, args.lab, profile_port, second)
         assert_profiles(asn1_v3.decode('ProfileInfoListResponse', store(bytes.fromhex('bf2d00'))), profiles)

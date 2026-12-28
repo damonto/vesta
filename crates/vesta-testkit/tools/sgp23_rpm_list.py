@@ -1,8 +1,10 @@
 """SGP.23-1 §4.2.28.2.4. Signed ListProfileInfo responses on SEP."""
+from contextlib import contextmanager
+
 from pySim.esim.rsp import asn1_v3
 
-from sgp23 import fetch_refresh, proactive_response
-from sgp23_rpm import reader, signed_command
+from sgp23 import proactive_response
+from sgp23_rpm import prepare_command, reader, refresh, signed_command, submit
 from sgp23_rpm_metadata import OWNER, TAGS
 
 
@@ -12,9 +14,9 @@ def checks(mode):
             yield f'4.2.28.2.4/{number:02}'
 
 
-def execute(args, mode, sequence, work):
-    from sgp23_sequences import DP1, change_profile, delete, info, linux, notifications, profiles, rpm, switch
-    case = int(sequence[-2:])
+@contextmanager
+def prepared(args, mode, case, work):
+    from sgp23_sequences import DP1, change_profile, info, linux, notifications, profiles, rpm, switch
     ids = profiles['ICCIDS']
     rat = work / 'rat.der'
     rat.write_bytes(asn1_v3.encode('GetRatResponse', info['default_rat']()))
@@ -60,6 +62,22 @@ def execute(args, mode, sequence, work):
             store, _ = change_profile(send, store, 'sep', 'enable', ids[0])
             records[0]['profileState'] = 1
 
+        yield send, store, records
+
+
+def pending_enable(store, aid):
+    enable = asn1_v3.encode('EnableProfileRequest', {
+        'profileIdentifier': ('isdpAid', aid), 'refreshFlag': True})
+    data, size = proactive_response(store(enable, None, case3=True))
+    assert not data
+    return size
+
+
+def execute(args, mode, sequence, work):
+    from sgp23_sequences import delete, profiles
+    case = int(sequence[-2:])
+    ids = profiles['ICCIDS']
+    with prepared(args, mode, case, work) as (send, store, records):
         if case in (2, 4, 5, 9, 13, 14):
             search = ('profileOwnerOid', '2.888.999' if case == 9 else OWNER)
         else:
@@ -73,25 +91,12 @@ def execute(args, mode, sequence, work):
             fields['tagList'] = bytes.fromhex(tags)
 
         if case == 12:
-            enable = asn1_v3.encode('EnableProfileRequest', {
-                'profileIdentifier': ('isdpAid', records[0]['isdpAid']), 'refreshFlag': True})
-            pending = None
-
-            def after_enable(raw, expected=0x9000):
-                nonlocal pending
-                if raw.startswith(bytes.fromhex('bf44')):
-                    data, pending = proactive_response(store(enable, None, case3=True))
-                    assert not data
-                    return store(raw, expected, intermediate=0x9100 | pending)
-                return store(raw, expected)
-
+            request = prepare_command(store, args.lab, ('listProfileInfo', fields))
+            pending = pending_enable(store, records[0]['isdpAid'])
             expected = dict(rpmCommandResultData=('listProfileInfoResult', ('profileInfoListError', 11)))
-            size = signed_command(after_enable, args.lab, ('listProfileInfo', fields), expected, proactive=True)
+            size = submit(store, args.lab, request, [expected], proactive=True, intermediate=0x9100 | pending)
             assert size == pending
-            fetch_refresh(send, size, 4)
-            send.power_on()
-            switch['initialize_ports'](send, 'sep')
-            rpm['select_isdr'](send)
+            refresh(send, 'sep', size)
             return
 
         if case <= 2:

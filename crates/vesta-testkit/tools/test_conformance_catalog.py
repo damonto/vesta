@@ -51,9 +51,16 @@ class CatalogTests(unittest.TestCase):
     def test_external_sequence_runner_requires_completion_evidence(self):
         spec = next(s for s in self.catalog['suites'] if s['id'] == 'sgp23-usbip')
         self.assertIn('--require-mandatory', spec['command'])
-        for output in ('', '1 mandatory sequences pending across selected modes\n'):
-            self.assertEqual(runner.evaluate(output, 0, spec)[0], 'FAIL')
-        output = '0 mandatory sequences pending across selected modes\n'
+        options = spec['command'][spec['command'].index('--options') + 1]
+        self.assertIn(options, spec['inputs'])
+        pending = '0 mandatory sequences pending across selected modes\n'
+        unresolved = '0 unresolved executable conditions across selected modes\n'
+        self.assertNotIn('--strict-sgp23', spec['command'])
+        conflicts = 'SGP.22 v3.1 conflict checks passed 12/12\n'
+        output = pending + unresolved + conflicts
+        for marker in (pending, unresolved, conflicts):
+            self.assertEqual(runner.evaluate(output.replace(marker, ''), 0, spec)[0], 'FAIL')
+        self.assertEqual(runner.evaluate(output.replace('12/12', '11/12'), 0, spec)[0], 'FAIL')
         self.assertEqual(runner.evaluate(output, 0, spec)[0], 'PASS')
         self.assertEqual(runner.evaluate(output, 1, spec)[0], 'FAIL')
 

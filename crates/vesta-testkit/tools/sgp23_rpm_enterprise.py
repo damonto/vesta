@@ -1,4 +1,6 @@
 """SGP.23-1 §4.2.28.2.9. Enterprise rules and signed RPM responses."""
+from contextlib import contextmanager
+
 from pySim.esim.rsp import asn1_v3
 from sgp23_lists import assert_profiles
 
@@ -33,13 +35,11 @@ def update(store, lab, wire, code=0, **changes):
     signed_command(store, lab, operation, result, enterprise=True)
 
 
-def execute(args, mode, sequence, work):
+@contextmanager
+def prepared(args, mode, case, work):
     from sgp23_sequences import DP1, MODES, change_profile, linux, rpm, switch
-    assert sequence in checks(mode)
-    case = int(sequence[-2:])
     port = MODES[mode]
     capability = 7 if case == 9 else 0x27
-    first, second = switch['iccids'][:2]
     profiles = []
 
     with reader(args, mode, work, capability=capability) as send:
@@ -120,6 +120,16 @@ def execute(args, mode, sequence, work):
             else:
                 install(1, enterprise(0), tags='bd')
 
+        yield send, store, profile_port, profiles, capability
+
+
+def execute(args, mode, sequence, work):
+    from sgp23_sequences import MODES, rpm, switch
+    assert sequence in checks(mode)
+    case = int(sequence[-2:])
+    port = MODES[mode]
+    first, second = switch['iccids'][:2]
+    with prepared(args, mode, case, work) as (send, store, profile_port, profiles, capability):
         def directory():
             reply = asn1_v3.decode('ProfileInfoListResponse', store(bytes.fromhex('bf2d00')))
             assert_profiles(reply, profiles)

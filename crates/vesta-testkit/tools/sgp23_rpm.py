@@ -3,9 +3,10 @@ from contextlib import contextmanager
 import subprocess
 
 import sgp23_mep as mep
-from sgp23 import fetch_refresh
+from sgp23 import fetch_refresh, proactive_response
 from pySim.esim.rsp import asn1_v3
 from sgp23_lists import assert_profiles
+from sgp23_rpm_package import signed_request, verify_response
 
 
 OPERATIONS = {
@@ -49,28 +50,47 @@ def session(args, mode, work, rat=None):
         yield rpm['select_isdr'](send)
 
 
-def signed_command(store, lab, operation, expected, *, proactive=False, fault=None, enterprise=False):
+def prepare_package(store, lab, commands, *, fault=None, enterprise=False):
+    from sgp23_sequences import DP1, switch
+    return signed_request(store, lab, DP1, commands, context_iccid=switch['iccids'][0],
+                          fault=fault, enterprise=enterprise)
+
+
+def prepare_command(store, lab, operation, *, fault=None, enterprise=False):
     command = {'continueOnFailure': None, 'rpmCommandDetails': operation}
-    return signed_commands(store, lab, [command], [expected], proactive=proactive, fault=fault, enterprise=enterprise)
+    return prepare_package(store, lab, [command], fault=fault, enterprise=enterprise)
 
 
-def signed_commands(store, lab, commands, expected, *, proactive=False, fault=None, enterprise=False):
-    from sgp23_sequences import DP1, switch, tool
-    signed = tool('check-rpm-switch.py')['signed_package']
-    metadata, le = signed(store, lab, DP1, commands, expected,
-                          context_iccid=switch['iccids'][0], proactive=proactive, fault=fault, enterprise=enterprise)
+def verify_result(lab, request, raw, expected):
+    from sgp23_sequences import DP1
+    metadata = verify_response(lab, request, raw, expected)
     assert metadata['seqNumber'] >= 0
     assert metadata == {'seqNumber': metadata['seqNumber'], 'notificationAddress': DP1,
                         'profileManagementOperation': (b'\x01', 8)}, metadata
+
+
+def submit(store, lab, request, expected, *, proactive=False, intermediate=0x9000):
+    raw = store(request.payload, None if proactive else 0x9000, intermediate=intermediate)
+    raw, le = proactive_response(raw) if proactive else (raw, None)
+    verify_result(lab, request, raw, expected)
     return le
+
+
+def signed_command(store, lab, operation, expected, *, proactive=False, fault=None, enterprise=False):
+    request = prepare_command(store, lab, operation, fault=fault, enterprise=enterprise)
+    return submit(store, lab, request, [expected], proactive=proactive)
+
+
+def signed_commands(store, lab, commands, expected, *, proactive=False):
+    request = prepare_package(store, lab, commands)
+    return submit(store, lab, request, expected, proactive=proactive)
 
 
 def refresh(send, port, le, *, capability=7, expected_port=None):
     from sgp23_sequences import rpm, switch
     target = 0
-    if port in ('a1', 'a2'):
-        # SGP.22 §5.7.16 allows either free port for these untargeted
-        # enables. A disable must refresh the port assigned at setup.
+    # Port 0 is the command port. Only a cross-port switch needs an LSI request.
+    if port in ('a1', 'a2') or (port == 'b' and expected_port == 1):
         request = send(bytes([0x80, 0x12, 0, 0, le]))
         assert len(request) == le == 14 and request[:-1] == bytes.fromhex('d00c8103017900820281829201'), request.hex()
         target = request[-1]
@@ -79,6 +99,8 @@ def refresh(send, port, le, *, capability=7, expected_port=None):
         send(bytes.fromhex('801400000c810301790082028281830100'))
         mep.select_port(send, target)
         le = 11
+    else:
+        assert expected_port in (None, 0), expected_port
     fetch_refresh(send, le, 4)
     assert send.power_on()
     switch['initialize_ports'](send, port, capability=capability)

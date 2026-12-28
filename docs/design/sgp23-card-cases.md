@@ -56,6 +56,14 @@ The address suite checks six queries and updates. GetEID tests compare the 16-by
 
 The [sequence index](sgp23-sequences.tsv) records the last numbered sequence in each case from [SGP.23-1 v3.1.3 §§4.2 and 5.2](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.23-1-eUICC-v3.1.3.pdf#page=37). Numbering starts at 1. Of the 672 numbered sequences, 16 are VOID and 3 are reserved for future study (FFS). Six whole cases have no numbered sequences. Their rows use the clause alone and retain the Table 5 condition even when the procedure is VOID or FFS.
 
+### SGP.22 precedence
+
+The default runner and release suite use the SGP.23-1 v3.1.3 procedures. Where a test expectation conflicts with SGP.22 v3.1, the technical requirement in SGP.22 takes precedence. The [RPM checks](../../crates/vesta-testkit/tools/sgp22_rpm.py) select the applicable assertion by mode and sequence **before** execution. Each affected row records the governing sections in `sgp22_clauses`. A blank cell uses the SGP.23 expectation. Both `result` and `effective_result` reflect the selected check. A failed assertion, missing check, reader error or invalid signature still blocks release.
+
+Use `--strict-sgp23` with a separate report path to reproduce the original expectations and TSV layout. Compare by binary SHA-256, mode and sequence. A default pass establishes the project’s SGP.22 interpretation for these fixtures. It does not establish a literal SGP.23 pass or formal certification.
+
+### Historical strict SGP.23 run
+
 All four modes used the same Linux `vesta` binary built with Cargo's dev profile (SHA-256 `3ac5aae58a4be45877a3f1cd43b363f3d0171642b83c3d18d69e6d6ba095b793`). The client connected directly to the loopback USB/IP reader exported by `vesta serve`. Each of the 2,712 rows records one sequence or whole case in one mode. Each mode ran its standalone sequences against fresh databases and its download batches on both NIST and Brainpool curves. [Sequence results](sgp23-usbip-results.tsv) · [Runner](../../crates/vesta-testkit/tools/check-sgp23-sequences.py)
 
 | Mode | M passed | Conditional passed | Conditional failed | Conditional not run | N/A | VOID | FFS |
@@ -66,7 +74,7 @@ All four modes used the same Linux `vesta` binary built with Cargo's dev profile
 | MEP-B | 188 | 165 | 2 | 19 | 279 | 21 | 4 |
 | **Total** | **791** | **677** | **12** | **75** | **1,057** | **84** | **16** |
 
-The 12 failed combinations span five sequences. The runner retains the SGP.23 expected results for each.
+The 12 failed combinations span five sequences. Strict comparison retains the SGP.23 expected results for each.
 
 | Sequence | Modes | Expected and observed result |
 | --- | --- | --- |
@@ -77,6 +85,25 @@ The 12 failed combinations span five sequences. The runner retains the SGP.23 ex
 | §4.2.28.2.10 #01 | MEP-A1, MEP-A2 | The SMS receipt is pending on the Profile port. The dedicated ISD-R port receives the RPM request and returns Enable success (0). The sequence expects a busy result (5) and FETCH of the SMS receipt. SEP and MEP-B pass this sequence. |
 
 All 791 executable mandatory rows passed. The MEP-A2 reader initially failed to bind its loopback port for §4.2.20.2.1 #06. Repeating that sequence with the same binary and a fresh database passed. The TSV includes the retry. The 75 conditional rows recorded as `NOT_RUN` require other option settings under Table 6. Of these, 55 require a CAT-busy option to be clear, 12 require one-time key reuse, four require an embedded LPA and four require a non-enterprise eUICC. All executable C309 and C317 rows passed. The report gives VOID and FFS precedence over Table 5. The run used [generated PNGs](../../crates/vesta-testkit/tools/sgp23_fixtures.py) and the [sample JPEG](../../crates/vesta-testkit/fixtures/rsp/metadata.jpg). Use `--icons DIR` to supply the Annex H files.
+
+### Evaluate the Vesta lab options
+
+The [v3 lab declaration](../../crates/vesta-testkit/tools/conformance/sgp23-vesta-v3.json) covers the Table 6 inputs used by this suite. It describes the configurations exercised across the public fixtures. Individual sequences select a port mode, credentials and terminal capabilities, including the integrated TRE configuration for §4.2.13.2.9. This is a coverage plan across samples. It cannot replace the supplier's Table 4 declaration for each physical sample.
+
+The [shared table evaluator](../../crates/vesta-testkit/tools/sgp23_applicability.py) derives MEP and its submode from each mode column. MEP-B without REFRESH applies only in B. For C304 it reads Table 6's `O_E_CAT_BUSY` as Table 4's `O_E_CATBUSY`. Other options cover the [signing variants](../../crates/vesta-testkit/tools/check-authenticated-info.py), [NAI, DeviceInfo extensions, package versions and fresh keys](../../crates/vesta-testkit/tools/check-cancel-session.py), and the card features exercised below. Unknown keys, duplicate keys, mode overrides and non-boolean values are rejected.
+
+With `--options`, the first six columns retain the mode-only plan and actual observations. The additional `effective_applicability` and `effective_result` columns resolve conditions for this declaration. The option file does not reconfigure the binary or skip assigned checks. A false condition changes an unrun row to N/A in the effective column only. Observed failures and errors remain visible and fail the run. VOID and FFS retain precedence. Any unresolved executable condition fails the command. With `--require-mandatory`, an unrun applicable sequence also fails it.
+
+| Lab choice | Conditions excluded from this sample set | Unrun rows | Coverage in this configuration |
+| --- | --- | ---: | --- |
+| CAT busy during switching | C033, C333, C335 | 28 | C032, C332, C334 |
+| CAT busy without REFRESH | C037, C329, C331, C337 | 13 | C036, C336, C330, C338 |
+| CAT busy during memory reset | C039, C326, C340, C342 | 14 | C038, C324, C339, C341 |
+| Fresh keys on retry | C019 | 12 | C020 |
+| Device LPA | C325 | 4 | C006 |
+| Enterprise support | C356 | 4 | C309 |
+
+The resulting plan has 1,480 mandatory rows, 1,132 N/A, 84 VOID and 16 FFS. The 75 newly excluded rows receive no pass credit. If a sample changes, rerun with its own declaration and add the corresponding procedures before claiming coverage.
 
 ### Run the sequences over USB/IP
 
@@ -95,10 +122,29 @@ work=$(mktemp -d)
 cargo build --locked -p vesta-host --no-default-features --features rsp-v3
 python3 crates/vesta-testkit/tools/prepare-lab.py "$work/lab"
 python3 crates/vesta-testkit/tools/check-sgp23-sequences.py \
+    --options crates/vesta-testkit/tools/conformance/sgp23-vesta-v3.json \
     --lab "$work/lab" --vesta target/debug/vesta --report "$work/run.tsv" --require-mandatory
 ```
 
 Use `--mode SEP MEP-A1` to limit the run. The default includes all four modes. Each standalone sequence starts with a fresh card. The [download tests](../../crates/vesta-testkit/tools/check-cancel-session.py) share one card per mode and curve. They cover secure channel initialization, metadata, session keys, Profile elements, cancellation and signed receipts. The PrepareDownload retry in §5.2.1.2.2 uses two authenticated transactions with distinct confirmation codes and checks that the second response carries a fresh one-time public key. A sequence that passes on both curves counts once and has `NIST,BRP` in `download_curves`. A failed batch contributes no results for its curve and makes the command exit nonzero. Check the log for batch failures even if another curve passed the same sequence.
+
+### Reproduce the RPM differences
+
+Run the [additional controls](../../crates/vesta-testkit/tools/check-rpm-controls.py) against the same v3 executable and public lab. This command exercises the same SGP.22 checks as the runner and adds variants with different tag lists, port occupancy, reference state and SMS status. It prints diagnostics only. The release suite executes its checks directly.
+
+```sh
+python3 crates/vesta-testkit/tools/check-rpm-controls.py --lab "$work/lab" --vesta target/debug/vesta
+```
+
+| §4.2.28 case | Control and observation | SGP.22 v3.1 decision for this configuration |
+| --- | --- | --- |
+| .2.4 #08 | With BD and 9F1F requested, an unknown ICCID yields zero objects and a matching ICCID yields one empty object. Adding 5A returns only the ICCID. | §5.7.15 requires a record per match. Omit missing fields and retain the empty record. |
+| .2.4 #12 | During local REFRESH, a separate BF44 returns 6985 for 5A, 9F70 and the default query. In one signed package after Enable, 5A succeeds and the other two return 11. | §5.7.2 permits a bare 6985. If accepted, §5.7.15 requires the signed response to reflect the requested fields. 5A alone requests no state. |
+| .2.7 #07 | SEP returns 10 followed by a successful list. MEP returns 0 then 11. Both return the PCMP address and terminate with code 5 before Delete. Enabling Profile 3 on the remaining MEP port changes the result for Profile 2 to 10. | §§3.7.3.1 and 5.7.16 require an available port. Check the chosen port, ordered results and termination after ContactPCMP under §2.10. |
+| .2.9 #02 | A disabled reference Profile yields 6. An enabled one yields 10 on SEP and 0 on MEP. Both MEP Profiles remain enabled on separate ports after restart. | §5.7.16 applies the priority restriction while the reference Profile is disabled. Otherwise check port availability and preserve the enabled reference Profile. |
+| .2.10 #01 | With SMS pending on port 1, A1/A2 accept Enable via port 0, preserve the SMS receipt and request port 2. SEP and B return 5 with the SMS on the command port. Without SMS, SEP returns 10 and all MEP modes succeed. | §5.7.16 checks the target port. In A1/A2 the pending SMS is on neither the command nor the target port. Verify delivery and both assignments. |
+
+The [RPM client](../../crates/vesta-testkit/tools/sgp23_rpm_package.py) checks the full DER envelope, verifies the signature against the request and compares the signed result with the expected fields. Switch controls verify the LSI request where applicable, fetch REFRESH, restart the reader on the same database and compare Profile states and EF.ICCID. See [SGP.22 v3.1 §§3.7.3.1 and 5.7.16](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf#page=345) and [SGP.23-1 v3.1.3 §4.2.28](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.23-1-eUICC-v3.1.3.pdf#page=521).
 
 ### Coverage and interpretation
 

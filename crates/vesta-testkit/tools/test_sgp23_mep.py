@@ -193,6 +193,13 @@ class MepReadbackTests(unittest.TestCase):
                 _, target = refresh(send, mode, 14, expected_port=expected)
             return target, send
 
+        target, send = run('b', 1, 1)
+        self.assertEqual(target, 1)
+        self.assertEqual(send.call_args_list[2].args, (bytes.fromhex('807c0001'),))
+        for invalid in (0, 2):
+            with self.subTest(port=invalid), self.assertRaises(AssertionError):
+                run('b', invalid, 1)
+
         for mode in ('a1', 'a2'):
             for port in (1, 2):
                 for expected in (None, port):

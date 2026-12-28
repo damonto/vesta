@@ -1,4 +1,6 @@
 """SGP.23-1 §4.2.28.2.7. Multiple commands in one signed RPM package."""
+from contextlib import contextmanager
+
 from pySim.esim.rsp import asn1_v3
 from sgp23_lists import assert_profiles
 
@@ -56,10 +58,9 @@ def package(case, first, second):
     return commands, expected
 
 
-def execute(args, mode, sequence, work):
+@contextmanager
+def prepared(args, mode, case, work):
     from sgp23_sequences import DP1, MODES, change_profile, info, linux, rpm, switch
-    assert sequence in checks(mode)
-    case = int(sequence[-2:])
     port = MODES[mode]
     rat = None
     if case in (3, 4, 5):
@@ -91,15 +92,21 @@ def execute(args, mode, sequence, work):
             keys = ('iccid', 'serviceProviderName', 'profileName', 'iconType', 'icon')
             return dict(isdpAid=aid, profileClass=2, profileState=0, **{k: metadata[k] for k in keys})
 
-        def listing():
-            return asn1_v3.decode('ProfileInfoListResponse', store(bytes.fromhex('bf2d00')))
-
         first, second = install(1), install(2)
         profile_port = None
         if case in (1, 4, 5, 7):
             store, profile_port = change_profile(send, store, port, 'enable', first['iccid'])
             first['profileState'] = 1
-        assert_profiles(listing(), [first, second])
+        assert_profiles(asn1_v3.decode('ProfileInfoListResponse', store(bytes.fromhex('bf2d00'))), [first, second])
+        yield send, store, profile_port, first, second
+
+
+def execute(args, mode, sequence, work):
+    from sgp23_sequences import MODES
+    assert sequence in checks(mode)
+    case = int(sequence[-2:])
+    port = MODES[mode]
+    with prepared(args, mode, case, work) as (send, store, profile_port, first, second):
         commands, expected = package(case, first, second)
         le = signed_commands(store, args.lab, commands, expected, proactive=case <= 3)
         if case <= 3:
@@ -108,4 +115,4 @@ def execute(args, mode, sequence, work):
             remaining = [second]
         else:
             remaining = [first] if case == 4 else [first, second]
-        assert_profiles(listing(), remaining)
+        assert_profiles(asn1_v3.decode('ProfileInfoListResponse', store(bytes.fromhex('bf2d00'))), remaining)

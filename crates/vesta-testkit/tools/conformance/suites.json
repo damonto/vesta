@@ -430,11 +430,17 @@
         "{VESTA_SGP23_BINARY}",
         "--report",
         "{report_dir}/sgp23.tsv",
+        "--options",
+        "crates/vesta-testkit/tools/conformance/sgp23-vesta-v3.json",
         "--require-mandatory"
       ],
       "requires_env": ["VESTA_TEST_LAB", "VESTA_SGP23_BINARY"],
-      "inputs": ["{VESTA_SGP23_BINARY}"],
-      "required_output": ["^0 mandatory sequences pending across selected modes$"]
+      "inputs": ["{VESTA_SGP23_BINARY}", "crates/vesta-testkit/tools/conformance/sgp23-vesta-v3.json"],
+      "required_output": [
+        "^0 mandatory sequences pending across selected modes$",
+        "^0 unresolved executable conditions across selected modes$",
+        "^SGP[.]22 v3[.]1 conflict checks passed 12/12$"
+      ]
     },
     {
       "id": "operator-replay",

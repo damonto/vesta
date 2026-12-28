@@ -3,6 +3,7 @@ from pySim.esim.rsp import asn1_v3
 
 from sgp23_rpm import reader, refresh
 from sgp23_rpm_metadata import OWNER
+from sgp23_rpm_package import signed_switch
 
 
 def checks(mode):
@@ -11,7 +12,7 @@ def checks(mode):
 
 
 def execute(args, mode, sequence, work):
-    from sgp23_sequences import DP1, DP2, MODES, linux, notifications, rpm, switch, tool
+    from sgp23_sequences import DP1, DP2, MODES, linux, notifications, rpm, switch
     index = 'rpm' + str(int(sequence[-2:]))
     steps = notifications['LIST_STEPS'][index]
     iccid = switch['iccids'][0]
@@ -40,7 +41,7 @@ def execute(args, mode, sequence, work):
 
         def remote_enable():
             nonlocal store
-            receipt, le = tool('check-rpm-switch.py')['signed_switch'](store, args.lab, DP1, [('enable', iccid)])
+            receipt, le = signed_switch(store, args.lab, DP1, [('enable', iccid)])
             store, _ = refresh(send, MODES[mode], le)
             return receipt
 
