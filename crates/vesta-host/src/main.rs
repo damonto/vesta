@@ -16,6 +16,8 @@ mod storage;
 mod suci;
 #[cfg(target_os = "linux")]
 mod uim_remote;
+#[cfg(target_os = "linux")]
+mod vpcd;
 
 use vesta_rsp::{der, download};
 

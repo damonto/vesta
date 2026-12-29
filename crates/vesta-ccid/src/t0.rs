@@ -1,14 +1,18 @@
 //! T=0 transport for the reader's APDU exchange level (CCID 1.1 §7.3).
 use super::{descriptors, ReaderCard};
 
+/// Stateful APDU-to-T=0 conversion, including ENVELOPE and GET RESPONSE.
+///
+/// Replace with `Default::default()` after reset, power loss or disconnection.
+/// Response delivery remains the caller's responsibility.
 #[derive(Clone, Copy)]
-pub(super) struct Classes {
+pub struct T0Transport {
     response: u8,
     envelope: u8,
     pending_warning: Option<(u8, [u8; 2])>,
 }
 
-impl Default for Classes {
+impl Default for T0Transport {
     fn default() -> Self {
         Self {
             pending_warning: None,
@@ -18,12 +22,12 @@ impl Default for Classes {
     }
 }
 
-impl Classes {
-    pub fn clear_pending_warning(&mut self) {
+impl T0Transport {
+    pub(super) fn clear_pending_warning(&mut self) {
         self.pending_warning = None;
     }
 
-    pub fn set(&mut self, changes: u8, response: u8, envelope: u8) {
+    pub(super) fn set(&mut self, changes: u8, response: u8, envelope: u8) {
         self.response = if changes & 1 != 0 {
             response
         } else {
@@ -52,6 +56,7 @@ impl Classes {
         }
     }
 
+    /// Exchange one complete command APDU using the card's T=0 transport.
     pub fn transmit(&mut self, card: &mut impl ReaderCard, command: &[u8]) -> Vec<u8> {
         // TS 102 221 §12.1.1: even a command on a different logical
         // channel or LSI interrupts the GET RESPONSE sequence.
@@ -289,7 +294,7 @@ mod tests {
             let mut card = Trace::default();
             card.replies.push_back(status.into());
             let command = [0x81, 0x04, 0, 0];
-            assert_eq!(Classes::default().transmit(&mut card, &command), status);
+            assert_eq!(T0Transport::default().transmit(&mut card, &command), status);
             assert_eq!(card.sent, [[0x81, 0x04, 0, 0, 0]]);
         }
     }
@@ -300,7 +305,7 @@ mod tests {
             let mut card = Trace::default();
             card.replies.extend([vec![0x9f, 3], vec![1, 2, 0x90, 0]]);
             assert_eq!(
-                Classes::default().transmit(&mut card, command),
+                T0Transport::default().transmit(&mut card, command),
                 [1, 2, 0x90, 0]
             );
             assert_eq!(card.sent, [[0xa0, 0xf2, 0, 0, 2], [0xa0, 0xc0, 0, 0, 2]]);
@@ -309,7 +314,7 @@ mod tests {
 
     #[test]
     fn gsm_get_response_retries_the_length_on_the_configured_class() {
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         classes.set(1, 0x80, 0);
         let mut card = Trace::default();
         card.replies
@@ -333,7 +338,10 @@ mod tests {
             (vec![0x67, 0], vec![0x67, 0]),
         ] {
             card.replies.extend([vec![0x9e, 2], response]);
-            assert_eq!(Classes::default().transmit(&mut card, &command), expected);
+            assert_eq!(
+                T0Transport::default().transmit(&mut card, &command),
+                expected
+            );
             assert_eq!(card.sent.last().unwrap(), &[0xa0, 0xc0, 0, 0, 1]);
         }
     }
@@ -342,7 +350,7 @@ mod tests {
     fn short_case_four_fetches_up_to_le_and_case_three_leaves_data_pending() {
         let command = [0x83, 0x30, 0, 0, 1, 0xab];
         let mut card = Trace::default();
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         classes.set(1, 0xff, 0);
         card.replies
             .extend([vec![0x61, 4], vec![0x61, 4], vec![1, 2, 0x61, 2]]);
@@ -374,7 +382,7 @@ mod tests {
             vec![0xaa, 0xbb, 0x61, 5],
             vec![0xcc, 0xdd, 0x61, 3],
         ]);
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         assert_eq!(
             classes.transmit(&mut card, &[0x82, 0xf2, 0, 0, 8]),
             [0xaa, 0xbb, 0xcc, 0xdd, 0x61, 3]
@@ -393,7 +401,7 @@ mod tests {
     #[test]
     fn generated_get_response_honours_override_and_restores_descriptor_default() {
         let mut card = Trace::default();
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         for (changes, forced, expected) in [(0, 0, 0x81), (1, 3, 3), (2, 4, 0x81)] {
             classes.set(changes, forced, 0);
             card.replies.extend([vec![0x61, 1], vec![5, 0x90, 0]]);
@@ -408,7 +416,7 @@ mod tests {
     #[test]
     fn case_four_keeps_original_warning_after_corrected_get_response() {
         let mut card = Trace::default();
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         for status in [[0x62, 0x83], [0x63, 0xf1], [0x91, 0x10]] {
             card.replies
                 .extend([status.to_vec(), vec![0x6c, 1], vec![7, 0x90, 0]]);
@@ -447,7 +455,7 @@ mod tests {
 
     #[test]
     fn warning_survives_short_le_and_only_completes_its_own_channel() {
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         let mut card = Trace::default();
         card.replies.extend([
             vec![0x63, 0x10],
@@ -478,7 +486,7 @@ mod tests {
     #[test]
     fn intervening_channel_or_lsi_command_retires_a_case_four_warning() {
         for interrupt in [&[2, 0xc0, 0, 0, 1][..], &[0x80, 0x7c, 0, 1]] {
-            let mut classes = Classes::default();
+            let mut classes = T0Transport::default();
             let mut card = Trace::default();
             card.replies.extend([
                 vec![0x63, 0x10],
@@ -500,7 +508,7 @@ mod tests {
 
     #[test]
     fn case_four_reports_get_response_errors_after_a_warning() {
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         let mut card = Trace::default();
         let command = [1, 0xa4, 0, 4, 1, 7, 0];
         card.replies.extend([vec![0x62, 0x83], vec![0x69, 0x85]]);
@@ -530,7 +538,7 @@ mod tests {
             vec![0x61, 3],
             vec![1, 2, 3, 0x62, 0x81],
         ]);
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         classes.set(3, 0xff, 3);
         assert_eq!(classes.transmit(&mut card, &command), [1, 2, 3, 0x62, 0x81]);
         assert_eq!(card.sent[0][..5], [3, 0xc2, 0, 0, 255]);
@@ -544,7 +552,7 @@ mod tests {
     #[test]
     fn extended_apdus_with_short_bodies_use_the_original_cla_and_ins() {
         let mut card = Trace::default();
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         for size in [1, 255] {
             let mut command = vec![0x83, 0x30, 0, 0, 0, 0, size];
             command.resize(7 + usize::from(size), 0xab);
@@ -572,7 +580,7 @@ mod tests {
                 vec![2, 3, 0x90, 0],
             ]);
             assert_eq!(
-                Classes::default().transmit(&mut card, &command),
+                T0Transport::default().transmit(&mut card, &command),
                 [1, 2, 3, 0x90, 0]
             );
             assert_eq!(
@@ -588,7 +596,7 @@ mod tests {
             let mut card = Trace::default();
             card.replies.extend([vec![0x6c, 3], vec![1, 2, 3, 0x90, 0]]);
             assert_eq!(
-                Classes::default().transmit(&mut card, &command),
+                T0Transport::default().transmit(&mut card, &command),
                 [1, 0x90, 0]
             );
             assert_eq!(card.sent.last().unwrap(), &[0, 0xb0, 0, 0, 3]);
@@ -606,7 +614,7 @@ mod tests {
         ]);
         let command = [0x81, 0xf2, 0, 0, 4];
         assert_eq!(
-            Classes::default().transmit(&mut card, &command),
+            T0Transport::default().transmit(&mut card, &command),
             [1, 2, 3, 4, 0x90, 0]
         );
         assert_eq!(
@@ -626,7 +634,7 @@ mod tests {
         let mut command = vec![0x80, 0x30, 0, 0, 0, 1, 0];
         command.extend([0; 256]);
         card.replies.push_back(vec![0x69, 0x85]);
-        let mut classes = Classes::default();
+        let mut classes = T0Transport::default();
         assert_eq!(classes.transmit(&mut card, &command), [0x69, 0x85]);
         assert_eq!(card.sent.len(), 1);
         card.replies.extend([vec![0x61, 0], vec![0x61, 0]]);

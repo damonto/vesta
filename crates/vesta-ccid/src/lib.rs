@@ -7,6 +7,7 @@ mod usbip;
 
 pub use pin::ReaderPin;
 use std::sync::Arc;
+pub use t0::T0Transport;
 pub use usbip::serve;
 
 /// Active contact protocol. T=1 sizes count information bytes in one block.
@@ -39,7 +40,7 @@ pub trait ReaderCard {
     /// Called after successful activation, parameter negotiation or parameter reset.
     fn set_protocol(&mut self, _protocol: Protocol) {}
     fn transmit(&mut self, apdu: &[u8]) -> Vec<u8>;
-    /// The terminal transport has received the response APDU in a complete DataBlock.
+    /// The transport has completed delivery of the response APDU.
     fn response_delivered(&mut self, _response: &[u8]) {}
     /// The transport discarded an unfinished response while the slot stayed powered.
     fn response_abandoned(&mut self) {}
@@ -58,7 +59,7 @@ pub struct Reader<C> {
     deferred_abort: Option<[u8; 10]>,
     command_chain: Option<(u8, Vec<u8>)>,
     pin: Option<Arc<ReaderPin>>,
-    t0_classes: t0::Classes,
+    t0_classes: T0Transport,
     clock_status: u8,
     protocol: u8,
     parameters: Vec<u8>,

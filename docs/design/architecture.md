@@ -1,6 +1,6 @@
 # Architecture
 
-An external local profile assistant (LPA) connects to the SM-DP+ over ES9+. On Linux it reaches Vesta through PC/SC, the system CCID driver and an imported USB/IP device. The reader and card communicate through Rust interfaces.
+An external local profile assistant (LPA) connects to the SM-DP+ over ES9+. On Linux it reaches Vesta through PC/SC using either the system CCID driver and an imported USB/IP device, or vpcd and a direct TCP connection. The reader and card communicate through Rust interfaces.
 
 | Component | Input | Responsibility |
 | --- | --- | --- |
@@ -14,6 +14,8 @@ An external local profile assistant (LPA) connects to the SM-DP+ over ES9+. On L
 | `vesta-host` | CLI configuration and requests for `CardBackend` services | Test identities, host services, SQLite transactions and reopening |
 
 The host supplies the card implementation to the reader. Card and Profile tests can exercise the same command handlers without attaching a USB device.
+
+The host's [vpcd adapter](../../crates/vesta-host/src/vpcd.rs) connects outward to one local or remote reader. It translates framed control messages into `ReaderCard` callbacks and fixes T=0 or T=1 at startup because vpcd does not forward protocol negotiation. T=0 uses the same APDU conversion as CCID. Responses complete only after the whole frame is written; a failed write abandons delivery and disconnects, without replaying the command or undoing its committed transaction. ATR presence polling uses a cached activation or a read-only cold preview and never resets the card. [vpcd operation](../reader.md#connect-through-vpcd)
 
 ## Trace an APDU
 

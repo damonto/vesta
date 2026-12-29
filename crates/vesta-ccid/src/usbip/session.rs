@@ -1,6 +1,6 @@
 //! Keep USB transfers responsive while the software ICC executes an APDU.
 use super::*;
-use crate::{atr::Activation, t0::Classes, Protocol, Voltage};
+use crate::{atr::Activation, Protocol, T0Transport, Voltage};
 use std::{
     net::Shutdown,
     sync::atomic::{AtomicBool, Ordering},
@@ -65,7 +65,7 @@ impl Urb {
 
 enum Event {
     Request(io::Result<Urb>),
-    Finished(u64, Classes, Vec<u8>),
+    Finished(u64, T0Transport, Vec<u8>),
     Activated(u64, Result<(Activation, Vec<u8>), u8>),
     WorkerStopped,
 }
@@ -77,7 +77,7 @@ enum CardOperation {
     Transfer {
         id: u64,
         t0: bool,
-        classes: Classes,
+        classes: T0Transport,
         command: zeroize::Zeroizing<Vec<u8>>,
         cancelled: Arc<AtomicBool>,
     },
@@ -291,7 +291,13 @@ impl Device {
         }
     }
 
-    fn finish(&mut self, reader: &mut Reader<CardPort>, id: u64, classes: Classes, data: Vec<u8>) {
+    fn finish(
+        &mut self,
+        reader: &mut Reader<CardPort>,
+        id: u64,
+        classes: T0Transport,
+        data: Vec<u8>,
+    ) {
         let Some(message) = self
             .bulk_in
             .iter_mut()
@@ -642,7 +648,7 @@ mod tests {
             send.send(CardOperation::Transfer {
                 id,
                 t0: false,
-                classes: Classes::default(),
+                classes: T0Transport::default(),
                 command: vec![0, 0x84, 0, 0, 8].into(),
                 cancelled: Arc::new(AtomicBool::new(cancelled)),
             })
@@ -731,7 +737,7 @@ mod tests {
         });
         let mut device = Device::default();
         pending(&mut device, 0, 7);
-        device.finish(&mut reader, 0, Classes::default(), Vec::new());
+        device.finish(&mut reader, 0, T0Transport::default(), Vec::new());
         assert!(matches!(card.try_recv(), Ok(CardOperation::Abandoned)));
         assert_eq!(
             read(&mut device, &mut reader, 64),
@@ -753,7 +759,7 @@ mod tests {
         device.extend();
         assert_eq!(read(&mut device, &mut reader, 6), [0x80, 0, 0, 0, 0, 0]);
         device.extend();
-        device.finish(&mut reader, 0, Classes::default(), vec![42, 0x90, 0]);
+        device.finish(&mut reader, 0, T0Transport::default(), vec![42, 0x90, 0]);
         assert_eq!(read(&mut device, &mut reader, 64), [7, 0x80, 2, 0]);
         assert_eq!(
             read(&mut device, &mut reader, 10),
@@ -804,9 +810,9 @@ mod tests {
             assert!(matches!(card.try_recv().unwrap(), CardOperation::Abandoned));
             // The physical CCID sequence may already have been reused.
             pending(&mut device, 1, 7);
-            device.finish(&mut reader, 0, Classes::default(), vec![0, 0x90, 0]);
+            device.finish(&mut reader, 0, T0Transport::default(), vec![0, 0x90, 0]);
             assert_eq!(device.waiting(), Some(1));
-            device.finish(&mut reader, 1, Classes::default(), vec![1, 0x90, 0]);
+            device.finish(&mut reader, 1, T0Transport::default(), vec![1, 0x90, 0]);
             assert_eq!(read(&mut device, &mut reader, 64)[10..], [1, 0x90, 0]);
             assert!(
                 matches!(card.try_recv().unwrap(), CardOperation::Delivered(data) if data == [1, 0x90, 0])

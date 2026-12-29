@@ -44,6 +44,10 @@ impl Card {
     }
 
     pub fn power_on(&mut self) -> Vec<u8> {
+        self.power_on_interface(false)
+    }
+
+    fn power_on_interface(&mut self, with_lsi: bool) -> Vec<u8> {
         let cold = !self.powered;
         log::debug!("power on cold={cold}");
         self.powered = true;
@@ -53,31 +57,19 @@ impl Card {
         }
         self.select_port(0).expect("basic port");
         self.transport = ApduTransport::T0;
-        let history = self.cold_atr_history.borrow();
-        if cold && !self.port.terminated && !history.is_empty() {
-            let start = ATR.len() - 1 - usize::from(ATR[1] & 15);
-            let mut atr = ATR[..start].to_vec();
-            atr[1] = (atr[1] & 0xf0) | history.len() as u8;
-            atr.extend_from_slice(&history);
-            atr.push(atr[1..].iter().fold(0, |tck, byte| tck ^ byte));
-            return atr;
-        }
-        self.logical_atr()
+        self.atr_for_reset(cold, with_lsi)
     }
 
     /// Power up the physical interface of a reader implementing MANAGE LSI.
     /// Logical resets return the ATR without the interface's LSI capability.
     pub fn power_on_with_lsi(&mut self) -> Vec<u8> {
-        let mut atr = self.power_on();
-        atr[8] |= 1; // TB4, the global interface byte following T=15.
-        *atr.last_mut().expect("ATR includes TCK") ^= 1;
-        atr
+        self.power_on_interface(true)
     }
 
     /// A warm reset addressed to the currently selected logical SE.
     pub fn reset_port(&mut self) -> Vec<u8> {
         self.reset_port_session();
-        self.logical_atr()
+        self.atr_for_reset(false, false)
     }
 
     fn reset_port_session(&mut self) {
@@ -109,14 +101,24 @@ impl Card {
         self.port.awaiting_gsm_session = !self.port.terminated;
     }
 
-    fn logical_atr(&self) -> Vec<u8> {
-        if !self.port.terminated {
-            return ATR.to_vec();
+    /// Preview the selected port's ATR without resetting or applying pending changes.
+    ///
+    /// Cold resets can use installed historical bytes. `with_lsi` advertises
+    /// MANAGE LSI on a physical interface; logical resets leave it clear.
+    pub fn atr_for_reset(&self, cold: bool, with_lsi: bool) -> Vec<u8> {
+        let history_start = ATR.len() - 1 - usize::from(ATR[1] & 15);
+        let history = self.cold_atr_history.borrow();
+        let mut atr = ATR[..history_start].to_vec();
+        if cold && !self.port.terminated && !history.is_empty() {
+            atr.extend_from_slice(&history);
+        } else {
+            atr.extend_from_slice(&ATR[history_start..ATR.len() - 1]);
+            if self.port.terminated {
+                atr.extend_from_slice(&[0x81, 0x0c]);
+            }
         }
-        let mut atr = ATR[..ATR.len() - 1].to_vec();
-        atr[1] += 2;
-        // Compact-TLV card status with the one-byte termination LCS.
-        atr.extend_from_slice(&[0x81, 0x0c]);
+        atr[1] = (atr[1] & 0xf0) | (atr.len() - history_start) as u8;
+        atr[8] |= u8::from(with_lsi);
         atr.push(atr[1..].iter().fold(0, |checksum, byte| checksum ^ byte));
         atr
     }

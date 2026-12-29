@@ -16,14 +16,27 @@ pub(super) struct Serve {
     db: PathBuf,
     /// Bind the USB/IP reader (for example 127.0.0.1:3240).
     #[arg(long, value_name = "LOOPBACK:PORT", help_heading = "Reader")]
-    // Reader-specific options already require --uim-remote. Avoid suggesting
-    // the mutually exclusive listener when the device argument is missing.
     #[cfg_attr(
         target_os = "linux",
-        arg(required_unless_present_any = ["uim_remote", "slot", "uim_remote_compat", "uim_remote_transport"])
+        arg(required_unless_present_any = ["uim_remote", "slot", "uim_remote_compat", "uim_remote_transport", "vpcd", "vpcd_protocol"])
     )]
     #[cfg_attr(not(target_os = "linux"), arg(required = true))]
     listen_address: Option<String>,
+    /// Connect the card to a local or remote vpcd reader (for example localhost:35963).
+    #[cfg(target_os = "linux")]
+    #[arg(long, value_name = "HOST:PORT", conflicts_with_all = ["listen_address", "uim_remote", "slot", "uim_remote_compat", "uim_remote_transport", "reader_pin_file"], help_heading = "Reader")]
+    vpcd: Option<String>,
+    /// Fix the vpcd card protocol and advertise it in the ATR.
+    #[cfg(target_os = "linux")]
+    #[arg(
+        long,
+        value_enum,
+        default_value_t,
+        requires = "vpcd",
+        value_name = "PROTOCOL",
+        help_heading = "Reader"
+    )]
+    vpcd_protocol: crate::vpcd::Protocol,
     /// Offer the card to this Qualcomm QMI device.
     #[cfg(target_os = "linux")]
     #[arg(long, value_name = "DEVICE", conflicts_with_all = ["listen_address", "reader_pin_file"], help_heading = "Reader")]
@@ -111,6 +124,10 @@ impl Serve {
             ecat::bind(&mut host.card, path)?;
         }
         #[cfg(target_os = "linux")]
+        if let Some(address) = &self.vpcd {
+            return crate::vpcd::serve(host, address, self.vpcd_protocol);
+        }
+        #[cfg(target_os = "linux")]
         if let Some(device) = &self.uim_remote {
             return crate::uim_remote::serve(
                 host,
@@ -171,6 +188,61 @@ fn read_pin(path: &Path) -> Result<vesta_ccid::ReaderPin, Error> {
 mod tests {
     use super::super::Cli;
     use clap::Parser;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn vpcd_requires_its_own_reader_options() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["vesta", "serve", "card.db"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        for (args, protocol) in [
+            (vec!["--vpcd", "localhost:35963"], crate::vpcd::Protocol::T1),
+            (
+                vec!["--vpcd", "[::1]:35963", "--vpcd-protocol", "t0"],
+                crate::vpcd::Protocol::T0,
+            ),
+            (
+                vec!["--vpcd", "reader.example:35963", "--vpcd-protocol", "t1"],
+                crate::vpcd::Protocol::T1,
+            ),
+        ] {
+            let super::super::Command::Serve(serve) = parse(&args).unwrap().command else {
+                unreachable!()
+            };
+            assert_eq!(serve.vpcd_protocol, protocol);
+        }
+        for args in [
+            &["--listen-address", "addr"][..],
+            &["--uim-remote", "dev"],
+            &["--slot", "1"],
+            &["--uim-remote-compat"],
+            &["--uim-remote-transport", "auto"],
+            &["--reader-pin-file", "pin"],
+            &["--vpcd-protocol", "auto"],
+        ] {
+            assert!(
+                parse(&[&["--vpcd", "localhost:35963"], args].concat()).is_err(),
+                "{args:?}"
+            );
+        }
+        let error = parse(&["--vpcd-protocol", "t0"]).err().unwrap().to_string();
+        assert!(error.contains("--vpcd <HOST:PORT>"));
+        assert!(!error.contains("--listen-address"));
+        assert!(parse(&[
+            "--vpcd",
+            "localhost:35963",
+            "--identity-dir",
+            "dir",
+            "--trusted-ci",
+            "--ecat-endpoint",
+            "client.tsv"
+        ])
+        .is_ok());
+    }
 
     #[test]
     fn requires_named_listener_and_complete_identity() {

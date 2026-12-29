@@ -1,6 +1,6 @@
 # Connect the Linux reader
 
-Vesta connects your LPA to a virtual smart-card reader through USB/IP and PC/SC. Each reader accepts one client at a time. The examples use bus ID `1-1` and device ID `1209:0001`.
+Vesta connects your LPA to a virtual smart-card reader through USB/IP or [vpcd](#connect-through-vpcd), both accessed through PC/SC. Each Vesta process uses one reader connection. The USB/IP examples use bus ID `1-1` and device ID `1209:0001`.
 
 ## Attach the reader
 
@@ -60,6 +60,30 @@ Identify the Vesta import in `usbip port`. Replace `PORT` with the displayed por
 usbip port
 sudo usbip detach -p PORT
 ```
+
+## Connect through vpcd
+
+Install the [Virtual Smart Card reader driver](https://frankmorgner.github.io/vsmartcard/virtualsmartcard/README.html) on the PC/SC machine and start its PC/SC service. Configure vpcd to accept virtual-card connections; its usual first-slot port is `35963`. Vesta implements the virtual card itself, so no separate vpicc process is needed. This connection does not require USB/IP or `vhci_hcd`.
+
+After [initializing a card database](running.md), connect Vesta to the configured slot:
+
+```sh
+target/debug/vesta serve card.db --vpcd 127.0.0.1:35963
+```
+
+T=1 is the default and requires a client that requests T=1, such as `scriptor -u -p T=1`. The PC/SC driver in lpac 2.3.0 requests T=0 only. For that client, or another client that requires T=0, start Vesta with:
+
+```sh
+target/debug/vesta serve card.db --vpcd 127.0.0.1:35963 --vpcd-protocol t0
+```
+
+On the PC/SC machine, check the virtual reader and query the card with `pcsc_scan -r` and `lpac profile list`. Select the virtual reader in clients when multiple readers are present. An empty database returns an empty Profile list. Downloads and eUICC information queries use the same [identity options](configuration.md#download-identities) as other reader connections. See the [vpcd interoperability procedure](design/interoperability.md#vpcd-through-pcsc) for a controlled download.
+
+`--vpcd` accepts a DNS name, IPv4 address or bracketed IPv6 address followed by a port, for example `reader.example:35963` or `[::1]:35963`. It connects outward to vpcd; for remote operation, allow that connection on the reader machine. The vpcd protocol carries plaintext APDUs and has no peer authentication. Use a trusted network or an authenticated tunnel for remote connections.
+
+The selected protocol is fixed for the connection and is the only contact protocol advertised in its ATR. T=0 handles GET RESPONSE and ENVELOPE conversion. The wire format limits each command or response to 65,535 bytes, including the two response status bytes. Larger responses disconnect the session; use smaller Le values or the application's command/response chaining. This path has no CCID PIN-pad emulation and does not accept `--reader-pin-file` or UIM Remote options.
+
+Initial connection failure exits with an error. After a successful connection, interruptions power down the card and retry with delays of 1, 2, 4, 8, 16 and then 30 seconds. Each resolved address has a five-second connection timeout. Idle connections stay open; an incomplete incoming frame or outgoing response has a ten-second deadline. Commands already executed are never replayed after a reconnect. A completed socket write is the delivery boundary: vpcd provides no application-level acknowledgement. Ctrl-C and SIGTERM finish the current APDU and its bounded response write, then power down and exit. Storage failures stop the process.
 
 ## Offer the card to a Qualcomm modem
 

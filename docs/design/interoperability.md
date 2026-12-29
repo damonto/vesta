@@ -12,6 +12,7 @@ Each row describes a previous run. When repeating one, start with a fresh databa
 | Public sysmocom TS48v2_SAIP2.1_NoBERTLV | The directory and EF.ICCID both reported `89000123456789012358`. EF.AD contained `80000002` and EF.IMSI initially contained `080910101032540636`. Installation and enable notifications were delivered and removed. |
 | Google SAIP2.1_NoBERTLV | InitiateAuthentication rejected the proposed Variant O NIST CI before receiving a Matching ID. The service returned `Failed / 8.8.2 / 3.1`. |
 | Reader transport | The Linux stack negotiated T=0 and T=1. Recorded low-level probes covered endpoint halt and clear, CCID ABORT sequencing, slot status and subsequent transfer. |
+| vpcd on Linux (2026-12-29) | Upstream vpcd `3e28d7e`, pcsc-lite 2.5.5 and scriptor read EID `89049032123451234512345678901235` and an empty Profile directory over both T=0 and T=1. lpac 2.3.0's native PC/SC driver read the EID, eUICC information and empty directory over T=0; it requests only T=0. Reconnect, response delivery, pending switches and storage failure passed automated tests. Full download/enable over vpcd and cross-machine operation were not verified in this run. |
 | Card-wide ARA-M on an empty card | Through USB/IP and PC/SC T=1, scriptor negotiated SEAC 1.1 and read the 55-byte OMAPI rule in five pages. The bytes matched the imported FF40 file and two DF20 reads returned the same refresh tag. [Reproduce this check](ara-m.md#configure-a-card-wide-omapi-policy) |
 
 Native reader enumeration on Windows and macOS, physical SE validation and complete SGP.23 conformance remain unverified.
@@ -48,6 +49,32 @@ python3 crates/vesta-ccid/tools/pcsc-client.py python3 crates/vesta-testkit/tool
 ```
 
 Use the controlled-order checker for installation, delivery and cold-reopen checks. For a policy test, create a separate database with the TS.48 PPR2 RAT, install the controlled PPR2 order, reopen it and verify that deletion returns `disallowedByPolicy(3)`. Running the same order on a fresh card with an empty RAT should leave the directory empty and produce a signed `pprNotAllowed` installation result. [Order checker](../../crates/vesta-testkit/tools/check-controlled.py) · [PPR2 server](../../crates/vesta-testkit/tools/smdpp-ppr2.py)
+
+## vpcd through PC/SC
+
+Install and configure vpcd using the [reader guide](../reader.md#connect-through-vpcd). Prepare a fresh lab and start osmo-smdpp using the [controlled download procedure](#controlled-download). These commands use T=0 because lpac 2.3.0's native PC/SC driver requests only that protocol. With the vpcd PC/SC service running, create a separate database and start Vesta in another terminal:
+
+```sh
+lab=/tmp/vesta-lab
+target/debug/vesta init "$lab/vpcd-t0.db" 89049032123451234512345678901235
+target/debug/vesta serve "$lab/vpcd-t0.db" --vpcd 127.0.0.1:35963 --vpcd-protocol t0 \
+  --identity-dir "$lab/identity" --smdp-address 127.0.0.1:18443
+```
+
+Run clients against that PC/SC instance. If using a private daemon, set `PCSCLITE_CSOCK_NAME` to its socket. Check EID and the empty directory, download the test order, and enable it:
+
+```sh
+pcsc_scan -r
+lpac chip info
+lpac profile list
+python3 crates/vesta-testkit/tools/lpac-https.py \
+  --ca "$lab/smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem" \
+  --server 127.0.0.1:18443 -- lpac profile download -s 127.0.0.1:18443 -m VESTA
+lpac profile enable 89000123456789012358
+lpac profile list
+```
+
+Restart Vesta with the same database and confirm that the same ICCID remains enabled. Restart the isolated vpcd daemon and confirm Vesta reconnects and subsequent commands succeed. Validate T=1 with `--vpcd-protocol t1` and a client that requests T=1; `scriptor -u -p T=1` can check APDUs independently. Record driver/client versions, negotiated protocol, EID, ICCID and which layers ran. Test a remote reader separately before claiming cross-machine coverage.
 
 ## Public sysmocom order
 

@@ -10,6 +10,8 @@ Run `python3 crates/vesta-testkit/tools/check-conformance.py --tier quick --outp
 
 For routine development, run `cargo test --locked --workspace`. To include fixture-dependent tests, create an isolated lab directory from the repository root. Fixture preparation requires Python 3.10 or newer and the OpenSSL CLI. The offline profile tests also require unzip. The following tests run without a virtual reader. For downloads using an external LPA, see the [end-to-end instructions](../design/interoperability.md).
 
+The vpcd unit and process tests use local TCP listeners to exercise partial frames, deadlines, response delivery, reconnect and SIGTERM. Run them with `cargo test --locked -p vesta-host vpcd` and `cargo test --locked -p vesta-host --test vpcd`; allow loopback sockets if running inside a sandbox. The [PC/SC procedure](../design/interoperability.md#vpcd-through-pcsc) additionally requires the independent vpcd driver and an LPA.
+
 ```sh
 lab_parent=$(mktemp -d)
 python3 crates/vesta-testkit/tools/prepare-lab.py "$lab_parent/lab"

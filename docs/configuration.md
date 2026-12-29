@@ -2,6 +2,8 @@
 
 Choose factory settings with `vesta init DB EID`. Supply credentials and reader options each time you start `vesta serve`. See `target/debug/vesta init --help` and `target/debug/vesta serve --help` for the complete option lists.
 
+Select one reader entry point: `--listen-address LOOPBACK:PORT` for USB/IP, `--vpcd HOST:PORT` for a local or remote virtual PC/SC reader, or `--uim-remote DEVICE` for a Qualcomm modem. On Linux, vpcd accepts `--vpcd-protocol t0|t1` (default `t1`). Protocol selection requires `--vpcd`; reader-specific options cannot be combined across entry points. [Reader setup](reader.md)
+
 ## Personalize a new card
 
 Use a fresh database path. After an incompatible format change, preserve the original database and initialize a new one.

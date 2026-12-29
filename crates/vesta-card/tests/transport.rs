@@ -44,6 +44,32 @@ fn negotiate_lpa(card: &mut Card, bits: u8) {
     );
 }
 
+#[test]
+fn atr_preview_preserves_channels_and_cold_reset_state() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.restore_cold_atr_history(vec![0x80, 1, 2]).unwrap();
+    let cold = card.atr_for_reset(true, false);
+    assert_eq!(card.atr_for_reset(true, false), cold);
+    assert_eq!(card.power_on(), cold);
+    assert_eq!(card.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+    assert_eq!(card.transmit(&select_isdr(1)), [0x90, 0]);
+    let warm = card.atr_for_reset(false, false);
+    assert_eq!(warm, vesta_card::ATR);
+    assert_eq!(card.transmit(&[0, 0x70, 0x80, 1]), [0x90, 0]);
+    assert_eq!(card.power_on(), warm);
+    card.power_off();
+    let lsi = card.atr_for_reset(true, true);
+    assert_eq!(lsi[8], cold[8] | 1);
+    assert_eq!(card.power_on_with_lsi(), lsi);
+    card.restore_termination();
+    let terminated = card.atr_for_reset(false, false);
+    assert_eq!(card.atr_for_reset(true, false), terminated);
+    assert_eq!(
+        &terminated[terminated.len() - 3..terminated.len() - 1],
+        &[0x81, 0x0c]
+    );
+}
+
 struct Echo {
     segments: Vec<Vec<u8>>,
 }

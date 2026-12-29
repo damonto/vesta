@@ -6,6 +6,8 @@ For attachment, PC/SC setup and LPA commands, see the [Linux reader guide](../..
 
 The reader uses bus ID `1-1` and the shared private-test VID/PID `1209:0001`. A distributed reader needs its own [USB identifier](https://pid.codes/1209/0001/).
 
+Other APDU transports can use `T0Transport::default()` and `transmit(&mut card, command)` with a `ReaderCard` whose active protocol is T=0. The adapter handles short and extended APDUs, ENVELOPE fragmentation, GET RESPONSE and warning status continuation. Replace it with a fresh default value after reset or power loss. The caller owns response validation and delivery callbacks; `T0Transport` does not signal delivery for intermediate TPDUs.
+
 ## Reader implementation
 
 | Layer | Entry point |
