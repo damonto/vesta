@@ -62,13 +62,6 @@ class ReplaySummary(unittest.TestCase):
             with self.subTest(first=first):
                 self.assertEqual(profiles.summarize(first + self.second + self.done, 0).state, "FAILED")
 
-    def test_comparison_requires_scratch_for_a_real_installer(self):
-        trace = self.first + self.second + self.done
-        self.assertEqual(profiles.summarize(trace, 0, scratch=True).state, "MOCK_UNUSED")
-        for index, expected in [(0, "PASS"), (2, "FAILED")]:
-            output = f"QUEUE_SCRATCH {index}\n" + trace
-            self.assertEqual(profiles.summarize(output, 0, scratch=True).state, expected)
-
     def test_cap_verification_failure_cannot_be_reported_as_success(self):
         mismatch = "QUEUE_CAP helper_type_mismatch\n"
         rejected = mismatch + "QUEUE_PE 5 Some(20)\n"
@@ -139,12 +132,12 @@ class ReplayQueue(unittest.TestCase):
             self.assertEqual(result.to_dict()["observation"], "execution_timeout")
             self.assertEqual(list(Path(directory).iterdir()), [])
 
-    def run_cases(self, cases, latest, responses, compare=False):
+    def run_cases(self, cases, latest, responses):
         with (patch.object(profiles, "build", side_effect=lambda _, v, side: (v, side)),
               patch.object(profiles, "replay", side_effect=responses) as replay,
               patch.object(profiles, "discover", side_effect=[latest, latest]),
               redirect_stdout(StringIO()) as output):
-            code = profiles.run_queue(Path("project"), Path("lab"), Path("base"), cases, compare)
+            code = profiles.run_queue(Path("project"), Path("lab"), Path("base"), cases)
         return code, output.getvalue(), [(c.args[0], c.args[3]) for c in replay.call_args_list]
 
     def test_rescan_replays_only_changed_and_new_paths(self):
@@ -164,18 +157,14 @@ class ReplayQueue(unittest.TestCase):
         self.assertCountEqual(calls, [((v, side), data) for v in (2, 3) for side in ("card", "host")
                                       for data in (old, stable, new, extra)])
 
-    def test_isolated_pass_keeps_strict_failure(self):
+    def test_registered_exception_verifies_installation_but_fails_strict_replay(self):
         cases = {Path("sample"): (b"upp", b"metadata", b"config")}
-
-        def result(binary, project, lab, data, *, scratch=False):
-            return Result("PASS" if scratch else "REGISTERED_EXCEPTION", (12, 1, 2))
-
-        code, output, calls = self.run_cases(cases, cases, result, compare=True)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(len(calls), 8)
+        responses = [Result("REGISTERED_EXCEPTION", (12, 1, 2))] * 4
+        code, output, calls = self.run_cases(cases, cases, responses)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(calls), 4)
         self.assertIn("strict pass 0/1", output)
         self.assertIn("installation verified 1/1", output)
-        self.assertIn("isolated scratch reruns passed 1/1", output)
 
     def test_disappearing_input_cannot_hide_a_failure(self):
         data = (b"upp", b"metadata", b"config")
@@ -195,15 +184,7 @@ class ReplayQueue(unittest.TestCase):
         self.assertIn("COUNT_MISMATCH", output)
         self.assertIn("installation verified 0/1", output)
 
-    def test_comparison_cannot_change_the_installed_inventory(self):
-        cases = {Path("sample"): (b"upp", b"metadata", b"config")}
-        responses = [Result("REGISTERED_EXCEPTION", (12, 1, 2)), Result("PASS", (12, 1, 1))] * 4
-        code, output, _ = self.run_cases(cases, cases, responses, compare=True)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(output.count("COUNT_MISMATCH"), 4)
-        self.assertIn("isolated scratch reruns passed 0/1", output)
-
-    def report_cases(self, cases, rescans, response, *, baseline=None, compare=False):
+    def report_cases(self, cases, rescans, response, *, baseline=None):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
             binary = project / "binary"
@@ -214,7 +195,7 @@ class ReplayQueue(unittest.TestCase):
                   patch.object(profiles, "discover", side_effect=rescans),
                   redirect_stdout(StringIO())):
                 code = profiles.run_queue(project, Path("lab"), project / "inputs", cases,
-                                          compare, report=report, baseline=baseline)
+                                          report=report, baseline=baseline)
             return code, json.loads(report.read_text())
 
     def test_report_records_missing_targets_without_running_them(self):
@@ -225,6 +206,7 @@ class ReplayQueue(unittest.TestCase):
         for target in profiles.reporting.TARGET_NAMES:
             self.assertEqual(case["strict"][target]["state"],
                              "PASS" if target.endswith("card") else "MISSING_INPUT")
+        self.assertEqual(case["comparisons"], {})
         serialized = json.dumps(report)
         self.assertNotIn("private-source", serialized)
         self.assertNotIn('"upp"', serialized)
@@ -253,27 +235,6 @@ class ReplayQueue(unittest.TestCase):
         self.assertEqual(case["index"], 0)
         self.assertTrue(case["present"])
         self.assertEqual({run["state"] for run in case["strict"].values()}, {"PASS"})
-
-    def test_report_keeps_comparison_success_separate(self):
-        cases = {Path("sample"): (b"upp", b"metadata", b"config")}
-        responses = [Result("REGISTERED_EXCEPTION", (12, 1, 2)), Result("PASS", (12, 1, 2))] * 4
-        code, report = self.report_cases(cases, [cases], responses, compare=True)
-        self.assertEqual(code, 1)
-        case, = report["cases"]
-        self.assertEqual({run["state"] for run in case["strict"].values()}, {"REGISTERED_EXCEPTION"})
-        self.assertEqual({run["state"] for run in case["comparisons"].values()}, {"PASS"})
-        self.assertTrue(all(run["installation_verified"] for run in case["strict"].values()))
-        self.assertFalse(any(run["installation_verified"] for run in case["comparisons"].values()))
-
-    def test_diagnostic_results_cannot_supply_missing_installation_evidence(self):
-        data = (b"upp", b"metadata", b"config")
-        case = profiles.Case(0, data)
-        case.strict = {target: Result("FAILED") for target in profiles.reporting.TARGET_NAMES}
-        case.comparisons = {target: Result("PASS", (12, 1, 2))
-                            for target in profiles.reporting.TARGET_NAMES}
-        report = case.report(Path("sample"))
-        self.assertFalse(profiles.all_installations_verified(case.strict))
-        self.assertFalse(any(run["installation_verified"] for run in report["comparisons"].values()))
 
     def test_baseline_detects_inventory_change_and_missing_case(self):
         data = (b"upp", b"metadata", b"config")

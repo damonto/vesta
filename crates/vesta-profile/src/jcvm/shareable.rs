@@ -1732,7 +1732,7 @@ impl Execution<'_> {
             }
             let peer_volatile = self
                 .volatile_array
-                .filter(|_| env.volatile_array_contexts & (1_u64 << owner) != 0)
+                .filter(|_| env.can_use_volatile_array(owner))
                 .map(|id| map_global(id, &self.arrays[id]));
             let mut sibling_args = Vec::new();
             let mut translate_args = |reference: Reference| -> Exec<Vec<Value>> {

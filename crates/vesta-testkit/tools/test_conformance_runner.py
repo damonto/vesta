@@ -215,8 +215,8 @@ class ExecutionTests(unittest.TestCase):
     def test_ambient_case_filters_cannot_narrow_an_unrelated_suite(self):
         command = [sys.executable, '-c',
                    "import os; assert not any(k.startswith('VESTA_CASE_') for k in os.environ); "
-                   "assert 'QUEUE_MOCK_SCRATCH' not in os.environ; print('CLEAN')"]
-        with patch.dict(os.environ, {'VESTA_CASE_PROGRAM': 'helper', 'QUEUE_MOCK_SCRATCH': '1'}):
+                   "print('CLEAN')"]
+        with patch.dict(os.environ, {'VESTA_CASE_PROGRAM': 'helper'}):
             result = self.execute(manifest(command, kind='command', required_output=['^CLEAN$']))
         self.assertEqual(result['status'], 'PASS')
 

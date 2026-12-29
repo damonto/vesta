@@ -488,10 +488,6 @@ pub(crate) fn install<'sd>(
                         let dirty = statics.dirty.get();
                         let saved_arrays = statics.arrays.borrow().clone();
                         let mut environment = AppletEnvironment {
-                            #[cfg(feature = "local-replay")]
-                            replay_toolkit: installation.mode.is_profile()
-                                && toolkit.is_some()
-                                && sim.is_none(),
                             service_directory: &service_directory,
                             card_reset_privilege: reset,
                             content_state: global.then_some(&life_cycle),
@@ -511,6 +507,10 @@ pub(crate) fn install<'sd>(
                             quota,
                             suci_owner: owner,
                             gp_domain: owner.or_else(|| domains.clone().next().map(|sd| sd.aid)),
+                            // RE §11.2 selects the new applet during install(). Its
+                            // instance joins the directory after the callback returns.
+                            volatile_array_contexts: shared.context_members(applets)
+                                | (1_u64 << current),
                             installing_package: Some((current, linked)),
                             shareable_servers,
                             file_access: Some(&file_access),

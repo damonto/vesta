@@ -151,9 +151,9 @@ def execute(case, root, output, lab=None):
                "report_dir": str(output), "lab": str(lab or os.environ.get("VESTA_TEST_LAB", "")),
                **inherited, **case["factors"]}
     command = [render(arg, context) for arg in spec["command"]]
-    # Ambient selectors must not narrow unrelated suites or enable comparison mode.
+    # Ambient selectors must not narrow unrelated suites.
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith("VESTA_CASE_") and key != "QUEUE_MOCK_SCRATCH"}
+           if not key.startswith("VESTA_CASE_")}
     env.update({k: render(v, context) for k, v in spec.get("env", {}).items()})
     if lab:
         env["VESTA_TEST_LAB"] = str(lab)

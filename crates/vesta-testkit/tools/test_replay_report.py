@@ -61,7 +61,7 @@ class ReportIdentity(unittest.TestCase):
 
 
 class ReportComparison(unittest.TestCase):
-    def test_installation_evidence_requires_completion_and_stays_out_of_diagnostics(self):
+    def test_installation_evidence_requires_completion(self):
         for state in reports.STATES:
             for inventory in (None, (12, 1, 2)):
                 with self.subTest(state=state, inventory=inventory):
@@ -69,7 +69,6 @@ class ReportComparison(unittest.TestCase):
                     expected = state in {"PASS", "REGISTERED_EXCEPTION"} and inventory is not None
                     self.assertEqual(result.installation_verified, expected)
                     self.assertEqual(result.to_dict()["installation_verified"], expected)
-                    self.assertFalse(result.to_dict(diagnostic=True)["installation_verified"])
 
     def test_registered_installation_loss_is_a_regression_even_with_forged_flags(self):
         baseline = document(case(state="REGISTERED_EXCEPTION"))

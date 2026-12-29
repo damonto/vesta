@@ -20,12 +20,14 @@ python3 crates/vesta-testkit/tools/replay_profiles.py --dry-run .vesta-repro
 VESTA_TEST_LAB="$lab_parent/lab" python3 crates/vesta-testkit/tools/replay_profiles.py .vesta-repro
 ```
 
-The tool builds two tests from the working tree with the opt-in Cargo feature `local-replay` and a temporary target directory. Each test runs in a separate process for each input and RSP edition. The tests start with a UPP and exclude live download, BPP decryption and network registration.
+Replay uses the same [installer context](java-card.md#load-and-execute-an-applet) as a live installation. The tool builds two tests from the working tree with the opt-in Cargo feature `local-replay` and a temporary target directory. Each test runs in a separate process for each input and RSP edition. The tests start with a UPP and exclude live download, BPP decryption and network registration.
 
 - The [card test](../../crates/vesta-card/tests/queue_card_replay.rs) interprets the UPP and restores its snapshots.
 - The [host test](../../crates/vesta-host/src/rsp/bpp_failures/replay.rs) verifies the signed installation result, reopens SQLite, enables the Profile and reads EF.ICCID after another restart. On signed rejection it checks for an empty Profile directory after reopening.
 
-A strict pass requires matching file, package and applet counts on all four targets and exactly one normal return from each installer per test. `REGISTERED_EXCEPTION` means registration succeeded but an installer subsequently raised an exception. Java Card installation can complete after successful registration even when the installer subsequently throws; this state therefore does not by itself mean installation failed. The separate `installation_verified` field and `installation verified X/N` count require ordinary replay completion, successful snapshot/database recovery checks and matching inventories on all four targets. They do not establish complete applet functionality. Strict clean-return results and their nonzero exit status remain unchanged, and diagnostic reruns never supply installation evidence.
+A strict pass requires matching file, package and applet counts on all four targets and exactly one normal return from each installer per test. `REGISTERED_EXCEPTION` means the applet registered and then raised an exception. Java Card can complete installation in this case, even if part of the applet's initialization never ran.
+
+The `installation_verified` field records completion and recovery for one target. The `installation verified X/N` summary also requires matching inventories on all four targets. These checks do not establish complete applet functionality. Missing inputs, malformed traces, rejected Profiles and registered exceptions all produce a nonzero exit status.
 
 Save a reusable baseline with `--report`, then compare the same local corpus after a change:
 
@@ -37,15 +39,17 @@ VESTA_TEST_LAB="$lab_parent/lab" python3 crates/vesta-testkit/tools/replay_profi
 python3 -B -m unittest discover -s crates/vesta-testkit/tools -p 'test_replay*.py'
 ```
 
-Reports contain a schema version, source commit and dirty flag, test binary SHA-256 hashes, input hashes and sizes, and separate strict and diagnostic results for all four targets. Missing targets are explicit `MISSING_INPUT` results. Case identity hashes the relative input path; the input revision hashes all three framed parts, including missing markers. Keep the directory layout stable for comparisons. Renaming a case is reported as an added case and a missing case. Source revisions and binary hashes identify the tested build; comparisons still run across different builds.
+Reports record the schema version, source commit and dirty flag, test binary SHA-256 hashes, input hashes and sizes, and strict results for all four targets. A missing target has the state `MISSING_INPUT`. Reports retain an empty `comparisons` object for schema compatibility. Only strict results count when comparing against older reports.
 
-Only unchanged input revisions can count as `IMPROVED` or `REGRESSION`. A previously absent case that returns with the same inputs is `RESTORED_CASE`, not evidence of an implementation fix. Missing cases, changed inputs and changed inventories also make the comparison exit nonzero, even if the remaining tests pass. Existing strict failures continue to produce a nonzero exit code when the baseline has no new regressions. A scratch comparison never overrides a strict result. Baseline validation rejects comparison-only states in strict results, impossible state/inventory combinations and inconsistent passing inventories before replay begins. Observations are derived from structured replay records, independently of their display text, and retain an undetermined root cause; the report does not infer an implementation bug, unsupported capability or invalid operator input from a generic rejection.
+The relative path determines the case ID. The input revision covers all three framed parts, including missing markers. Keep the directory layout stable. Renaming a case produces one added case and one missing case. The tool can compare different builds.
 
-Reports omit raw paths, Profile contents and raw process output, but their hashes can still correlate private captures. Files are created with owner-only permissions and atomically replaced after a completed run; an interrupted run leaves the previous report unchanged. Use distinct baseline and current paths, and keep reports outside the input directory so discovery cannot mistake report directories for samples. These checks cover offline installation and recovery, not network registration or certification. Reuse requires the existing plaintext UPP inputs; the tool cannot recover missing Profile data from a protected package.
+Only unchanged input revisions qualify as `IMPROVED` or `REGRESSION`. An absent case that returns with the same inputs is a `RESTORED_CASE`. Missing cases, changed inputs and changed inventories cause a nonzero exit status. Existing strict failures also keep the exit status nonzero when the baseline has no new regressions.
+
+Before replay, baseline validation rejects invalid strict states, impossible state and inventory combinations, and inconsistent passing inventories. Observations come from structured replay records. A generic rejection leaves the root cause undetermined.
+
+Reports omit raw paths, Profile contents and raw process output, but their hashes can still correlate private captures. The tool writes reports with owner-only permissions and replaces them atomically after a completed run. An interrupted run leaves the previous report unchanged. Use distinct baseline and current paths, and keep reports outside the input directory so discovery cannot mistake report directories for samples. Replay requires the existing plaintext UPP inputs. It cannot recover missing Profile data from a protected package.
 
 The diagnostic `CAP=helper_type_mismatch` means the verifier found an object whose class cannot be assigned to the required helper type. A mandatory application that fails verification prevents installation. The diagnostic is local to the replay process. The signed installation result carries the protocol status.
-
-The optional `--compare-toolkit-scratch` flag repeats these cases with a separate zeroed 256-byte array for each registered UICC Toolkit installer in the comparison process. This simulates a different platform behavior for `getTheVolatileByteArray()`. It leaves the normal build and the strict exit status unchanged. Missing inputs (including cases removed during the run), malformed traces, rejected Profiles and registered exceptions all produce a nonzero exit status.
 
 ## Capability negotiation and installation policy
 

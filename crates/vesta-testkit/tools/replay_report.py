@@ -15,7 +15,7 @@ from replay_inputs import PARTS
 TARGETS = tuple((edition, side) for edition in (2, 3) for side in ("card", "host"))
 TARGET_NAMES = tuple(f"v{edition}-{side}" for edition, side in TARGETS)
 STATES = {"PASS", "FAILED", "REGISTERED_EXCEPTION", "COUNT_MISMATCH", "TIMEOUT",
-          "MOCK_UNUSED", "MISSING_INPUT"}
+          "MISSING_INPUT"}
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -52,14 +52,13 @@ class Result:
     def installation_verified(self):
         return installation_verified(self.state, self.inventory)
 
-    def to_dict(self, *, diagnostic=False):
+    def to_dict(self):
         observation = self.observation or {
             "PASS": "verified_offline",
             "REGISTERED_EXCEPTION": "installer_exception",
             "COUNT_MISMATCH": "inventory_inconsistency",
             "MISSING_INPUT": "insufficient_input",
             "TIMEOUT": "execution_timeout",
-            "MOCK_UNUSED": "comparison_not_exercised",
         }.get(self.state, "failure_unresolved")
         return {
             "state": self.state,
@@ -67,8 +66,7 @@ class Result:
             "detail": self.detail,
             "observation": observation,
             "root_cause": "undetermined" if self.state != "PASS" else None,
-            # A diagnostic rerun cannot establish ordinary installation success.
-            "installation_verified": not diagnostic and self.installation_verified,
+            "installation_verified": self.installation_verified,
         }
 
 
@@ -119,7 +117,7 @@ def _validate_run(run):
     if not isinstance(run, dict) or not {"state", "inventory"} <= run.keys():
         raise ValueError("expected a strict result with state and inventory")
     state, counts = run["state"], run["inventory"]
-    if not isinstance(state, str) or state not in STATES - {"MOCK_UNUSED"}:
+    if not isinstance(state, str) or state not in STATES:
         raise ValueError("invalid strict state")
     if counts is not None and (not isinstance(counts, list) or len(counts) != 3
             or any(type(n) is not int or n < 0 for n in counts)):

@@ -2,15 +2,6 @@
 use super::*;
 
 impl Execution<'_> {
-    pub(super) fn can_use_volatile_array(&self) -> bool {
-        #[cfg(feature = "local-replay")]
-        if replay::uses_isolated_scratch(self) {
-            return true;
-        }
-        !self.installing
-            && self.environment.volatile_array_contexts & (1_u64 << self.environment.current) != 0
-    }
-
     pub(super) fn pin_suspended_peer_heaps(&self) -> Exec<Vec<Shared<()>>> {
         let mut owners = 0u64;
         for value in self
@@ -129,6 +120,33 @@ impl Execution<'_> {
             }
         }
         result
+    }
+
+    pub(super) fn uicc_volatile_array(&mut self) -> Option<Value> {
+        let env = &self.environment;
+        if !env.can_use_volatile_array(env.current) {
+            self.raised = Some(ExceptionClass::Security);
+            return None;
+        }
+        let id = *self.volatile_array.get_or_insert_with(|| {
+            let id = self.arrays.len();
+            self.arrays.push(HeapArray {
+                package_id: None,
+                component: None,
+                kind: ArrayKind::Byte,
+                lifetime: Lifetime::Reset,
+                global: true,
+                peer_global: None,
+                global_elements: Default::default(),
+                read_only: false,
+                bytes: env.uicc_command_array.map_or_else(
+                    || vec![0; UICC_VOLATILE_BYTES],
+                    |array| array.get().to_vec(),
+                ),
+            });
+            id
+        });
+        Some(Value::Array(id, ArrayKind::Byte))
     }
 
     pub(super) fn publish_uicc_array(&self) {

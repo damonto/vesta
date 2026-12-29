@@ -2911,7 +2911,7 @@ fn volatile_array_getter_checks_selected_and_triggered_contexts() {
         Op::Return(Some(MethodType::Short)),
     ];
     assert!(shareable::peer_instruction(&Op::UiccVolatileArray));
-    for (current, allowed) in [(0, true), (1, true), (2, false)] {
+    for (current, allowed) in [(0, true), (1, true), (2, false), (64, false)] {
         let mut arrays = Vec::new();
         let mut engines = Vec::new();
         let mut objects = Vec::new();

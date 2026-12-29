@@ -4,25 +4,45 @@ import javacard.framework.*;
 import uicc.access.UICCException;
 import uicc.system.UICCPlatform;
 
-public final class UiccSystemApplet extends Applet {
+// package.py demo.cap uicc-system.der --additional-instance F0564553540102
+//     --instance-params '' --instance-params F0564553540101
+public final class UiccSystemApplet extends Applet implements Shareable {
     private byte[] saved;
+    private boolean initialized;
     private final Object[] references = new Object[1];
 
     public static void install(byte[] data, short offset, byte length) {
-        checkInstallContext();
-        new UiccSystemApplet().register(data, (short)(offset + 1), data[offset]);
-        checkInstallContext();
+        byte[] scratch = UICCPlatform.getTheVolatileByteArray();
+        if (scratch.length < 256)
+            ISOException.throwIt((short)0x6984);
+        scratch[0]++;
+        UiccSystemApplet applet = new UiccSystemApplet();
+        applet.register(data, (short)(offset + 1), data[offset]);
+        if (scratch != UICCPlatform.getTheVolatileByteArray())
+            ISOException.throwIt((short)0x6984);
+        scratch[1] = scratch[0];
+        // The second instance receives the first instance's AID in C9.
+        short privileges = (short)(offset + 1 + data[offset]);
+        short params = (short)(privileges + 1 + data[privileges]);
+        if (data[params] != 0) {
+            AID peer = JCSystem.lookupAID(data, (short)(params + 1), data[params]);
+            if (JCSystem.getAppletShareableInterfaceObject(peer, (byte)1) == null)
+                ISOException.throwIt((short)0x6984);
+        }
+        applet.initialized = true;
     }
 
-    private static void checkInstallContext() {
-        try {
-            UICCPlatform.getTheVolatileByteArray();
-            ISOException.throwIt((short)0x6984);
-        } catch (SecurityException expected) { }
+    public Shareable getShareableInterfaceObject(AID caller, byte parameter) {
+        if (parameter != 0) {
+            byte[] scratch = UICCPlatform.getTheVolatileByteArray();
+            scratch[2] = scratch[1];
+        }
+        return this;
     }
 
     public void process(APDU apdu) {
         if (selectingApplet()) return;
+        if (!initialized) ISOException.throwIt((short)0x6984);
         byte[] command = apdu.getBuffer();
         if (command[1] == 0x41) {
             try {

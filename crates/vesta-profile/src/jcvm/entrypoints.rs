@@ -545,6 +545,7 @@ impl Program {
             &mut cx,
             &[Value::Buffer, Value::Short(0), Value::Short(len.into())],
         );
+        cx.publish_uicc_array();
         #[cfg(feature = "local-replay")]
         replay::record(&cx, matches!(&result, Ok(None)));
         // RE §§3.1 and 11.2 make successful registration the completion point.

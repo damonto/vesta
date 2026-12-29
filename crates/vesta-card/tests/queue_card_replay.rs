@@ -13,8 +13,7 @@ fn entropy(out: &mut [u8]) -> Result<(), EntropyUnavailable> {
 #[test]
 #[ignore = "run via vesta-testkit/tools/replay_profiles.py with private inputs"]
 fn replay_queue_case() {
-    let compare = std::env::var_os("QUEUE_MOCK_SCRATCH").is_some();
-    vesta_profile::replay::trace_installers(compare, replay);
+    vesta_profile::replay::observe_installers(replay);
 }
 
 fn replay() {

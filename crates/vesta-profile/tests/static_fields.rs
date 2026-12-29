@@ -1260,6 +1260,57 @@ fn maximum_array_lengths_and_last_elements_survive_reopen() {
     }
 }
 
+const UICC_SYSTEM: &[u8] = include_bytes!("../../vesta-testkit/fixtures/javacard/uicc-system.der");
+
+#[test]
+fn installer_shares_the_command_array_across_registration_and_sibling_calls() {
+    use std::cell::Cell;
+    use vesta_profile::{interpret_with_session, ApduTransport, AppletSession};
+
+    let upp = with_fixture(UICC_SYSTEM);
+    let command = Cell::new([17; 256]);
+    let session = AppletSession {
+        uicc_command_array: Some(&command),
+        ..ApduTransport::T0.into()
+    };
+    let image = interpret_with_session(&upp, session, |_| panic!("unused"), |_| {}).unwrap();
+    // Both installers increment byte 0 before register() and copy it to byte 1
+    // afterwards. The first applet copies byte 1 to byte 2 for its sibling.
+    assert_eq!(command.get()[..4], [19, 19, 19, 17]);
+    for app in &image.applets {
+        assert_eq!(
+            app.process(&[0x81, 0x40, 0xa5, 0, 3], false),
+            Ok(vec![0xa5, 1, 0])
+        );
+    }
+}
+
+#[test]
+fn shareable_getter_cannot_read_the_command_array_from_a_foreign_context() {
+    let client = include_bytes!("../../vesta-testkit/fixtures/javacard/peer-buffer-foreign.der");
+    let mut image = install(&with_fixture(&[UICC_SYSTEM, client.as_slice()].concat())).unwrap();
+    let (peers, storage) = image.applet_files();
+    let [server, _, client, ..] = peers else {
+        panic!("expected two UICC instances and a foreign caller")
+    };
+    let session = vesta_profile::AppletSession {
+        writable_files: Some(&storage),
+        ..vesta_profile::ApduTransport::T0.into()
+    };
+    // The same getter succeeds without the array. An uncaught SecurityException
+    // in the getter returns null to the caller (RE §6.2.7.2).
+    for (parameter, expected) in [(0, 1), (1, 0)] {
+        let mut command = vec![0x80, 0x40, parameter, 0, 7];
+        command.extend(server.aid());
+        command.push(1);
+        let response = client
+            .process_with_transport(&command, false, session)
+            .unwrap();
+        assert_eq!(response.completion, Ok(()));
+        assert_eq!(response.data, [expected]);
+    }
+}
+
 #[test]
 fn shareable_getter_reads_current_apdu_only_in_selected_package() {
     let base = include_bytes!("../../vesta-testkit/fixtures/javacard/peer-buffer.der");

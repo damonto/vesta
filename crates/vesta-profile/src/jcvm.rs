@@ -1266,8 +1266,6 @@ pub(super) struct AppletEnvironment<'a> {
     pub available_memory: Option<crate::security_domain::LoadMemory>,
     pub file_growth: u32,
     pub toolkit_has_tar: bool,
-    #[cfg(feature = "local-replay")]
-    pub replay_toolkit: bool,
     pub toolkit_priority: u8,
     pub file_growth_limit: Option<u32>,
     pub gp_domain: Option<&'a [u8]>,
@@ -1322,6 +1320,10 @@ pub(super) struct AppletEnvironment<'a> {
 }
 
 impl AppletEnvironment<'_> {
+    fn can_use_volatile_array(&self, instance: usize) -> bool {
+        instance < u64::BITS as usize && self.volatile_array_contexts & (1_u64 << instance) != 0
+    }
+
     fn file_domain(&self, aid: &[u8], admin: bool) -> crate::access::FileAccessDomain {
         self.file_access
             .map(|grants| {

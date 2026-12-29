@@ -280,6 +280,17 @@ impl SharedStatics {
         }
     }
 
+    fn shares_context(&self, other: &Self) -> bool {
+        Shared::ptr_eq(&self.inner, &other.inner)
+    }
+
+    fn context_members(&self, applets: &[Applet]) -> u64 {
+        applets
+            .iter()
+            .filter(|peer| self.shares_context(&peer.statics))
+            .fold(0, |members, peer| members | (1_u64 << peer.current))
+    }
+
     pub(super) fn access(&self) -> impl core::ops::Deref<Target = StaticFields> + '_ {
         #[cfg(feature = "std")]
         {
@@ -447,8 +458,6 @@ impl Package {
             instance_memory_pool: session.instance_memory,
             available_memory: None,
             file_growth: 0,
-            #[cfg(feature = "local-replay")]
-            replay_toolkit: false,
             toolkit_priority: u8::MAX,
             file_growth_limit: session.file_growth_limit,
             other_profile_rmi_ids: session.other_profile_rmi_ids,
@@ -1056,10 +1065,7 @@ impl Applet {
             let classes = last.peer_classes.clone();
             let servers = last.shareable_servers;
             for i in 0..applets.len() {
-                let members = applets
-                    .iter()
-                    .filter(|peer| peer.shares_context(&applets[i]))
-                    .fold(0, |mask, peer| mask | (1_u64 << peer.current));
+                let members = applets[i].statics.context_members(applets);
                 applets[i].peer_classes = classes.clone();
                 applets[i].context_members = members;
                 applets[i].shareable_servers = servers;
@@ -1349,8 +1355,9 @@ impl Applet {
     }
 
     pub fn shares_context(&self, other: &Self) -> bool {
-        Shared::ptr_eq(&self.statics.inner, &other.statics.inner)
+        self.statics.shares_context(&other.statics)
     }
+
     fn context_member(&self, id: usize) -> bool {
         id < u64::BITS as usize && self.context_members & (1_u64 << id) != 0
     }

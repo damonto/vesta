@@ -1561,30 +1561,7 @@ impl Program {
                     });
                     stack.push(Value::Short(i16::from(registered)));
                 }
-                Op::UiccVolatileArray if !cx.can_use_volatile_array() => {
-                    cx.raised = Some(ExceptionClass::Security);
-                }
-                Op::UiccVolatileArray => {
-                    let id = *cx.volatile_array.get_or_insert_with(|| {
-                        let id = cx.arrays.len();
-                        cx.arrays.push(HeapArray {
-                            package_id: None,
-                            component: None,
-                            kind: ArrayKind::Byte,
-                            lifetime: Lifetime::Reset,
-                            global: true,
-                            peer_global: None,
-                            global_elements: Default::default(),
-                            read_only: false,
-                            bytes: cx.environment.uicc_command_array.map_or_else(
-                                || vec![0; UICC_VOLATILE_BYTES],
-                                |array| array.get().to_vec(),
-                            ),
-                        });
-                        id
-                    });
-                    stack.push(Value::Array(id, ArrayKind::Byte));
-                }
+                Op::UiccVolatileArray => stack.extend(cx.uicc_volatile_array()),
                 Op::CurrentApdu | Op::CurrentBuffer if !cx.processing => {
                     cx.raised = Some(ExceptionClass::Security);
                 }
