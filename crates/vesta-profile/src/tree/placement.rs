@@ -437,6 +437,9 @@ fn check_generic_fcp(
                     _ => return Err(Error::Encoding),
                 });
             }
+            // SAIP §8.3.2 requires minimal efFileSize. Legacy v2 encoders also
+            // emit fixed-width u16 values. file_size still checks overflow.
+            0x80 if version == PackageVersion::V2 && matches!(value, [0, _]) => (),
             0x80 if matches!(value, [] | [0, _, ..]) => return Err(Error::Encoding),
             0x8a if !matches!(value, [n] if !reserved_life_cycle(*n)) => {
                 return Err(Error::Encoding)

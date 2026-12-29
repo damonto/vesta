@@ -55,6 +55,8 @@ The [Linux configuration](../../crates/vesta-host/src/runtime/configuration.rs) 
 
 For Milenage, the simulator follows the MSB-first bit numbering in §§5.1.2 and 8.2.2. The [Milenage regression](../../crates/vesta-aka/src/algorithm.rs) checks that convention for all six §11.1 inputs. For test set 1, those clauses yield `A2C9AB4819C2`. The printed result `4EDD7FBDC382` corresponds to toggling the two least significant bits of the first octet. An independent OpenSSL calculation reproduced all six published §11.1 results with the low-bit convention. All six §11.2 TUAK vectors match, including the 256-bit MAC and double-iteration cases. [TS 35.249 v19.1.0](https://www.etsi.org/deliver/etsi_ts/135200_135299/135249/19.01.00_60/ts_135249v190100p.pdf)
 
+SAIP v3.3.1 §8.3.2 requires the shortest encoding for `efFileSize`. For legacy SAIP v2 packages only, Generic File Management also accepts a two-byte size with a leading zero. The [file size tests](../../crates/vesta-profile/tests/ts48.rs) check both versions for empty values, extra padding and overflow above 65535. They also verify that v2 rejects partial records and writes past the end of the file.
+
 ### SCP11 and S16
 
 The Linux card accepts Profile Header services `scp11ac`, `scp11c-authorization-mechanism` and `s16mode` (tags `9A`–`9C`, capability bits 27–29). SGP.22 cites GP Amendment F v1.3, which specifies the GP certificate format and a one-byte implementation option. BF20 controls SCP11c commands in this edition. The SCP11a BF20 option appeared in v1.4. ELF upgrade is outside the simulator's command set. [Edition notes](../references/supporting/sgp22-normative-references.md) · [Amendment F](https://globalplatform.org/specs-library/secure-channel-protocol-11-amendment-f/)

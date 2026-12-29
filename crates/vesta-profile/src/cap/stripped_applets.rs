@@ -31,16 +31,20 @@ impl FieldLayouts<'_> {
             statics,
             helpers,
         } = self;
-        let locals = references::recover(methods, starts, pool, statics, helpers, imports)?;
+        let references = references::recover(methods, starts, pool, statics, applet, imports)?;
         let recovered = loop {
-            let fields = fields::recover(methods, starts, pool, access, imports, applet, statics)?;
+            let mut fields =
+                fields::recover(methods, starts, pool, access, imports, applet, statics)?;
+            // Copies through locals and returns can identify fields on both
+            // the applet and its helpers. Use the same types at call sites.
+            fields.extend(&references.fields);
             if !arguments::recover(
                 methods,
                 starts,
                 pool,
                 &fields,
                 applet,
-                (statics, &locals),
+                (statics, &references.locals),
                 imports,
             )? {
                 break fields;
@@ -834,6 +838,43 @@ fn private_methods(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initialized_applet_array_reaches_static_alias_and_method_argument() {
+        // process stores an initialized byte[] in this.field, copies it
+        // to a static and passes this.field to a method using arraylength.
+        let methods = [
+            0, 4, 0x20, 4, 0x90, 11, 0x3d, 3, 4, 0x38, 0xb5, 0, 0xad, 0, 0x7f, 0, 1, 0xad, 0, 0x8d,
+            0, 2, 0x7a, 1, 0x10, 0x18, 0x92, 0x3b, 0x7a,
+        ];
+        let pool = [[2, 0, 9, 0], [5, 0, 0, 0], [6, 0, 0, 23]];
+        let method = Entry::Method(MethodSignature {
+            invocation: Invocation::Static,
+            arguments: Shared::from([MethodType::Object]),
+            result: None,
+        });
+        let mut starts = [(1, Entry::Process), (23, method)];
+        let mut instance = [FieldType::Object];
+        let mut statics = [(0, FieldType::Object)];
+        FieldLayouts {
+            instance: Some(&mut instance),
+            statics: &mut statics,
+            helpers: &mut BTreeMap::new(),
+        }
+        .recover(
+            &methods,
+            &mut starts,
+            &pool,
+            &MemberAccess::default(),
+            Imports::default(),
+            9,
+        )
+        .unwrap();
+        assert_eq!(instance, [FieldType::ByteArray]);
+        assert_eq!(statics, [(0, FieldType::ByteArray)]);
+        assert!(matches!(&starts[1].1, Entry::Method(sig)
+            if sig.arguments.as_ref() == [MethodType::Buffer]));
+    }
 
     #[test]
     fn static_field_types_reach_later_calls_without_instance_fields() {

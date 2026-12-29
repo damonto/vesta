@@ -3537,11 +3537,49 @@ fn mf_template_validates_the_ef_descriptor_on_admission() {
     }
 }
 
+fn short_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
+    assert!(value.len() < 128);
+    [&[tag, value.len() as u8], value].concat()
+}
+
+fn gfm_package(base: &[u8], commands: &[u8], tail: &[u8]) -> Vec<u8> {
+    let (prefix, end) = base.split_at(base.len() - 9);
+    let header = short_tlv(0xa0, &[0x80, 0, 0x81, 1, 43]);
+    let list = short_tlv(0xa1, &short_tlv(0x30, commands));
+    let fields = [header.as_slice(), &list, tail].concat();
+    [prefix, &short_tlv(0xa1, &fields), end].concat()
+}
+
+fn gfm_file(base: &[u8], descriptor: &[u8], arr: &[u8], extras: &[u8], fills: &[&[u8]]) -> Vec<u8> {
+    let mut fcp = short_tlv(0x82, descriptor);
+    fcp.extend([0x83, 2, 0x2f, 0x71]);
+    fcp.extend(short_tlv(0x8b, arr));
+    fcp.extend(extras);
+    let mut commands = short_tlv(0x62, &fcp);
+    for fill in fills {
+        commands.extend(short_tlv(0x81, fill));
+    }
+    gfm_package(base, &commands, &[])
+}
+
+fn assert_gfm_error(package: &[u8], error: Error, offset: u32) {
+    use vesta_profile::{interpret_with_entropy, ApduTransport, PeStatus};
+    let mut expected = PeStatus::for_error(&error, Some(43));
+    expected.offset = Some(offset);
+    let mut statuses = Vec::new();
+    let result = interpret_with_entropy(
+        package,
+        ApduTransport::T0,
+        |_| panic!("unused entropy"),
+        |status| statuses.push(status),
+    );
+    assert_eq!(result.err(), Some(error));
+    assert_eq!(statuses, [expected]);
+}
+
 #[test]
 fn generic_file_management_reports_command_and_trailing_component_errors_at_their_offsets() {
-    use vesta_profile::{interpret_with_entropy, ApduTransport, PeStatus};
     let base = fixture("2.1_NoBERTLV");
-    let (prefix, end) = base.split_at(base.len() - 9);
     let select_mf: &[u8] = &[0x80, 0];
     for (command, tail, error, offset) in [
         (select_mf, &[0x82, 0][..], Error::Unsupported, 15),
@@ -3566,68 +3604,73 @@ fn generic_file_management_reports_command_and_trailing_component_errors_at_thei
         ),
         (&[0x80, 2, 0x5f, 0x71], &[], Error::Conflict, 13),
     ] {
-        let len = command.len() as u8;
-        let mut gfm = vec![
-            0xa1,
-            11 + len + tail.len() as u8,
-            0xa0,
-            5,
-            0x80,
-            0,
-            0x81,
-            1,
-            43,
-            0xa1,
-            2 + len,
-            0x30,
-            len,
-        ];
-        let mut expected = PeStatus::for_error(&error, Some(43));
-        expected.offset = Some(offset);
-        gfm.extend(command);
-        gfm.extend(tail);
-        let mut statuses = Vec::new();
-        let result = interpret_with_entropy(
-            &[prefix, &gfm, end].concat(),
-            ApduTransport::T0,
-            |_| panic!("unused entropy"),
-            |status| statuses.push(status),
-        );
-        assert_eq!(result.err(), Some(error));
-        assert_eq!(statuses, [expected]);
+        assert_gfm_error(&gfm_package(&base, command, tail), error, offset);
     }
 }
 
 #[test]
+fn generic_file_size_encoding_depends_on_the_package_version() {
+    let base = fixture("2.1_NoBERTLV");
+    // Encoding errors point to efFileSize, overflow to the createFCP command.
+    let invalid = || Err((Error::Encoding, 26));
+    let overflow = || Err((Error::Limit, 13));
+    for (size, v2, v3) in [
+        (&[0][..], Ok(0), Ok(0)),
+        (&[0, 0], Ok(0), invalid()),
+        (&[4], Ok(4), Ok(4)),
+        (&[0, 4], Ok(4), invalid()),
+        (&[0, 0xf0], Ok(240), invalid()),
+        (&[0x80], Ok(128), Ok(128)),
+        (&[1, 0], Ok(256), Ok(256)),
+        (&[0xff, 0xff], Ok(65535), Ok(65535)),
+        (&[], invalid(), invalid()),
+        (&[0, 0, 4], invalid(), invalid()),
+        (&[1, 0, 0], overflow(), overflow()),
+    ] {
+        let mut upp = gfm_file(&base, &[0x41, 0x21], &[1], &short_tlv(0x80, size), &[]);
+        for (version, expected) in [(2, v2), (3, v3)] {
+            upp[5] = version;
+            match expected {
+                Ok(len) => {
+                    let image = install(&upp).unwrap();
+                    assert_eq!(image.content(&[], 0x2f71).unwrap(), vec![0xff; len]);
+                }
+                Err((error, offset)) => assert_gfm_error(&upp, error, offset),
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_generic_record_size_preserves_fill_and_bounds() {
+    let base = fixture("2.1_NoBERTLV");
+    let descriptor = [0x42, 0x21, 0, 24];
+    let package = |size| {
+        gfm_file(
+            &base,
+            &descriptor,
+            &[1],
+            &[0x80, 2, 0, size, 0x88, 0],
+            &[&[0x11; 24], &[0x22; 24]],
+        )
+    };
+    let image = install(&package(240)).unwrap();
+    let mut expected = vec![0xff; 240];
+    expected[..24].fill(0x11);
+    expected[24..48].fill(0x22);
+    assert_eq!(image.content(&[], 0x2f71).unwrap(), expected);
+    assert_eq!(&*image.entry(&[], 0x2f71).unwrap().descriptor, &descriptor);
+
+    // Partial records fail at creation. A second fill overruns a one-record EF.
+    assert_gfm_error(&package(25), Error::Encoding, 13);
+    assert_gfm_error(&package(24), Error::Limit, 60);
+}
+
+#[test]
 fn generic_file_attributes_respect_the_file_type() {
-    let mut base = fixture("2.1_NoBERTLV");
-    let end = base.split_off(base.len() - 9);
+    let base = fixture("2.1_NoBERTLV");
     let with_arr = |descriptor: &[u8], arr: &[u8], extras: &[u8]| {
-        let mut fcp = vec![0x82, u8::try_from(descriptor.len()).unwrap()];
-        fcp.extend(descriptor);
-        fcp.extend([0x83, 2, 0x2f, 0x71, 0x8b, u8::try_from(arr.len()).unwrap()]);
-        fcp.extend(arr);
-        fcp.extend(extras);
-        let length = u8::try_from(fcp.len()).unwrap();
-        let mut gfm = vec![
-            0xa1,
-            length + 13,
-            0xa0,
-            5,
-            0x80,
-            0,
-            0x81,
-            1,
-            43,
-            0xa1,
-            length + 4,
-            0x30,
-            length + 2,
-            0x62,
-            length,
-        ];
-        gfm.extend(fcp);
-        [base.as_slice(), &gfm, &end].concat()
+        gfm_file(&base, descriptor, arr, extras, &[])
     };
     let package = |descriptor: &[u8], extras: &[u8]| with_arr(descriptor, &[1], extras);
     for (kind, extra) in [(0x41, [0x80, 1, 4]), (0x78, [0xc6, 1, 1])] {
@@ -3655,7 +3698,6 @@ fn generic_file_attributes_respect_the_file_type() {
         (0x51, &[0x80, 1, 4]),     // RFU file type
         (0x43, &[0x80, 1, 4]),     // RFU EF structure
         (0x41, &[0x80, 1, 4, 0xc6, 1, 1][..]),
-        (0x41, &[0x80, 2, 0, 4]),
         (0x41, &[0xc7, 2, 0x2f, 5, 0xa5, 0]),
         (0x41, &[0xc7, 2, 0x2f, 5, 0xa5, 3, 0xc0, 1, 0x40]),
         (0x41, &[0xa5, 0, 0xa5, 0, 0xc7, 2, 0x2f, 5]),
