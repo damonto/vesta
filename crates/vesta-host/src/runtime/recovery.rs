@@ -11,7 +11,7 @@ use crate::{
     Error,
 };
 use rusqlite::{Connection, OpenFlags};
-use std::{fs::OpenOptions, path::Path};
+use std::path::Path;
 use vesta_card::lsi::{LsiBase, MepMode};
 
 impl Host {
@@ -53,9 +53,7 @@ impl Host {
         allow_multiple_ports: bool,
     ) -> Result<Self, Error> {
         log::debug!("Opening card database {}", path.display());
-        let lock = OpenOptions::new().read(true).write(true).open(path)?;
-        lock.try_lock()?;
-        let lock = CardLock(lock);
+        let lock = CardLock::acquire(path)?;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         // Keep the per-Profile recovery queries and common APDU statements
         // resident together, independently of the size of the directory.

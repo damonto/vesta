@@ -1,10 +1,10 @@
 # Vesta
 
-Vesta is a consumer eUICC emulator written in Rust. Use a Local Profile Assistant (LPA) to download, install and manage test eSIM profiles on Linux. It serves the card over USB/IP or directly to a Qualcomm modem using Remote UIM, and saves card state across restarts.
+Vesta is a consumer eUICC emulator written in Rust. Use a Local Profile Assistant (LPA) to download, install and manage test eSIM profiles. It serves the card over USB/IP or, on Linux, directly to a Qualcomm modem using Remote UIM, and saves card state across restarts.
 
 ## Quick start
 
-Download a Linux build for x86_64 or ARM64 from [GitHub Releases](https://github.com/damonto/vesta/releases). Choose `rsp-v2` (SGP.22 v2.5) or `rsp-v3` (SGP.22 v3.1) for your test environment. See the [installation guide](docs/running.md) for requirements, archive verification and building from source.
+The build targets are Linux (x86_64 and ARM64), Windows (x64) and macOS (Apple Silicon). Check [GitHub Releases](https://github.com/damonto/vesta/releases) for available packages. Choose `rsp-v2` (SGP.22 v2.5) or `rsp-v3` (SGP.22 v3.1) for your test environment. See the [installation guide](docs/running.md) for requirements, archive verification and building from source.
 
 From the extracted release directory, create a card and start the reader:
 
@@ -13,7 +13,7 @@ From the extracted release directory, create a card and start the reader:
 ./vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
-Use a new database path and a 32-digit EID. Leave Vesta running, then follow the [Linux reader guide](docs/reader.md) to attach it and connect your LPA. A new card starts with an empty profile list.
+Use a new database path and a 32-digit EID. Leave Vesta running, then follow the [reader guide](docs/reader.md) to attach it and connect your LPA. A new card starts with an empty profile list.
 
 To download a test profile, follow the [controlled download walkthrough](docs/design/interoperability.md#controlled-download), which sets up a matching test identity, server and LPA.
 

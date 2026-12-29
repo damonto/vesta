@@ -32,7 +32,7 @@ MANAGE LSI selects the logical SE for subsequent commands. A targeted reset clea
 
 ## Transactions and recovery
 
-The [reader adapter](../../crates/vesta-host/src/runtime/reader.rs) translates power, transport and response events. The [runtime](../../crates/vesta-host/src/runtime/transaction.rs) opens a transaction and lends the [Linux backend](../../crates/vesta-host/src/backend.rs) to the card for one command. The backend handles services such as [messaging](../../crates/vesta-host/src/messaging.rs) and [secure channels](../../crates/vesta-host/src/scp.rs). The [RSP session](../../crates/vesta-host/src/rsp.rs) keeps download state across commands.
+The [reader adapter](../../crates/vesta-host/src/runtime/reader.rs) translates power, transport and response events. The [runtime](../../crates/vesta-host/src/runtime/transaction.rs) opens a transaction and lends the [host backend](../../crates/vesta-host/src/backend.rs) to the card for one command. The backend handles services such as [messaging](../../crates/vesta-host/src/messaging.rs) and [secure channels](../../crates/vesta-host/src/scp.rs). The [RSP session](../../crates/vesta-host/src/rsp.rs) keeps download state across commands.
 
 [Storage](../../crates/vesta-host/src/storage.rs) releases old port assignments before saving changed Profiles, PINs and deletions. An accepted [memory reset](../../crates/vesta-host/src/runtime/memory_reset.rs) commits a marker first so [startup recovery](../../crates/vesta-host/src/runtime/recovery.rs) can resume it after power loss.
 
@@ -42,7 +42,7 @@ The host accepts only the database format declared in the schema. Opening an inc
 
 ## Large Profile directories
 
-The Linux host accounts for 256 MiB of nonvolatile storage and 64 MiB of simulated card RAM. Actual process RSS and SQLite file size depend on the installed files, applications and runtime state. Each UPP is limited to 8 MiB. Downloads stay in memory through 64 KiB and spill to an anonymous temporary file above that threshold. [Download staging](profile-download.md)
+The host accounts for 256 MiB of nonvolatile storage and 64 MiB of simulated card RAM. Actual process RSS and SQLite file size depend on the installed files, applications and runtime state. Each UPP is limited to 8 MiB. Downloads stay in memory through 64 KiB and spill to an anonymous temporary file above that threshold. [Download staging](profile-download.md)
 
 The [directory](../../crates/vesta-card/src/directory.rs) keeps each Profile aligned with its PIN state in installation order and indexes ICCIDs, ISD-P slots and active ports. GetProfilesInfo can select one ICCID or ISD-P AID directly. For large lists, request only the required tags and follow GET RESPONSE until the final status. Unfiltered requests build the full response in memory. The local BF2D value must fit in three length octets (16,777,215 bytes). Clients may impose smaller limits.
 

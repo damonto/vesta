@@ -8,6 +8,7 @@ mod enterprise;
 mod identity;
 mod logging;
 mod messaging;
+mod private_fs;
 mod prose;
 mod rsp;
 mod runtime;

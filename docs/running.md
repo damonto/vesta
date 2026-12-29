@@ -1,12 +1,18 @@
-# Run Vesta on Linux
+# Run Vesta
 
 Choose a release binary or build from source, then connect your LPA through the virtual reader.
 
 ## Download a build
 
-[GitHub Releases](https://github.com/damonto/vesta/releases) provide Linux binaries for x86_64 (`x86_64-unknown-linux-gnu`) and ARM64 (`aarch64-unknown-linux-gnu`). Each architecture has separate `rsp-v2` (SGP.22 v2.5) and `rsp-v3` (SGP.22 v3.1) archives. Choose the edition required by your LPA and test environment; `./vesta --version` reports it.
+Choose the archive from [GitHub Releases](https://github.com/damonto/vesta/releases) that matches your platform and the RSP edition your LPA requires. Each target has an `rsp-v2` (SGP.22 v2.5) and an `rsp-v3` (SGP.22 v3.1) build.
 
-Install compatible glibc, GCC runtime and OpenSSL libraries for your distribution. Check the archive’s `BUILD-INFO.txt` for its build OS and dynamic dependencies; compatibility with older distributions is not guaranteed. USB/IP and PC/SC setup is described in the [Linux reader guide](reader.md). Token-backed signing additionally requires your PKCS#11 provider.
+| Platform | Target in archive name | Archive |
+| --- | --- | --- |
+| Linux x86_64 / ARM64 | `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` | `.tar.gz` |
+| Windows x64 | `x86_64-pc-windows-msvc` | `.zip` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
+
+The Windows and macOS release builds include OpenSSL. On Linux, install compatible glibc, GCC runtime and OpenSSL libraries. Check the archive’s `BUILD-INFO.txt` for the build environment and dependencies. Token-backed signing additionally requires your PKCS#11 provider.
 
 Download an archive and `SHA256SUMS` from the same Release. For example, for version `v0.1.0`, x86_64 and RSP v2:
 
@@ -19,11 +25,20 @@ cd vesta-v0.1.0-x86_64-unknown-linux-gnu-rsp-v2
 ./vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
-Each archive contains `vesta`, `README.md`, `LICENSE` and `BUILD-INFO.txt`. Leave `serve` running and follow the [reader setup](reader.md) to connect an LPA. Development builds are available for 14 days under artifacts in the [CI workflow](https://github.com/damonto/vesta/actions/workflows/ci.yml), with the checked-out commit SHA in their names.
+On Windows use `Get-FileHash -Algorithm SHA256` to compare the downloaded archive with its entry in `SHA256SUMS`, extract the ZIP and run these commands in PowerShell from the extracted directory. Use a private directory on NTFS for the card database.
+
+```powershell
+.\vesta.exe init card.db 89049032123451234512345678901235
+.\vesta.exe serve card.db --listen-address 127.0.0.1:3240
+```
+
+On macOS compare the archive’s `shasum -a 256` digest with the manifest, extract it with `tar -xzf` and run the same `./vesta` commands shown above from the extracted directory. Use a private directory on APFS.
+
+Each archive contains the executable, `README.md`, `LICENSE` and `BUILD-INFO.txt`. Leave `serve` running and follow the [reader setup](reader.md) to connect an LPA. Development builds are available for 14 days under artifacts in the [CI workflow](https://github.com/damonto/vesta/actions/workflows/ci.yml), with the checked-out commit SHA in their names.
 
 ## Build from source
 
-From the repository root on Linux, build with Rust and Cargo, a C compiler, pkg-config and the OpenSSL development libraries.
+For Windows or macOS, see [native desktop builds](development/releases.md#build-a-desktop-release-locally). For cross builds, follow the [Linux cross-compilation guide](development/releases.md#cross-compile-from-linux). For a native Linux build, start in the repository root and build with Rust and Cargo, a C compiler, pkg-config and the OpenSSL development libraries.
 
 ```sh
 cargo build --locked --workspace
@@ -41,7 +56,7 @@ Run `target/debug/vesta --version` or `target/rsp-v3/debug/vesta --version` to c
 
 When using a release archive, replace `target/debug/vesta` with `./vesta` in source-based examples.
 
-Use a new database path for `init` and a 32-digit EID. Keep `serve` running. In another terminal, run `usbip list -r 127.0.0.1` and look for bus ID `1-1`. Follow the [Linux reader guide](reader.md) to attach it and query the card through PC/SC. A fresh card has the EID you supplied and an empty profile list.
+Use a new database path for `init` and a 32-digit EID. Keep `serve` running. Use your [platform’s USB/IP client](reader.md#attach-the-reader) to list and attach bus ID `1-1`, then query the card through PC/SC. A fresh card has the EID you supplied and an empty profile list.
 
 To try a download, create a card whose EID matches the test certificate and start the reader with a signing identity. The [controlled download walkthrough](design/interoperability.md#controlled-download) covers the card, test server and LPA. The database and anonymous download staging files contain decrypted test profiles. Use a trusted temporary filesystem. Keep it and the identity directory private.
 

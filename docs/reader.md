@@ -1,6 +1,6 @@
-# Connect the Linux reader
+# Connect the virtual reader
 
-Vesta connects your LPA to a virtual smart-card reader through USB/IP or [vpcd](#connect-through-vpcd), both accessed through PC/SC. Each Vesta process uses one reader connection. The USB/IP examples use bus ID `1-1` and device ID `1209:0001`.
+Vesta connects your LPA to a virtual smart-card reader through USB/IP or, on Linux, [vpcd](#connect-through-vpcd), both accessed through PC/SC. Each Vesta process uses one reader connection. The USB/IP examples use bus ID `1-1` and device ID `1209:0001`.
 
 ## Attach the reader
 
@@ -10,7 +10,11 @@ Install or build Vesta and initialize a card database following the [running gui
 target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
-Leave the exporter running. In another terminal on the same host, load the virtual USB controller, check the export, then attach it. You need the `vhci_hcd` module for the running kernel, `usbip` and `lsusb`.
+Leave the exporter running. On Windows and macOS use a USB/IP **import** client for your system. List the devices at `127.0.0.1:3240`, attach bus ID `1-1`, then select the resulting smart-card reader in your PC/SC client. Use the import client to detach it when finished. The [interoperability record](design/interoperability.md#recorded-results) lists the platforms on which PC/SC and LPA operation have been exercised.
+
+On macOS, for example, add `127.0.0.1` in the [usbip-macos](https://github.com/karstx/usbip-macos) app and select `1-1`. On Windows, use a client with a Windows virtual host controller and its device-attach operation.
+
+On Linux, in another terminal on the same host, load the virtual USB controller, check the export, then attach it. You need the `vhci_hcd` module for the running kernel, `usbip` and `lsusb`.
 
 ```sh
 sudo modprobe vhci_hcd
@@ -19,9 +23,11 @@ sudo usbip attach -r 127.0.0.1 -b 1-1
 lsusb -d 1209:0001
 ```
 
+For USB/IP PIN-pad simulation, pass `--reader-pin-file FILE` to `serve`. Store 4–8 ASCII digits in a private regular file, optionally followed by LF or CRLF. On Unix, remove group and other permissions. On Windows, use a private ACL allowing the service account, Local System and local administrators.
+
 ## Read the card through PC/SC
 
-Use the system PC/SC daemon if its libccid driver recognizes the device. Confirm reader discovery before querying the card.
+On Linux, use the system PC/SC daemon if its libccid driver recognizes the device. Confirm reader discovery before querying the card.
 
 ```sh
 pcsc_scan -r

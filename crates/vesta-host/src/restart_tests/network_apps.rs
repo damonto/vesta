@@ -706,10 +706,7 @@ pub(crate) fn issuer_directory() -> std::path::PathBuf {
     platform_entropy(&mut random).unwrap();
     let dir =
         std::env::temp_dir().join(format!("vesta-issuer-{:016x}", u64::from_ne_bytes(random)));
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&dir).unwrap();
+    crate::private_fs::create_private_directory(&dir).unwrap();
     for file in [
         "ci.der",
         "eum.der",

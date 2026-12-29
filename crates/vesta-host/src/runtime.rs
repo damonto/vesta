@@ -1,5 +1,6 @@
-//! A single open Linux card, its owner lock and per-port sessions.
+//! A single open card, its owner lock and per-port sessions.
 pub(crate) mod configuration;
+mod lock;
 mod memory_reset;
 pub(crate) mod personalisation;
 mod reader;
@@ -11,8 +12,9 @@ use crate::{
     identity::{self, Identity},
     rsp, Error,
 };
+use lock::CardLock;
 use rusqlite::Connection;
-use std::{fs::File, path::Path};
+use std::path::Path;
 use vesta_card::{lsi::LsiBase, ApduTransport, Card};
 use vesta_profile::InstalledProfile;
 
@@ -51,16 +53,6 @@ pub(crate) fn wire_iccid(p: &InstalledProfile) -> [u8; 10] {
     vesta_profile::swap_iccid_nibbles(p.iccid)
 }
 
-// Release the open-file-description lock when the owner closes, even if a
-// child process briefly inherited a descriptor between fork and exec.
-struct CardLock(File);
-
-impl Drop for CardLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
 pub(crate) struct Host {
     pub(crate) card: Card,
     pub(crate) db: Connection,
@@ -79,9 +71,6 @@ pub(crate) struct IdentityConfig<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::Host;
-    use crate::runtime::personalisation::init;
-
     #[test]
     fn inspect_supplies_the_master_file_template_during_installation() {
         use vesta_profile::FileControl;
@@ -98,20 +87,5 @@ mod tests {
             image.applets[0].process(&[0x80, 0x4d, 0, 0, 0], false),
             Ok(fcp)
         );
-    }
-
-    #[test]
-    fn closing_database_owner_releases_even_with_a_duplicated_descriptor() {
-        let path = std::env::temp_dir().join(format!("vesta-owner-lock-{}.db", std::process::id()));
-        init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-        let owner = Host::open(&path, None).unwrap();
-        let duplicate = owner._lock.0.try_clone().unwrap();
-        assert!(Host::open(&path, None).is_err());
-        drop(owner);
-        let reopened = Host::open(&path, None).unwrap();
-        drop(duplicate);
-        assert!(Host::open(&path, None).is_err());
-        drop(reopened);
-        std::fs::remove_file(path).unwrap();
     }
 }

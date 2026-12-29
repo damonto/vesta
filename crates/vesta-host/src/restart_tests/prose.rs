@@ -237,7 +237,7 @@ fn prose_public_envelopes_resume_and_gate_by_service() {
             assert_eq!(host.transmit(&envelope(first, false)), [0x90, 0]);
             assert_eq!(host.card.free_nvm_bytes, space - first.len() as u32);
             drop(host);
-            let mut host = open(&path);
+            host = open(&path);
             assert_eq!(host.card.free_nvm_bytes, space - first.len() as u32);
             assert_eq!(host.transmit(&envelope(last, true)), [0x90, 0]);
             assert_eq!(host.transmit(&envelope(b"invalid", true)), [0x6a, 0x80]);
@@ -276,6 +276,7 @@ fn prose_public_envelopes_resume_and_gate_by_service() {
         } else {
             assert_eq!(host.transmit(&envelope(first, false)), [0x69, 0x85]);
         }
+        drop(host);
         std::fs::remove_file(path).unwrap();
     }
 }

@@ -1,4 +1,4 @@
-//! Linux services shared by all card commands in an APDU transaction.
+//! Host services shared by all card commands in an APDU transaction.
 mod csim;
 mod domain_key_move;
 mod load_dap;

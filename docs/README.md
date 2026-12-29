@@ -6,8 +6,8 @@ New to Vesta? Start with the [quick start](../README.md#quick-start).
 
 | Task | Guide |
 | --- | --- |
-| Install a release, build from source or capture debug logs | [Run Vesta on Linux](running.md) |
-| Attach the reader and connect an LPA | [Linux reader setup](reader.md) |
+| Install a release, build from source or capture debug logs | [Run Vesta](running.md) |
+| Attach the reader and connect an LPA | [USB/IP reader setup](reader.md) |
 | Connect to a local or remote vpcd reader | [vpcd setup](reader.md#connect-through-vpcd) |
 | Offer a card to a Qualcomm modem | [Native Remote UIM](reader.md#offer-the-card-to-a-qualcomm-modem) |
 | Set card options, download credentials or server trust | [Card configuration](configuration.md) |

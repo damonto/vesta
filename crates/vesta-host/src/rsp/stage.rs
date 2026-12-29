@@ -3,7 +3,10 @@
 use crate::backend::sql;
 use crate::download::{InstallResult, Reason, Stage};
 use rusqlite::Connection;
-use std::{fs::File, io::Write, os::unix::fs::FileExt};
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom, Write},
+};
 use vesta_card::Sw;
 use vesta_profile::{
     security_domain::LoadMemory, AppletSession, EapClient, InstalledProfile, PeStatus,
@@ -56,7 +59,8 @@ impl Stage for Package {
                 self.storage = Storage::File(file);
             }
             Storage::File(file) => file
-                .write_all(plaintext)
+                .seek(SeekFrom::Start(self.size as u64))
+                .and_then(|_| file.write_all(plaintext))
                 .map_err(|_| Reason::InsufficientMemory)?,
         }
         self.size = size;
@@ -69,7 +73,7 @@ impl ProfileSource for Package {
         self.size
     }
     fn read_exact_at(&mut self, offset: usize, out: &mut [u8]) -> Result<(), vesta_profile::Error> {
-        match &self.storage {
+        match &mut self.storage {
             Storage::Memory(bytes) => {
                 let range = bytes
                     .get(offset..)
@@ -78,10 +82,13 @@ impl ProfileSource for Package {
                 out.copy_from_slice(range);
                 Ok(())
             }
-            Storage::File(file) => file.read_exact_at(out, offset as u64).map_err(|_| {
-                self.failed = true;
-                vesta_profile::Error::Encoding
-            }),
+            Storage::File(file) => file
+                .seek(SeekFrom::Start(offset as u64))
+                .and_then(|_| file.read_exact(out))
+                .map_err(|_| {
+                    self.failed = true;
+                    vesta_profile::Error::Encoding
+                }),
         }
     }
 }

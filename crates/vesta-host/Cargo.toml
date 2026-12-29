@@ -8,6 +8,7 @@ name = "vesta"
 path = "src/main.rs"
 
 [features]
+vendored-openssl = ["openssl/vendored"]
 local-replay = ["vesta-profile/local-replay"]
 default = ["rsp-v2"]
 rsp-v2 = ["vesta-card/rsp-v2", "vesta-rsp/rsp-v2", "vesta-aka/rsp-v2", "vesta-scp/rsp-v2"]
@@ -33,3 +34,9 @@ vesta-scp = { workspace = true, features = ["scp81"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 rustix = { workspace = true, features = ["net"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices", "Win32_System_Threading",
+] }

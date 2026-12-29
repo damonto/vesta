@@ -1,6 +1,6 @@
 //! Publish a fully committed SQLite database in one filesystem operation.
 use crate::runtime::{configuration, platform_entropy, PROFILE_CAPACITY};
-use crate::{aka, ara, storage::schema, Error};
+use crate::{aka, ara, private_fs, storage::schema, Error};
 use rusqlite::{params, Connection, OpenFlags};
 use std::{fs, io::Read, path::Path};
 use vesta_card::{
@@ -278,23 +278,10 @@ fn publish(
     let mut nonce = [0; 16];
     openssl::rand::rand_bytes(&mut nonce)?;
     let staging = parent.join(format!(".vesta-init-{:032x}", u128::from_be_bytes(nonce)));
-    let mut directory = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        directory.mode(0o700);
-    }
-    directory.create(&staging)?;
+    private_fs::create_private_directory(&staging)?;
     let result = (|| -> Result<(), Error> {
         let source = staging.join("card.db");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options.open(&source)?;
+        let file = private_fs::create_private_file(&source)?;
         let mut db = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         crate::logging::trace_database(&mut db)?;
         db.pragma_update(None, "foreign_keys", true)?;

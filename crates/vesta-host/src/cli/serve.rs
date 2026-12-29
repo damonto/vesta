@@ -171,16 +171,20 @@ fn managed_firmware() -> Result<Option<[u8; 3]>, Error> {
 }
 
 fn read_pin(path: &Path) -> Result<vesta_ccid::ReaderPin, Error> {
-    use std::{fs::File, io::Read, os::unix::fs::PermissionsExt};
-    let file = File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("reader PIN requires a private regular file".into());
-    }
-    let mut digits = zeroize::Zeroizing::new(Vec::with_capacity(10));
-    file.take(10).read_to_end(&mut digits)?;
+    let file = crate::private_fs::open_private_file(path)?;
+    read_pin_digits(file)
+}
+
+fn read_pin_digits(reader: impl std::io::Read) -> Result<vesta_ccid::ReaderPin, Error> {
+    use std::io::Read;
+    // Eight digits plus CRLF are valid. Read one extra byte to detect trailing data.
+    let mut digits = zeroize::Zeroizing::new(Vec::with_capacity(11));
+    reader.take(11).read_to_end(&mut digits)?;
     Ok(vesta_ccid::ReaderPin::new(
-        digits.strip_suffix(b"\n").unwrap_or(&digits),
+        digits
+            .strip_suffix(b"\r\n")
+            .or_else(|| digits.strip_suffix(b"\n"))
+            .unwrap_or(&digits),
     )?)
 }
 
@@ -188,6 +192,21 @@ fn read_pin(path: &Path) -> Result<vesta_ccid::ReaderPin, Error> {
 mod tests {
     use super::super::Cli;
     use clap::Parser;
+
+    #[test]
+    fn reader_pin_accepts_one_line_with_either_line_ending() {
+        for valid in [b"1234".as_slice(), b"12345678\n", b"12345678\r\n"] {
+            assert!(super::read_pin_digits(valid).is_ok());
+        }
+        for invalid in [
+            b"1234\r".as_slice(),
+            b"1234\n\n",
+            b"12345678\r\nx",
+            b"123456789",
+        ] {
+            assert!(super::read_pin_digits(invalid).is_err());
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
