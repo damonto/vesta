@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -35,7 +34,7 @@ def verify(store, package, verifier):
     info = json.loads(manifest)
     version(info)
     if (info['product'] != 'vesta-linux' or info['rspVersion'] != '3.1.0' or
-            type(info['databaseFormat']) is not int or info['databaseFormat'] <= 0 or
+            info['databaseFormat'] != 'vesta.card.redb' or
             not isinstance(info['eum'], str) or not info['eum'].strip() or
             info['serviceImpact'] != 'unavailableDuringRestart' or info['rebootRequired'] is not True):
         raise ValueError('unsupported simulator release metadata')
@@ -99,9 +98,9 @@ def apply(store, package, verifier):
             db = Path(work) / 'card.db'
             subprocess.run([staged / 'vesta', 'init', db, '89049032123451234512345678901235',
                             '--certification-data', '1.3.6.1.4.1.32473/Update test', ''], check=True)
-            with sqlite3.connect(db) as card:
-                if card.execute('PRAGMA user_version').fetchone() != (info['databaseFormat'],):
-                    raise ValueError('candidate database format differs from the signed manifest')
+            family = subprocess.check_output([staged / 'vesta', 'database-format', db], text=True).strip()
+            if family != info['databaseFormat']:
+                raise ValueError('candidate database format differs from the signed manifest')
         with (staged / 'firmware.version').open('x') as out:
             out.write('.'.join(map(str, version(info))))
             out.flush()
@@ -165,5 +164,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         sys.exit(str(exc))

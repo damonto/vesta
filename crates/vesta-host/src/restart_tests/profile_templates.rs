@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::access::registry as registry_records;
 
 #[test]
 #[ignore = "requires the controlled PPR2 order from prepare-lab.py"]
@@ -83,7 +85,7 @@ fn saip_implicit_selection_and_optional_inventory_survive_reopen() {
         assert_eq!(image.implicit_application(1), Some(app.as_slice()));
         assert_eq!(image.implicit_application(2), Some(sd.as_slice()));
         host.db
-            .execute("DELETE FROM applet_fields WHERE aid=?", [&app])
+            .execute(registry_records::REMOVE_APPLET_FIELDS_BY_AID, [&app])
             .unwrap();
         drop(host);
         assert!(Host::open(&path, None).is_err());
@@ -292,7 +294,7 @@ fn iot_explicit_pins_override_global_administrative_and_local_defaults() {
     let package = include_bytes!("../../../vesta-testkit/fixtures/tca/iot-pin.der");
     let path = std::env::temp_dir().join(format!("vesta-iot-pin-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -351,8 +353,8 @@ fn mf_do_not_create_preserves_default_ef_on_reopen() {
     }
     let path = std::env::temp_dir().join(format!("vesta-mf-defaults-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
-    insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
+    let open_fixture = || Store::open(&path).unwrap();
+    insert_profile(&open_fixture(), &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     let image = profile_image(&upp).unwrap();
     assert_eq!(image.content(&[], 0x2f05), Some(&[0xff, 0xff][..]));
     let mut host = Host::open(&path, None).unwrap();
@@ -361,7 +363,6 @@ fn mf_do_not_create_preserves_default_ef_on_reopen() {
     assert_eq!(host.transmit(&select), hex("9000"));
     assert_eq!(host.transmit(&hex("00b0850002")), hex("6982"));
     drop(host);
-    drop(db);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -370,7 +371,7 @@ fn non_imsi_usim_selects_its_own_supi_and_rechecks_pin_after_reopen() {
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.12.6-v3.der");
     let path = std::env::temp_dir().join(format!("vesta-non-imsi-supi-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut expected = der::wrap(0xa1, b"\x11type1.rid0.schid0.useriduser17@example.com");
@@ -484,7 +485,7 @@ fn iot_minimal_profile_preserves_pin_state_and_file_updates() {
     assert_eq!(image.iccid.as_slice(), hex("89019990001234567893"));
     let path = std::env::temp_dir().join(format!("vesta-iot-5gs-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let run = |host: &mut Host, command: &str, expected: &str| {
@@ -577,7 +578,7 @@ fn usim_33_template_revisions_replay_only_when_installed() {
     }
     let path = std::env::temp_dir().join(format!("vesta-usim-33-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
     let usim = &[0x7f, 0xd0];
     let df = &[0x7f, 0xd0, 0x5f, 0xc0];
@@ -661,7 +662,7 @@ fn snpn_and_prose_optional_files_survive_reopen() {
     }
     let path = std::env::temp_dir().join(format!("vesta-snpn-prose-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let host = Host::open(&path, None).unwrap();
@@ -730,10 +731,10 @@ fn cold_open_requires_committed_iot_pin_state() {
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/iot-5gs.der");
     let path = std::env::temp_dir().join(format!("vesta05-pin-snapshot-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
-    insert_profile(&db, upp, 2, false, &vesta_card::FIRST_ISDP_AID);
-    let committed: Vec<u8> = db
-        .query_one("SELECT state FROM pin_state", [], |r| r.get(0))
+    let open_fixture = || Store::open(&path).unwrap();
+    insert_profile(&open_fixture(), upp, 2, false, &vesta_card::FIRST_ISDP_AID);
+    let committed: Vec<u8> = open_fixture()
+        .query_one(profile_records::PIN_STATE_STATE_BY_ALL, [], |r| r.get(0))
         .unwrap();
     for _ in 0..2 {
         let host = Host::open(&path, None).unwrap();
@@ -743,8 +744,9 @@ fn cold_open_requires_committed_iot_pin_state() {
             committed
         );
     }
-    db.execute("DELETE FROM pin_state", []).unwrap();
+    open_fixture()
+        .execute(profile_records::REMOVE_PIN_STATE, [])
+        .unwrap();
     assert!(Host::open(&path, None).is_err());
-    drop(db);
     std::fs::remove_file(path).unwrap();
 }

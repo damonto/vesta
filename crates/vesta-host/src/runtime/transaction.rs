@@ -77,12 +77,9 @@ impl Host {
         process: impl FnOnce(&mut Card, &mut Backend<'_>) -> T,
     ) -> Result<T, Error> {
         let old_len = self.card.profile_count();
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.db.transaction()?;
         let previously_enabled = crate::storage::enabled_profiles(&self.card);
-        log::trace!(
-            "SQLite card transaction started port={}",
-            self.card.current_port()
-        );
+        log::trace!("Card transaction started port={}", self.card.current_port());
         let previous_free = self.card.free_nvm_bytes;
         let mut handler = Backend {
             port: self.card.current_port(),
@@ -135,7 +132,7 @@ impl Host {
         }
         self.card.clear_modified_files();
         log::trace!(
-            "SQLite card transaction committed port={}",
+            "Card transaction committed port={}",
             self.card.current_port()
         );
         Ok(reply)
@@ -143,7 +140,7 @@ impl Host {
 }
 
 // Publish receipt availability only after the database accepts the commit.
-fn commit(tx: rusqlite::Transaction<'_>, card: &mut Card) -> Result<(), Error> {
+fn commit(tx: crate::storage::Transaction<'_>, card: &mut Card) -> Result<(), Error> {
     let receipt_available = rsp::receipt_number_available(&tx)?;
     tx.commit()?;
     card.installation_receipt_available = receipt_available;

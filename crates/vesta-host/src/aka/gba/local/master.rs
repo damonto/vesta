@@ -2,8 +2,9 @@
 //! The parent row and MSA_ID suffice to reconstruct MS without storing a second secret.
 use super::{hmac, Identifier, STORE};
 use crate::der::{end, next, single, take, wrap, Result};
+use crate::storage::access::credentials as credential_records;
 use crate::storage::schema::execute_one;
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::storage::{fields, OptionalRecord, Store};
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
 
@@ -11,7 +12,7 @@ const DECLINED: Sw = Sw(0x6400);
 const EXPIRED: Sw = Sw(0x9863);
 
 pub(crate) fn manage(
-    db: &Connection,
+    db: &Store,
     profile: &CardProfile,
     aid: &[u8],
     procedure: u8,
@@ -25,19 +26,11 @@ pub(crate) fn manage(
     }
 }
 
-pub(crate) fn endpoints(
-    db: &Connection,
-    profile: &vesta_card::CardProfile,
-) -> Result<Vec<Vec<u8>>> {
-    let mut stmt = db
-        .prepare(
-            "SELECT identifier,b.endpoint FROM gba_local_key k LEFT JOIN gba_applet_key b ON b.parent=k.last_use WHERE iccid=?
-        AND NOT EXISTS(SELECT 1 FROM gba_retired_endpoint_key WHERE parent=k.last_use)",
-        )
-        .map_err(|_| STORE)?;
-    let mut rows = stmt.query([profile.wire_iccid()]).map_err(|_| STORE)?;
+pub(crate) fn endpoints(db: &Store, profile: &vesta_card::CardProfile) -> Result<Vec<Vec<u8>>> {
+    let stmt = db.request(credential_records::READ_GBA_LOCAL_KEY);
+    let rows = stmt.query([profile.wire_iccid()]).map_err(|_| STORE)?;
     let mut aids = std::collections::BTreeSet::new();
-    while let Some(row) = rows.next().map_err(|_| STORE)? {
+    for row in rows {
         let id = row.get::<_, Vec<u8>>(0).map_err(|_| STORE)?;
         let aid = Identifier::body(&id).map_err(|_| STORE)?.card_app;
         if profile
@@ -64,38 +57,31 @@ pub(crate) fn endpoints(
 /// Application DELETE invalidates keys for that instance, including retired
 /// identifiers. A replacement with the same AID must establish its own key.
 pub(crate) fn remove_endpoints(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     removed: &[Vec<u8>],
-) -> rusqlite::Result<()> {
+) -> crate::storage::Result<()> {
     if removed.is_empty() {
         return Ok(());
     }
-    let mut delete = crate::storage::schema::DeleteRows::prepare(db,
-        "gba_local_key WHERE iccid=? AND last_use IN (SELECT parent FROM gba_applet_key WHERE endpoint=?)")?;
+    let delete = db.request(credential_records::REMOVE_GBA_LOCAL_KEY);
     for aid in removed {
-        delete.execute(params![iccid, aid])?;
+        delete.execute(fields![iccid, aid])?;
     }
     Ok(())
 }
 
 pub(super) fn endpoint_keys(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     terminal: &[u8],
     terminal_app: &[u8],
     aid: &[u8],
 ) -> Result<Vec<i64>> {
-    let mut stmt = db
-        .prepare(
-            "SELECT last_use,identifier FROM gba_local_key k WHERE iccid=?
-        AND NOT EXISTS(SELECT 1 FROM gba_retired_endpoint_key WHERE parent=k.last_use)
-        ORDER BY last_use DESC",
-        )
-        .map_err(|_| STORE)?;
-    let mut rows = stmt.query([iccid]).map_err(|_| STORE)?;
+    let stmt = db.request(credential_records::READ_GBA_LOCAL_KEY_BY_ICCID_PARENT_LAST_USE);
+    let rows = stmt.query([iccid]).map_err(|_| STORE)?;
     let mut result = Vec::new();
-    while let Some(row) = rows.next().map_err(|_| STORE)? {
+    for row in rows {
         let identifier: Vec<u8> = row.get(1).map_err(|_| STORE)?;
         let id = Identifier::body(&identifier).map_err(|_| STORE)?;
         if (id.card_app, id.terminal, id.terminal_app) == (aid, terminal, terminal_app) {
@@ -107,26 +93,21 @@ pub(super) fn endpoint_keys(
 
 /// Older GBA identifiers remain queryable under TS 33.110. They can no longer
 /// open or authenticate an SA, including after the replacement itself expires.
-pub(super) fn retire(db: &Connection, parents: &[i64]) -> Result<()> {
+pub(super) fn retire(db: &Store, parents: &[i64]) -> Result<()> {
     for parent in parents {
         execute_one(
             db,
-            "INSERT INTO gba_retired_endpoint_key(parent) VALUES(?)",
+            credential_records::INSERT_GBA_RETIRED_ENDPOINT_KEY,
             [parent],
         )
         .map_err(|_| STORE)?;
-        db.execute("DELETE FROM gba_master_sa WHERE parent=?", [parent])
+        db.execute(credential_records::REMOVE_GBA_MASTER_SA_BY_PARENT, [parent])
             .map_err(|_| STORE)?;
     }
     Ok(())
 }
 
-fn establish(
-    db: &Connection,
-    profile: &CardProfile,
-    aid: &[u8],
-    mut fields: &[u8],
-) -> Result<Vec<u8>> {
+fn establish(db: &Store, profile: &CardProfile, aid: &[u8], mut fields: &[u8]) -> Result<Vec<u8>> {
     let iccid = &profile.wire_iccid();
     let mechanisms = next(&mut fields, 0x87)?.value;
     let terminal = next(&mut fields, 0x83)?.value;
@@ -145,8 +126,8 @@ fn establish(
     if profile.image.applets.iter().any(|app| app.aid() == aid)
         && !db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM gba_applet_key WHERE parent=? AND endpoint=?)",
-                params![parent, aid],
+                credential_records::HAS_GBA_APPLET_KEY,
+                fields![parent, aid],
                 |r| r.get::<_, bool>(0),
             )
             .map_err(|_| STORE)?
@@ -157,7 +138,7 @@ fn establish(
     retire(db, older)?;
     let mut limit: [u8; 16] = db
         .query_row(
-            "SELECT counter_limit FROM gba_local_key WHERE last_use=?",
+            credential_records::GBA_LOCAL_KEY_COUNTER_LIMIT,
             [parent],
             |row| row.get(0),
         )
@@ -165,8 +146,12 @@ fn establish(
     let remaining = u16::from_be_bytes([limit[2], limit[3]]).saturating_sub(1);
     if remaining == 0 {
         // §5.1.4.5: reaching the limit expires the key and all of its SAs.
-        execute_one(db, "DELETE FROM gba_local_key WHERE last_use=?", [parent])
-            .map_err(|_| STORE)?;
+        execute_one(
+            db,
+            credential_records::REMOVE_GBA_LOCAL_KEY_BY_LAST_USE,
+            [parent],
+        )
+        .map_err(|_| STORE)?;
         return Err(EXPIRED);
     }
     limit[2..4].copy_from_slice(&remaining.to_be_bytes());
@@ -178,20 +163,20 @@ fn establish(
     crate::identity::crypto(getrandom::fill(&mut id))?;
     execute_one(
         db,
-        "INSERT INTO gba_master_sa(id,parent,endpoint,connections) VALUES(?,?,?,?)",
-        params![id, parent, aid, connections],
+        credential_records::INSERT_GBA_MASTER_SA,
+        fields![id, parent, aid, connections],
     )
     .map_err(|_| STORE)?;
     execute_one(
         db,
-        "UPDATE gba_local_key SET counter_limit=? WHERE last_use=?",
-        params![limit, parent],
+        credential_records::SET_GBA_LOCAL_KEY_COUNTER_LIMIT,
+        fields![limit, parent],
     )
     .map_err(|_| STORE)?;
     Ok(wrap(0x73, &[wrap(0x87, &[0x81]), wrap(0x88, &id)].concat()))
 }
 
-fn terminate(db: &Connection, iccid: &[u8; 10], aid: &[u8], mut fields: &[u8]) -> Result<Vec<u8>> {
+fn terminate(db: &Store, iccid: &[u8; 10], aid: &[u8], mut fields: &[u8]) -> Result<Vec<u8>> {
     let first = take(&mut fields)?;
     if first.tag != 0x88 || first.value.len() != 32 {
         return Err(Sw::DATA);
@@ -200,10 +185,8 @@ fn terminate(db: &Connection, iccid: &[u8; 10], aid: &[u8], mut fields: &[u8]) -
     let (id, mac) = first.value.split_at(16);
     let key = db
         .query_row(
-            "SELECT k.key FROM gba_master_sa m JOIN gba_local_key k ON k.last_use=m.parent
-         WHERE k.iccid=? AND m.endpoint=? AND m.id=?
-         AND NOT EXISTS(SELECT 1 FROM gba_retired_endpoint_key WHERE parent=m.parent)",
-            params![iccid, aid, id],
+            credential_records::GBA_MASTER_SA_KEY,
+            fields![iccid, aid, id],
             |r| r.get::<_, [u8; 32]>(0).map(Zeroizing::new),
         )
         .optional()
@@ -213,7 +196,7 @@ fn terminate(db: &Connection, iccid: &[u8; 10], aid: &[u8], mut fields: &[u8]) -
         if !crate::crypto::equal(&hmac(&master, id)?[..16], mac) {
             return Err(Sw(0x9862));
         }
-        execute_one(db, "DELETE FROM gba_master_sa WHERE id=?", [id]).map_err(|_| STORE)?;
+        execute_one(db, credential_records::REMOVE_GBA_MASTER_SA, [id]).map_err(|_| STORE)?;
     }
     Ok(Vec::new())
 }

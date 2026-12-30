@@ -7,7 +7,7 @@ use vesta_profile::security_domain::SecurityDomain;
 pub(crate) use vesta_scp::scp80::{SecuredCommand, Verified, REPORT_LIMIT};
 pub fn authenticate_target<'d>(
     command: &SecuredCommand<'_>,
-    db: &rusqlite::Connection,
+    db: &crate::storage::Store,
     profile: &'d vesta_card::CardProfile,
     target: vesta_card::OtaTarget<'d>,
     backend: &mut dyn vesta_card::CardBackend,
@@ -21,7 +21,7 @@ pub fn authenticate_target<'d>(
 }
 pub fn authenticate_with_body(
     command: &SecuredCommand<'_>,
-    db: &rusqlite::Connection,
+    db: &crate::storage::Store,
     iccid: &[u8; 10],
     domain: &SecurityDomain<'_>,
     verified_body: impl FnOnce(&[u8]),

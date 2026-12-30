@@ -8,7 +8,7 @@ use vesta_card::{lsi::MepMode, RulesAuthorisationTable, TreInfo};
 
 #[derive(Args, Debug)]
 pub(super) struct Init {
-    /// Path to the new SQLite card database.
+    /// Path to the new redb card database.
     db: PathBuf,
     /// 32-digit eUICC identifier.
     #[arg(value_parser = |s: &str| parse_eid(s).map_err(|error| error.to_string()))]

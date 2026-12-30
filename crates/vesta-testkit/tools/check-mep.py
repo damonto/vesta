@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 import runpy
-import sqlite3
+import card_fixture
 import subprocess
 import sys
 import tempfile
@@ -76,10 +76,9 @@ with tempfile.TemporaryDirectory() as temp:
     with linux["mounted_exporter"](args.port, serve):
         # Acknowledge the second REFRESH and terminate the process before FETCH.
         linux["checks"]["check_sequence"]([configure] + switch(0, first_id) + switch(1, second_id)[:-2])
-    with sqlite3.connect(db) as saved:
-        pending = saved.execute("SELECT hex(pending_iccid), pending_enable FROM card_ports WHERE port=1").fetchone()
-        if pending != (second_id, 1):
-            raise AssertionError(f"missing committed port 1 REFRESH: {pending}")
+    pending = [(iccid, enable) for port, iccid, enable in card_fixture.rows(args.vesta, db, 'ports') if port == 1]
+    if pending != [(bytes.fromhex(second_id), 1)]:
+        raise AssertionError(f"missing committed port 1 REFRESH: {pending}")
     for protocol in ("T=0", "T=1"):
         # With no Le, the T=0 reader sends P3=00 and must return the first
         # status word. The caller can then request the three response bytes.
@@ -103,7 +102,7 @@ with tempfile.TemporaryDirectory() as temp:
                 ("807C0001", "9000"), open_channel, (isdr[0], "6985"),
                 usim, ("002000810839393939FFFFFFFF", "9000"),
             ], protocol)
-        print(f"{protocol}: SQLite reopen, Profile list, ICCIDs, PIN counters, ISD-R selection and logical reset passed")
+        print(f"{protocol}: redb reopen, Profile list, ICCIDs, PIN counters, ISD-R selection and logical reset passed")
     # Check the capacity negotiated by a terminal that can use only one active Profile.
     with linux["mounted_exporter"](args.port, serve):
         disable_peer = "81E2910014BF3211A00C5A0A" + second_id + "8101FF00"
@@ -174,10 +173,9 @@ with tempfile.TemporaryDirectory() as temp:
                 a2_change(first_id, True, "800100810101"),
             ])
             linux["checks"]["check_sequence"](commands, protocol)
-        with sqlite3.connect(a2_db) as saved:
-            ports = saved.execute("SELECT esim_port, hex(iccid) FROM profiles ORDER BY esim_port").fetchall()
-            if ports != [(1, first_id), (2, second_id)]:
-                raise AssertionError(f"incorrect MEP-A2 assignments: {ports}")
+        ports = sorted((port, iccid.hex().upper()) for iccid, port, _ in card_fixture.rows(args.vesta, a2_db, 'profiles'))
+        if ports != [(1, first_id), (2, second_id)]:
+            raise AssertionError(f"incorrect MEP-A2 assignments: {ports}")
         print(f"{protocol}: MEP-A2 dedicated ISD-R, automatic assignment and port reuse passed")
 
     metadata_db = root / "a2-metadata.db"
@@ -225,9 +223,9 @@ with tempfile.TemporaryDirectory() as temp:
             ("801400000C810301010482028281830100", "9000"), open_channel, select_file,
             ("01B000000A", first_id + "9000"), target_profile, management, disable_a1(first_id, "00910E"),
         ], "T=0")
-    with sqlite3.connect(a1_db) as saved:
-        assert saved.execute("SELECT port,hex(pending_iccid),pending_enable FROM card_ports "
-                             "WHERE pending_iccid IS NOT NULL").fetchall() == [(2, first_id, 0)]
+    pending = [(port, iccid, enable) for port, iccid, enable in card_fixture.rows(args.vesta, a1_db, 'ports')
+               if iccid is not None]
+    assert pending == [(2, bytes.fromhex(first_id), 0)]
     with linux["mounted_exporter"](args.port, serve):
         linux["checks"]["check_sequence"]([
             a1_config, open_channel, isdr, enable_a1(first_id, 2, False, "009000"),

@@ -62,7 +62,7 @@ pub fn parse_int(v: &[u8]) -> Result<u32> {
 }
 
 // ES10b uses an unconstrained ASN.1 INTEGER. A canonical value outside
-// the SQLite counter's range cannot match a stored notification.
+// the redb counter's range cannot match a stored notification.
 pub fn notification_filter(bytes: &[u8]) -> Result<Option<i64>> {
     match bytes {
         [] => Err(Sw::DATA),

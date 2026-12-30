@@ -8,12 +8,14 @@ name = "vesta"
 path = "src/main.rs"
 
 [features]
+fixture-tools = []
 local-replay = ["vesta-profile/local-replay"]
 default = ["rsp-v2"]
 rsp-v2 = ["vesta-card/rsp-v2", "vesta-rsp/rsp-v2", "vesta-aka/rsp-v2", "vesta-scp/rsp-v2"]
 rsp-v3 = ["vesta-card/rsp-v3", "vesta-rsp/rsp-v3", "vesta-aka/rsp-v3", "vesta-scp/rsp-v3"]
 
 [dependencies]
+redb.workspace = true
 ecdsa.workspace = true
 p256.workspace = true
 p384.workspace = true
@@ -48,7 +50,6 @@ clap = { workspace = true, features = ["std", "derive", "help", "usage", "error-
 vesta-card.workspace = true
 vesta-profile = { workspace = true, features = ["std"] }
 vesta-ccid.workspace = true
-rusqlite = { version = "0.44.0", features = ["bundled", "trace", "blob", "fallible_uint"] }
 roxmltree = "0.21.3"
 zeroize = { workspace = true, default-features = true, features = ["alloc"] }
 cryptoki = "0.12.1"

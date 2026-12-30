@@ -1,20 +1,22 @@
+use crate::storage::access::card as card_records;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::{fields, Store};
 use crate::{
-    backend::{sql, Backend},
+    backend::{map_storage_error, Backend},
     identity::{Identity, SignerId},
-    storage::schema::{expect_one, DeleteRows},
+    storage::schema::expect_one,
 };
-use rusqlite::{params, Connection};
 use vesta_card::Result;
 
-pub(crate) fn receipt_number_available(db: &Connection) -> rusqlite::Result<bool> {
-    db.prepare_cached("SELECT seq BETWEEN 0 AND ?1 FROM card")?
+pub(crate) fn receipt_number_available(db: &Store) -> crate::storage::Result<bool> {
+    db.request(card_records::CAN_ALLOCATE_NOTIFICATION)
         .query_one([i64::MAX - 1], |row| row.get(0))
 }
 
-fn allocate_sequence(db: &Connection) -> rusqlite::Result<u64> {
-    // Guard the addition: SQLite would promote an overflowing INTEGER to REAL.
+fn allocate_sequence(db: &Store) -> crate::storage::Result<u64> {
+    // Keep the next sequence within the signed storage range.
     let seq = db.query_row(
-        "UPDATE card SET seq=seq+1 WHERE seq BETWEEN 0 AND ?1 RETURNING seq",
+        card_records::NEXT_NOTIFICATION_SEQUENCE,
         [i64::MAX - 1],
         |r| r.get(0),
     )?;
@@ -25,52 +27,50 @@ fn allocate_sequence(db: &Connection) -> rusqlite::Result<u64> {
 // eviction order. Other notifications have separate storage.
 // A signed OtherNotification starts with SEQUENCE, even for notificationInstall.
 pub(super) fn store_notification(
-    db: &Connection,
+    db: &Store,
     seq: u64,
     event: u8,
     metadata: &[u8],
     result: &[u8],
-) -> rusqlite::Result<()> {
+) -> crate::storage::Result<()> {
     let other = result.first() == Some(&0x30);
     let capacity = if other { 48 } else { 16 };
     expect_one(db.execute(
-        "INSERT INTO notifications VALUES(?,?,?,?)",
-        params![seq, event, metadata, result],
+        card_records::INSERT_NOTIFICATIONS,
+        fields![seq, event, metadata, result],
     )?)?;
-    DeleteRows::prepare(
-        db,
-        "notifications WHERE seq IN (
-        SELECT seq FROM notifications WHERE (substr(result,1,1)=x'30')=?1
-        ORDER BY seq DESC LIMIT -1 OFFSET ?2)",
-    )?
-    .execute(params![other, capacity])
+    db.execute(card_records::PRUNE_NOTIFICATIONS, fields![other, capacity])
+        .map(drop)
 }
 
 /// Verify that every matching notification recipient was removed.
-pub(super) fn clear_subscriptions(db: &Connection, iccid: &[u8]) -> rusqlite::Result<()> {
-    DeleteRows::prepare(db, "subscriptions WHERE iccid=?")?.execute(params![iccid])
+pub(super) fn clear_subscriptions(db: &Store, iccid: &[u8]) -> crate::storage::Result<()> {
+    db.execute(profile_records::REMOVE_SUBSCRIPTIONS, fields![iccid])
+        .map(drop)
 }
 
 // The enclosing APDU transaction covers both the configuration and its recipients.
 pub(super) fn save_subscriptions(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8],
     entries: Option<&[(u8, String)]>,
-) -> rusqlite::Result<()> {
+) -> crate::storage::Result<()> {
     clear_subscriptions(db, iccid)?;
-    DeleteRows::prepare(db, "profile_empty_notification_config WHERE iccid=?")?
-        .execute(params![iccid])?;
+    db.execute(
+        profile_records::REMOVE_PROFILE_EMPTY_NOTIFICATION_CONFIG,
+        fields![iccid],
+    )?;
     match entries {
         Some([]) => {
             expect_one(db.execute(
-                "INSERT INTO profile_empty_notification_config VALUES(?)",
+                profile_records::INSERT_PROFILE_EMPTY_NOTIFICATION_CONFIG,
                 [iccid],
             )?)?;
         }
         Some(entries) => {
-            let mut insert = db.prepare("INSERT INTO subscriptions VALUES(?,?,?)")?;
+            let insert = db.request(profile_records::INSERT_SUBSCRIPTIONS);
             for (event, address) in entries {
-                expect_one(insert.execute(params![iccid, event, address])?)?;
+                expect_one(insert.execute(fields![iccid, event, address])?)?;
             }
         }
         None => (),
@@ -79,7 +79,7 @@ pub(super) fn save_subscriptions(
 }
 
 pub(crate) fn management_notification(
-    db: &Connection,
+    db: &Store,
     identity: Option<&Identity>,
     iccid: &[u8; 10],
     event: u8,
@@ -88,29 +88,26 @@ pub(crate) fn management_notification(
 }
 
 pub(super) fn ordered_management_notification(
-    db: &Connection,
+    db: &Store,
     identity: Option<&Identity>,
     iccid: &[u8; 10],
     event: u8,
     last_address: Option<&str>,
 ) -> std::result::Result<(), crate::Error> {
-    let mut stmt = db.prepare(
-        "SELECT address FROM subscriptions WHERE iccid=?1 AND (event & ?2) != 0
-         ORDER BY (rtrim(address, '.') = rtrim(?3, '.') COLLATE NOCASE), address",
-    )?;
+    let stmt = db.request(profile_records::SUBSCRIPTIONS_ADDRESS);
     let addresses = stmt
-        .query_map(params![iccid.as_slice(), event, last_address], |r| {
+        .query_map(fields![iccid.as_slice(), event, last_address], |r| {
             r.get::<_, String>(0)
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<crate::storage::Result<Vec<_>>>()?;
     if addresses.is_empty() {
         return Ok(());
     }
-    use rusqlite::OptionalExtension;
+    use crate::storage::OptionalRecord;
     let id = identity.ok_or("subscribed notification requires a signing identity")?;
     let selected = db
         .query_row(
-            "SELECT ci,v3 FROM profile_signers WHERE iccid=?",
+            profile_records::READ_PROFILE_SIGNERS,
             [iccid.as_slice()],
             |r| {
                 Ok(SignerId {
@@ -127,7 +124,7 @@ pub(super) fn ordered_management_notification(
             .get(selected)
             .ok_or("Profile notification signing credential unavailable")?,
         None if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM factory_test_profiles WHERE iccid=?)",
+            profile_records::HAS_FACTORY_TEST_PROFILES,
             [iccid.as_slice()],
             |row| row.get::<_, bool>(0),
         )? =>
@@ -164,25 +161,25 @@ impl Backend<'_> {
             tag,
             v,
             |seq, mask| {
-                let mut delete = sql(DeleteRows::prepare(
-                    self.db,
-                    "notifications WHERE seq=?1 AND (event & ?2) != 0",
-                ))?;
-                let rows = sql(delete.execute_count(params![seq, mask]))?;
+                let delete = self
+                    .db
+                    .request(card_records::REMOVE_NOTIFICATIONS_BY_SEQ_EVENT);
+                let rows = map_storage_error(delete.execute(fields![seq, mask]))?;
                 Ok(rows != 0)
             },
             |metadata, seq, mask| {
                 let mut data = vec![];
                 {
                     let q = if metadata {
-                        "SELECT metadata FROM notifications WHERE (?1 IS NULL OR seq=?1) AND (event & ?2) != 0 ORDER BY seq"
+                        card_records::NOTIFICATIONS_METADATA
                     } else {
-                        "SELECT result FROM notifications WHERE (?1 IS NULL OR seq=?1) AND (event & ?2) != 0 ORDER BY seq"
+                        card_records::NOTIFICATIONS_RESULT
                     };
-                    let mut stmt = sql(self.db.prepare(q))?;
-                    for row in sql(stmt.query_map(params![seq, mask], |r| r.get::<_, Vec<u8>>(0)))?
-                    {
-                        data.extend(sql(row)?);
+                    let stmt = self.db.request(q);
+                    for row in map_storage_error(
+                        stmt.query_map(fields![seq, mask], |r| r.get::<_, Vec<u8>>(0)),
+                    )? {
+                        data.extend(map_storage_error(row)?);
                     }
                 }
                 Ok(data)
@@ -190,38 +187,40 @@ impl Backend<'_> {
         )
     }
     pub(super) fn next_sequence(&self) -> Result<u64> {
-        sql(allocate_sequence(self.db))
+        map_storage_error(allocate_sequence(self.db))
     }
 }
 
 #[cfg(test)]
 mod notification_tests {
     use super::*;
+    use crate::storage::access::card as card_records;
+    use crate::storage::testing::{Fault, Write};
     use vesta_card::Sw;
     use vesta_rsp::provisioning::parse_int;
 
     #[test]
     fn counter_exhaustion_keeps_the_high_water_mark() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE card(seq INTEGER NOT NULL)")
+        let db = Store::in_memory().unwrap();
+
+        db.execute(card_records::INSERT_CARD_BY_EID, [[0; 16]])
             .unwrap();
-        db.execute("INSERT INTO card VALUES(?)", [i64::MAX - 1])
+        db.execute(card_records::SEED_NOTIFICATION_SEQUENCE, [i64::MAX - 1])
             .unwrap();
         assert_eq!(allocate_sequence(&db).unwrap(), i64::MAX as u64);
-        assert!(matches!(
-            allocate_sequence(&db),
-            Err(rusqlite::Error::QueryReturnedNoRows)
-        ));
+        assert!(allocate_sequence(&db)
+            .unwrap_err()
+            .is::<crate::storage::fields::Missing>());
         let seq: i64 = db
-            .query_row("SELECT seq FROM card", [], |r| r.get(0))
+            .query_row(card_records::CARD_SEQ, [], |r| r.get(0))
             .unwrap();
         assert_eq!(seq, i64::MAX);
     }
 
     #[test]
     fn queues_evict_the_oldest_entry_of_the_same_kind() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE notifications(seq INTEGER PRIMARY KEY,event INTEGER,metadata BLOB,result BLOB)").unwrap();
+        let db = Store::in_memory().unwrap();
+
         // Both queues straddle the first sequence number wider than u32.
         let base = u64::from(u32::MAX) - 69;
         for n in 1..=49 {
@@ -235,13 +234,11 @@ mod notification_tests {
             store_notification(&db, base + 2 * n + 1, 128, &[], &[0x30]).unwrap();
         }
         let check = |result: &[u8], first, last, step| {
-            let mut query = db
-                .prepare("SELECT seq FROM notifications WHERE result=? ORDER BY seq")
-                .unwrap();
+            let query = db.request(card_records::NOTIFICATIONS_SEQ);
             let stored = query
                 .query_map([result], |row| row.get::<_, u64>(0))
                 .unwrap()
-                .collect::<rusqlite::Result<Vec<_>>>()
+                .collect::<crate::storage::Result<Vec<_>>>()
                 .unwrap();
             let expected: Vec<_> = (base + first..=base + last).step_by(step).collect();
             assert_eq!(stored, expected);
@@ -252,21 +249,14 @@ mod notification_tests {
             check(&[0x30], 5, 99, 2);
         };
         before_retry();
-        db.execute_batch(
-            "CREATE TEMP TRIGGER keep_oldest BEFORE DELETE ON notifications
-             BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        db.fail_write(Fault::new(Write::Delete, "notifications"));
         for (offset, result) in [(100, &[0xbf, 0x37][..]), (101, &[0x30])] {
-            let tx = db.unchecked_transaction().unwrap();
-            assert!(matches!(
-                store_notification(&tx, base + offset, 128, &[], result),
-                Err(rusqlite::Error::StatementChangedRows(_))
-            ));
+            let tx = db.transaction().unwrap();
+            assert!(store_notification(&tx, base + offset, 128, &[], result).is_err());
             tx.rollback().unwrap();
             before_retry();
         }
-        db.execute_batch("DROP TRIGGER keep_oldest").unwrap();
+        db.clear_fault();
         store_notification(&db, base + 100, 128, &[], &[0xbf, 0x37]).unwrap();
         store_notification(&db, base + 101, 128, &[], &[0x30]).unwrap();
         check(&[0xbf, 0x37], 72, 100, 4);

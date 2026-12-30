@@ -1,4 +1,9 @@
 use super::*;
+use crate::storage::access::card as card_records;
+use crate::storage::access::fixtures as fixture_records;
+use crate::storage::access::profiles as profile_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 #[test]
 #[ignore = "requires the TS.48 UPP in VESTA_TS48_DER"]
@@ -7,17 +12,22 @@ fn stored_owner_must_match_the_original_profile_even_without_ppr() {
     let path = std::env::temp_dir().join(format!("vesta-profile-owner-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     drop(Host::open(&path, None).unwrap());
-    let db = Connection::open(&path).unwrap();
-    insert_profile(&db, &package, 2, false, &vesta_card::FIRST_ISDP_AID);
-    db.execute(
-        "INSERT INTO profile_owner SELECT iccid, x'800399F999' FROM profiles",
-        [],
-    )
-    .unwrap();
+    let open_fixture = || Store::open(&path).unwrap();
+    insert_profile(
+        &open_fixture(),
+        &package,
+        2,
+        false,
+        &vesta_card::FIRST_ISDP_AID,
+    );
+    open_fixture()
+        .execute(profile_records::INSERT_PROFILE_OWNER_BY_ALL, [])
+        .unwrap();
     assert!(matches!(Host::open(&path, None), Err(err)
         if err.to_string().contains("stored profile owner differs from installed UPP")));
-    db.execute("DELETE FROM profile_owner", []).unwrap();
-    drop(db);
+    open_fixture()
+        .execute(profile_records::REMOVE_PROFILE_OWNER, [])
+        .unwrap();
     drop(Host::open(&path, None).unwrap());
     std::fs::remove_file(path).unwrap();
 }
@@ -33,15 +43,15 @@ fn refresh_survives_host_restart_and_restores_operational_profile() {
 
     let operational = vesta_card::FIRST_ISDP_AID;
     let test = vesta_card::isdp_aid(0x11).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &operational);
 
     let parsed = profile_image(&package).unwrap();
     let test_package = with_iccid_suffix(&package, 0x58);
     insert_profile(&db, &test_package, 0, false, &test);
     db.execute(
-        "INSERT INTO subscriptions SELECT iccid,96,'notify.example' FROM profiles",
-        [],
+        fixture_records::SUBSCRIBE_PROFILES,
+        fields![96, "notify.example"],
     )
     .unwrap();
     drop(db);
@@ -162,9 +172,10 @@ fn refresh_switch_and_test_memory_reset_queue_signed_notifications() {
         parse_eid("89049032123451234512345678901235").unwrap(),
     )
     .unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     let initial_seq = u64::from(u32::MAX) - 1;
-    db.execute("UPDATE card SET seq=?", [initial_seq]).unwrap();
+    db.execute(card_records::SEED_NOTIFICATION_SEQUENCE, [initial_seq])
+        .unwrap();
     let next_aid = vesta_card::isdp_aid(0x11).unwrap();
     let test_aid = vesta_card::isdp_aid(0x12).unwrap();
     let second = with_iccid_suffix(&package, 0x58);
@@ -190,8 +201,8 @@ fn refresh_switch_and_test_memory_reset_queue_signed_notifications() {
     {
         let iccid = wire_iccid(&profile_image(upp).unwrap());
         db.execute(
-            "INSERT INTO subscriptions VALUES(?,?,?)",
-            params![iccid.as_slice(), mask, address],
+            profile_records::INSERT_SUBSCRIPTIONS,
+            fields![iccid.as_slice(), mask, address],
         )
         .unwrap();
         expected.push(wrap(
@@ -217,7 +228,7 @@ fn refresh_switch_and_test_memory_reset_queue_signed_notifications() {
     host.power_off();
     assert_eq!(
         host.db
-            .query_row("SELECT count(*) FROM notifications", [], |r| r
+            .query_row(card_records::COUNT_NOTIFICATIONS, [], |r| r
                 .get::<_, u32>(0))
             .unwrap(),
         0
@@ -350,25 +361,16 @@ fn refresh_switch_and_test_memory_reset_queue_signed_notifications() {
     let found = list(&mut host, 0xbf2b, &criteria);
     assert_eq!(found, [signed_records[1].as_slice()]);
     host.db
-        .execute_batch(
-            "CREATE TRIGGER retain_notice BEFORE DELETE ON notifications
-        BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write_across_reopen(Fault::new(Write::Delete, "notifications"));
     assert_eq!(command(&mut host, 0xbf30, &seq), hex("6581"));
     drop(host);
     let mut host = Host::open(&path, Some(identity)).unwrap();
     open_isdr(&mut host);
     let retry = list(&mut host, 0xbf2b, &criteria);
     assert_eq!(retry, found);
-    host.db.execute_batch("DROP TRIGGER retain_notice").unwrap();
-    // SQLite can report one deleted row even when the stored record remains.
+    host.db.clear_fault();
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER restore_notice AFTER DELETE ON notifications
-             BEGIN INSERT INTO notifications VALUES(OLD.seq, OLD.event, OLD.metadata, OLD.result); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Delete, "notifications"));
     assert_eq!(command(&mut host, 0xbf30, &seq), hex("6581"));
     drop(host);
     let mut host = Host::open(&path, Some(identity)).unwrap();
@@ -407,12 +409,9 @@ fn stored_rpm_result_visibility_follows_the_rsp_edition() {
     let path = std::env::temp_dir().join(format!("vesta-rpm-visibility-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     // Both builds use the same database format. Preserve the signed payload.
-    let db = Connection::open(&path).unwrap();
-    db.execute(
-        "INSERT INTO notifications VALUES(1,1,x'bf2f00',x'a100')",
-        [],
-    )
-    .unwrap();
+    let db = Store::open(&path).unwrap();
+    db.execute(card_records::INSERT_NOTIFICATIONS_BY_ALL, [])
+        .unwrap();
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
     open_isdr(&mut host);
@@ -438,7 +437,7 @@ fn stored_rpm_result_visibility_follows_the_rsp_edition() {
     );
     let remaining = host
         .db
-        .query_row("SELECT count(*) FROM notifications", [], |r| {
+        .query_row(card_records::COUNT_NOTIFICATIONS, [], |r| {
             r.get::<_, u32>(0)
         })
         .unwrap();
@@ -505,8 +504,9 @@ fn default_server_survives_restart_and_reset_clears_it() {
 #[test]
 fn memory_reset_commits_deletion_and_preserves_notification_sequence() {
     let path = database_with_upp("memory-reset", OPERATIONAL_PROFILE_1, None);
-    let db = Connection::open(&path).unwrap();
-    db.execute("UPDATE card SET seq=37", []).unwrap();
+    let db = Store::open(&path).unwrap();
+    db.execute(card_records::SEED_NOTIFICATION_SEQUENCE, [37])
+        .unwrap();
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
     open_isdr(&mut host);
@@ -531,7 +531,7 @@ fn memory_reset_commits_deletion_and_preserves_notification_sequence() {
     assert_eq!(host.card.free_nvm_bytes, PROFILE_CAPACITY);
     assert_eq!(
         host.db
-            .query_row("SELECT seq FROM card", [], |row| row.get::<_, u32>(0))
+            .query_row(card_records::CARD_SEQ, [], |row| row.get::<_, u32>(0))
             .unwrap(),
         37
     );
@@ -543,7 +543,7 @@ fn memory_reset_commits_deletion_and_preserves_notification_sequence() {
 fn nickname_acknowledgement_requires_a_durable_update() {
     let path = std::env::temp_dir().join(format!("vesta-nickname-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(
         &db,
         OPERATIONAL_PROFILE_1,
@@ -551,12 +551,9 @@ fn nickname_acknowledgement_requires_a_durable_update() {
         false,
         &vesta_card::FIRST_ISDP_AID,
     );
-    db.execute_batch(
-        "UPDATE profiles SET nickname='Original';
-        CREATE TRIGGER skip_rename BEFORE UPDATE OF nickname ON profiles
-        BEGIN SELECT RAISE(IGNORE); END;",
-    )
-    .unwrap();
+    db.execute(fixture_records::SET_PROFILES_NICKNAME, [])
+        .unwrap();
+    db.fail_write_across_reopen(Fault::new(Write::Update, "profiles").changed("nickname"));
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
     let iccid = host.card.profiles()[0].wire_iccid();
@@ -567,7 +564,7 @@ fn nickname_acknowledgement_requires_a_durable_update() {
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
     assert_eq!(host.card.profiles()[0].nickname, "Original");
-    host.db.execute_batch("DROP TRIGGER skip_rename").unwrap();
+    host.db.clear_fault();
     open_isdr(&mut host);
     assert_eq!(
         command(&mut host, 0xbf29, &request),
@@ -594,15 +591,21 @@ fn deleting_a_profile_rolls_back_partially_removed_recipients() {
     )
     .unwrap();
     let package = std::fs::read(lab.join("smdpp-data/upp/VESTA.der")).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, false, &vesta_card::FIRST_ISDP_AID);
-    db.execute_batch(
-        "INSERT INTO subscriptions SELECT iccid,16,'a.example' FROM profiles;
-        INSERT INTO subscriptions SELECT iccid,16,'b.example' FROM profiles;
-        CREATE TRIGGER retain_recipient BEFORE DELETE ON subscriptions
-        WHEN OLD.address='b.example' BEGIN SELECT RAISE(IGNORE); END;",
+    db.execute(
+        fixture_records::SUBSCRIBE_PROFILES,
+        fields![16, "a.example"],
     )
     .unwrap();
+    db.execute(
+        fixture_records::SUBSCRIBE_PROFILES,
+        fields![16, "b.example"],
+    )
+    .unwrap();
+    db.fail_write_across_reopen(
+        Fault::new(Write::Delete, "subscriptions").field("address", "b.example"),
+    );
     bind_download_signers(&db, identity);
     drop(db);
 
@@ -610,19 +613,14 @@ fn deleting_a_profile_rolls_back_partially_removed_recipients() {
     let target = der::wrap(0x5a, &iccid);
     let counts = |host: &Host| {
         host.db
-            .query_row(
-                "SELECT (SELECT count(*) FROM profiles), (SELECT count(*) FROM subscriptions),
-                    (SELECT count(*) FROM notifications), seq FROM card",
-                [],
-                |row| {
-                    Ok((
-                        row.get::<_, u32>(0)?,
-                        row.get::<_, u32>(1)?,
-                        row.get::<_, u32>(2)?,
-                        row.get::<_, u64>(3)?,
-                    ))
-                },
-            )
+            .query_row(card_records::READ_CARD, [], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, u32>(2)?,
+                    row.get::<_, u64>(3)?,
+                ))
+            })
             .unwrap()
     };
     let mut host = Host::open(&path, Some(identity)).unwrap();
@@ -631,13 +629,9 @@ fn deleting_a_profile_rolls_back_partially_removed_recipients() {
     drop(host);
     let mut host = Host::open(&path, Some(identity)).unwrap();
     assert_eq!(counts(&host), (1, 2, 0, 0));
-    host.db
-        .execute_batch("DROP TRIGGER retain_recipient")
-        .unwrap();
+    host.db.clear_fault();
     open_isdr(&mut host);
-    host.db.execute_batch(
-        "CREATE TEMP TRIGGER retain_pin BEFORE DELETE ON pin_state BEGIN SELECT RAISE(IGNORE); END",
-    ).unwrap();
+    host.db.fail_write(Fault::new(Write::Delete, "pin_state"));
     assert_eq!(command(&mut host, 0xbf33, &target), hex("6581"));
     drop(host);
     let mut host = Host::open(&path, Some(identity)).unwrap();
@@ -645,11 +639,7 @@ fn deleting_a_profile_rolls_back_partially_removed_recipients() {
     open_isdr(&mut host);
     // Fail the second recipient after allocating its sequence number.
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER skip_second_notice BEFORE INSERT ON notifications
-         WHEN NEW.seq=2 BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "notifications").field("seq", 2));
     assert_eq!(command(&mut host, 0xbf33, &target), hex("6581"));
     drop(host);
     let mut host = Host::open(&path, Some(identity)).unwrap();
@@ -665,11 +655,11 @@ fn deleting_a_profile_rolls_back_partially_removed_recipients() {
 
 #[test]
 fn failed_reset_markers_cannot_delete_a_profile_on_reopen() {
-    use rusqlite::OptionalExtension;
+    use crate::storage::OptionalRecord;
 
     let path = std::env::temp_dir().join(format!("vesta-reset-marker-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(
         &db,
         OPERATIONAL_PROFILE_1,
@@ -680,24 +670,23 @@ fn failed_reset_markers_cannot_delete_a_profile_on_reopen() {
     drop(db);
 
     let reset = |host: &mut Host| command(host, 0xbf34, &[0x82, 2, 7, 0x80]);
-    for op in ["INSERT", "DELETE"] {
+    for op in [Write::Insert, Write::Delete] {
         let mut host = Host::open(&path, None).unwrap();
         open_isdr(&mut host);
         assert_eq!(host.card.profiles().len(), 1);
-        host.db.execute_batch(&format!(
-            "CREATE TRIGGER skip_marker BEFORE {op} ON pending_memory_reset BEGIN SELECT RAISE(IGNORE); END;"
-        )).unwrap();
+        host.db
+            .fail_write_across_reopen(Fault::new(op, "pending_memory_reset"));
         assert_eq!(reset(&mut host), hex("6581"));
         drop(host);
-        let db = Connection::open(&path).unwrap();
+        let db = Store::open(&path).unwrap();
         let marker: Option<u8> = db
-            .query_row("SELECT mask FROM pending_memory_reset", [], |row| {
+            .query_row(card_records::PENDING_MEMORY_RESET_MASK, [], |row| {
                 row.get(0)
             })
             .optional()
             .unwrap();
-        assert_eq!(marker, (op == "DELETE").then_some(0));
-        db.execute_batch("DROP TRIGGER skip_marker").unwrap();
+        assert_eq!(marker, (op == Write::Delete).then_some(0));
+        db.clear_fault();
     }
     let mut host = Host::open(&path, None).unwrap();
     open_isdr(&mut host);
@@ -740,15 +729,16 @@ fn memory_reset_recovers_after_process_loss_and_cancels_on_storage_error() {
         },
     )
     .unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, package, 2, false, &vesta_card::FIRST_ISDP_AID);
+    db.execute(card_records::SET_CONFIGURED_DP_ADDRESS, [[2u8; 20]])
+        .unwrap();
     db.execute(
-        "UPDATE configured_dp SET address='user.example',allowed_ci=? WHERE slot=1",
-        [[2u8; 20]],
+        fixture_records::SUBSCRIBE_PROFILES,
+        fields![16, "mno.example"],
     )
     .unwrap();
-    db.execute_batch("INSERT INTO subscriptions SELECT iccid,16,'mno.example' FROM profiles;
-        CREATE TRIGGER refuse_delete BEFORE DELETE ON profiles BEGIN SELECT RAISE(ABORT,'storage error'); END;").unwrap();
+    db.fail_write_across_reopen(Fault::new(Write::Delete, "profiles"));
     bind_download_signers(&db, identity);
     drop(db);
     let mut host = Host::open(&path, Some(identity)).unwrap();
@@ -777,15 +767,15 @@ fn memory_reset_recovers_after_process_loss_and_cancels_on_storage_error() {
     assert_eq!(host.card.addresses.allowed_ci(), Some(&[2; 20]));
     assert_eq!(
         host.db
-            .query_row("SELECT count(*) FROM notifications", [], |r| r
+            .query_row(card_records::COUNT_NOTIFICATIONS, [], |r| r
                 .get::<_, u32>(0))
             .unwrap(),
         0
     );
-    host.db.execute_batch("DROP TRIGGER refuse_delete").unwrap();
+    host.db.clear_fault();
     drop(host);
     assert_eq!(interrupt().code(), Some(73));
-    let staged = Connection::open(&path).unwrap();
+    let staged = Store::open(&path).unwrap();
     drop(staged);
     let iccid = wire_iccid(&profile_image(package).unwrap());
     let expected_metadata = der::wrap(
@@ -806,18 +796,16 @@ fn memory_reset_recovers_after_process_loss_and_cancels_on_storage_error() {
         assert_eq!(host.card.addresses.allowed_ci(), Some(&[1; 20]));
         assert_eq!(
             host.db
-                .query_row("SELECT count(*) FROM notifications", [], |r| r
+                .query_row(card_records::COUNT_NOTIFICATIONS, [], |r| r
                     .get::<_, u32>(0))
                 .unwrap(),
             1
         );
         let notice: Vec<u8> = host
             .db
-            .query_row(
-                "SELECT result FROM notifications WHERE seq=1 AND event=16",
-                [],
-                |r| r.get(0),
-            )
+            .query_row(card_records::NOTIFICATIONS_RESULT_BY_SEQ_EVENT, [], |r| {
+                r.get(0)
+            })
             .unwrap();
         let mut fields = der::single(&notice, 0x30).unwrap();
         let metadata = der::next(&mut fields, 0xbf2f).unwrap().raw;
@@ -851,7 +839,7 @@ fn memory_reset_recovers_each_mep_layout() {
             },
         )
         .unwrap();
-        let db = Connection::open(&path).unwrap();
+        let db = Store::open(&path).unwrap();
         insert_profile(
             &db,
             OPERATIONAL_PROFILE_1,
@@ -859,12 +847,9 @@ fn memory_reset_recovers_each_mep_layout() {
             false,
             &vesta_card::FIRST_ISDP_AID,
         );
-        db.execute("UPDATE profiles SET esim_port=1", []).unwrap();
-        let version = || {
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
-                .unwrap()
-        };
-        assert_eq!(version(), crate::storage::schema::VERSION);
+        db.execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [1])
+            .unwrap();
+        drop(db);
         let mut host = Host::open(&path, None).unwrap();
         assert_eq!(host.card.profiles()[0].assigned_port(), Some(1));
         // MEP-B permits port 1 to be the Command Port. A1/A2 have a dedicated ISD-R.
@@ -877,13 +862,10 @@ fn memory_reset_recovers_each_mep_layout() {
             })
             .is_err());
         drop(host);
-        assert_eq!(version(), crate::storage::schema::VERSION);
         let host = Host::open(&path, None).unwrap();
         assert!(host.card.profiles().is_empty());
         assert_eq!(host.card.current_port(), 0);
-        assert_eq!(version(), crate::storage::schema::VERSION);
         drop(host);
-        drop(db);
         std::fs::remove_file(path).unwrap();
     }
 }
@@ -895,7 +877,7 @@ fn refresh_state_change_closes_every_supplementary_channel_and_persists_the_swit
     let path = std::env::temp_dir().join(format!("vesta-cat-complete-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let aid = vesta_card::isdp_aid(0x16).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, false, &aid);
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -1081,7 +1063,7 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
         },
     )
     .unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     let next = vesta_card::isdp_aid(0x12).unwrap();
     let old = with_iccid_suffix(&fixture, 0x58);
     let new = with_iccid_suffix(&fixture, 0x66);
@@ -1091,15 +1073,12 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
     let old_id = wire_iccid(&profile_image(&old).unwrap());
     let new_id = wire_iccid(&profile_image(&new).unwrap());
     db.execute(
-        "UPDATE profiles SET esim_port=1 WHERE iccid=?",
+        profile_records::SET_PROFILES_ESIM_PORT_BY_ICCID,
         [old_id.as_slice()],
     )
     .unwrap();
-    db.execute(
-        "INSERT INTO subscriptions SELECT iccid,96,'mep.test' FROM profiles",
-        [],
-    )
-    .unwrap();
+    db.execute(fixture_records::SUBSCRIBE_PROFILES, fields![96, "mep.test"])
+        .unwrap();
     bind_download_signers(&db, identity);
     drop(db);
 
@@ -1128,7 +1107,7 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
         );
         assert_eq!(
             host.db
-                .query_row("SELECT count(*) FROM notifications", [], |r| r
+                .query_row(card_records::COUNT_NOTIFICATIONS, [], |r| r
                     .get::<_, u32>(0))
                 .unwrap(),
             0
@@ -1150,11 +1129,7 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
     let mut failed_commit = Host::open(&path, Some(identity)).unwrap();
     failed_commit
         .db
-        .execute_batch(
-            "CREATE TEMP TRIGGER skip_refresh BEFORE UPDATE OF pending_iccid ON card_ports
-         BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Update, "card_ports").changed("pending_iccid"));
     assert!(failed_commit.power_on().is_empty());
     drop(failed_commit);
     let mut recovered = Host::open(&path, Some(identity)).unwrap();
@@ -1180,8 +1155,7 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
     assert!(!recovered.power_on().is_empty());
     let queued: Vec<(u8, Vec<u8>)> = recovered
         .db
-        .prepare("SELECT event,metadata FROM notifications ORDER BY seq")
-        .unwrap()
+        .request(card_records::READ_NOTIFICATIONS)
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()
         .collect::<Result<_, _>>()
@@ -1214,7 +1188,7 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
         },
     )
     .unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     let old = with_iccid_suffix(&fixture, 0x58);
     let new = with_iccid_suffix(&fixture, 0x66);
     let old_id = wire_iccid(&profile_image(&old).unwrap());
@@ -1223,11 +1197,11 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
     insert_profile(&db, &fixture, 2, true, &vesta_card::FIRST_ISDP_AID);
     insert_profile(&db, &old, 2, false, &vesta_card::isdp_aid(0x11).unwrap());
     insert_profile(&db, &new, 2, false, &vesta_card::isdp_aid(0x12).unwrap());
-    db.execute("UPDATE profiles SET esim_port=1 WHERE iccid=?", [old_id])
+    db.execute(profile_records::SET_PROFILES_ESIM_PORT_BY_ICCID, [old_id])
         .unwrap();
     db.execute(
-        "INSERT INTO subscriptions SELECT iccid,126,'rpm.example' FROM profiles",
-        [],
+        fixture_records::SUBSCRIBE_PROFILES,
+        fields![126, "rpm.example"],
     )
     .unwrap();
     bind_download_signers(&db, identity);
@@ -1242,9 +1216,7 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
     let mut host = Host::open(&path, Some(identity)).unwrap();
     host.card.select_port(1).unwrap();
     host.card.restore_rpm_switch(Some(plan)).unwrap();
-    host.db.execute_batch(
-        "CREATE TEMP TRIGGER skip_plan BEFORE INSERT ON rpm_pending BEGIN SELECT RAISE(IGNORE); END",
-    ).unwrap();
+    host.db.fail_write(Fault::new(Write::Insert, "rpm_pending"));
     {
         let tx = host.db.transaction().unwrap();
         assert!(crate::storage::sync(
@@ -1255,7 +1227,7 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
         )
         .is_err());
     }
-    host.db.execute_batch("DROP TRIGGER skip_plan").unwrap();
+    host.db.clear_fault();
     let tx = host.db.transaction().unwrap();
     crate::storage::sync(
         &host.card,
@@ -1266,26 +1238,19 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
     .unwrap();
     tx.commit().unwrap();
     host.db
-        .execute_batch(
-            "CREATE TRIGGER fail_mid_switch BEFORE INSERT ON notifications WHEN NEW.event=2
-        BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write_across_reopen(Fault::new(Write::Insert, "notifications").field("event", 2));
     drop(host);
 
     let mut failed = Host::open(&path, Some(identity)).unwrap();
     assert!(failed.power_on().is_empty());
-    let count_notifications = |db: &Connection| {
-        db.query_row("SELECT count(*) FROM notifications", [], |r| {
+    let count_notifications = |db: &Store| {
+        db.query_row(card_records::COUNT_NOTIFICATIONS, [], |r| {
             r.get::<_, usize>(0)
         })
         .unwrap()
     };
     assert_eq!(count_notifications(&failed.db), 0);
-    failed
-        .db
-        .execute_batch("DROP TRIGGER fail_mid_switch")
-        .unwrap();
+    failed.db.clear_fault();
     drop(failed);
 
     let mut host = Host::open(&path, Some(identity)).unwrap();
@@ -1297,9 +1262,7 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
             .pending_rpm,
         Some(plan)
     );
-    host.db.execute_batch(
-        "CREATE TEMP TRIGGER keep_plan BEFORE DELETE ON rpm_pending BEGIN SELECT RAISE(IGNORE); END",
-    ).unwrap();
+    host.db.fail_write(Fault::new(Write::Delete, "rpm_pending"));
     assert!(host.power_on().is_empty());
     assert_eq!(count_notifications(&host.db), 0);
     drop(host);
@@ -1321,11 +1284,10 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
         .all(|p| p.wire_iccid() != old_id));
     let events = host
         .db
-        .prepare("SELECT event,metadata FROM notifications ORDER BY seq")
-        .unwrap()
+        .request(card_records::READ_NOTIFICATIONS)
         .query_map([], |r| Ok((r.get::<_, u8>(0)?, r.get::<_, Vec<u8>>(1)?)))
         .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
+        .collect::<crate::storage::Result<Vec<_>>>()
         .unwrap();
     assert_eq!(events.len(), 3);
     for ((event, meta), (expected, id)) in
@@ -1389,8 +1351,8 @@ fn enterprise_reference_transfer_is_atomic_and_survives_reopen() {
     .concat();
     host.db
         .execute(
-            "INSERT INTO profile_rpm_configuration VALUES(?,?)",
-            params![second, permissions],
+            profile_records::INSERT_PROFILE_RPM_CONFIGURATION,
+            fields![second, permissions],
         )
         .unwrap();
     drop(host);
@@ -1420,20 +1382,17 @@ fn enterprise_reference_transfer_is_atomic_and_survives_reopen() {
             .unwrap();
         assert_reference(&host, second);
         if fail {
-            host.db
-                .execute_batch(
-                    "CREATE TRIGGER fail_promote BEFORE UPDATE ON profile_enterprise_configuration
-                WHEN NEW.iccid=(SELECT iccid FROM profiles ORDER BY rowid DESC LIMIT 1)
-                BEGIN SELECT RAISE(ABORT,'simulated promotion write failure'); END;",
-                )
-                .unwrap();
+            host.db.fail_write_across_reopen(
+                Fault::new(Write::Update, "profile_enterprise_configuration")
+                    .field("iccid", second),
+            );
         }
         let tx = host.db.transaction().unwrap();
         let result = crate::storage::sync(&host.card, &tx, &[], None);
         if fail {
             assert!(result.is_err());
             tx.rollback().unwrap();
-            host.db.execute_batch("DROP TRIGGER fail_promote").unwrap();
+            host.db.clear_fault();
         } else {
             result.unwrap();
             tx.commit().unwrap();
@@ -1446,10 +1405,10 @@ fn enterprise_reference_transfer_is_atomic_and_survives_reopen() {
             .rpm_update_metadata(&second, &manager, &[0; 20], &wrap(0x5c, &[0xbd]))
             .unwrap();
         if skip_delete {
-            host.db.execute_batch(
-                "CREATE TEMP TRIGGER skip_enterprise_delete BEFORE DELETE ON profile_enterprise_configuration
-                 BEGIN SELECT RAISE(IGNORE); END;",
-            ).unwrap();
+            host.db.fail_write(Fault::new(
+                Write::Delete,
+                "profile_enterprise_configuration",
+            ));
         }
         let tx = host.db.transaction().unwrap();
         let result = crate::storage::sync(&host.card, &tx, &[], None);
@@ -1490,8 +1449,8 @@ fn vendor_metadata_capacity_survives_update_and_reopen() {
     let permission = [wrap(0xa0, &wrap(0x30, &entry)), wrap(0x83, &[42, 3])].concat();
     host.db
         .execute(
-            "INSERT OR REPLACE INTO profile_rpm_configuration VALUES(?,?)",
-            params![id, permission],
+            profile_records::SAVE_PROFILE_RPM_CONFIGURATION,
+            fields![id, permission],
         )
         .unwrap();
     drop(host);
@@ -1534,22 +1493,23 @@ fn vendor_metadata_capacity_survives_update_and_reopen() {
 #[test]
 fn cold_open_rejects_invalid_rpm_delete_flags_before_replaying_a_switch() {
     let path = database_with_upp("rpm-flag", OPERATIONAL_PROFILE_1, None);
-    let db = Connection::open(&path).unwrap();
-    db.pragma_update(None, "ignore_check_constraints", true)
+    let open_fixture = || {
+        let store = Store::open(&path).unwrap();
+        store.allow_invalid_fixture();
+        store
+    };
+    open_fixture()
+        .execute(card_records::INSERT_RPM_PENDING, [])
         .unwrap();
-    db.execute(
-        "INSERT INTO rpm_pending(port,disable_iccid,delete_disabled)
-         SELECT esim_port,iccid,0 FROM profiles",
-        [],
-    )
-    .unwrap();
     let host = Host::open(&path, None).unwrap();
+    host.db.allow_invalid_fixture();
     let enabled = crate::storage::enabled_profiles(&host.card);
     for invalid in [-1, 2] {
-        db.execute("UPDATE rpm_pending SET delete_disabled=?", [invalid])
+        host.db
+            .execute(card_records::SET_RPM_PENDING_DELETE_DISABLED, [invalid])
             .unwrap();
         // A writer must not silently normalize corruption after opening the card.
-        let tx = db.unchecked_transaction().unwrap();
+        let tx = host.db.transaction().unwrap();
         assert!(
             matches!(crate::storage::sync(&host.card, &tx, &enabled, None), Err(e)
             if e.to_string() == "invalid stored RPM delete flag")
@@ -1558,33 +1518,36 @@ fn cold_open_rejects_invalid_rpm_delete_flags_before_replaying_a_switch() {
     }
     drop(host);
     for invalid in [-1, 2] {
-        db.execute("UPDATE rpm_pending SET delete_disabled=?", [invalid])
+        open_fixture()
+            .execute(card_records::SET_RPM_PENDING_DELETE_DISABLED, [invalid])
             .unwrap();
         assert!(matches!(Host::open(&path, None), Err(e)
-            if e.to_string() == "invalid stored RPM delete flag"));
-        let stored: i64 = db
-            .query_one("SELECT delete_disabled FROM rpm_pending", [], |r| r.get(0))
+            if e.to_string().contains("rpm_pending")));
+        let stored: i64 = open_fixture()
+            .query_one(card_records::RPM_PENDING_DELETE_DISABLED, [], |r| r.get(0))
             .unwrap();
         assert_eq!(stored, invalid);
     }
     for delete in [false, true] {
-        db.execute("UPDATE rpm_pending SET delete_disabled=?", [delete])
+        open_fixture()
+            .execute(card_records::SET_RPM_PENDING_DELETE_DISABLED, [delete])
             .unwrap();
         let host = Host::open(&path, None).unwrap();
         let pending = host.card.port_states().next().unwrap().pending_rpm.unwrap();
         assert_eq!(pending.delete, delete);
         assert_eq!(pending.disable, Some(host.card.profiles()[0].wire_iccid()));
     }
-    drop(db);
     std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn cold_open_rejects_invalid_memory_reset_markers_without_deleting_profiles() {
     let path = database_with_upp("reset-mask", OPERATIONAL_PROFILE_1, None);
-    let db = Connection::open(&path).unwrap();
-    db.pragma_update(None, "ignore_check_constraints", true)
-        .unwrap();
+    let open_fixture = || {
+        let store = Store::open(&path).unwrap();
+        store.allow_invalid_fixture();
+        store
+    };
     // An operational Profile must not be deleted if any reserved bit is set.
     for marker in [
         (1, 0, 0x81),
@@ -1596,37 +1559,36 @@ fn cold_open_rejects_invalid_memory_reset_markers_without_deleting_profiles() {
         (2, 0, 0x80),
         (1, 1, 0x80),
     ] {
-        db.execute(
-            "INSERT INTO pending_memory_reset(slot,port,mask) VALUES(?,?,?)",
-            marker,
-        )
-        .unwrap();
+        open_fixture()
+            .execute(
+                card_records::INSERT_PENDING_MEMORY_RESET_BY_SLOT_PORT_MASK,
+                [marker.0, marker.1, marker.2],
+            )
+            .unwrap();
         assert!(matches!(Host::open(&path, None), Err(e)
             if e.to_string() == "invalid stored memory reset marker"));
-        let stored: (i32, i32, i32) = db
-            .query_one("SELECT slot,port,mask FROM pending_memory_reset", [], |r| {
+        let stored: (i32, i32, i32) = open_fixture()
+            .query_one(card_records::READ_PENDING_MEMORY_RESET_BY_ALL, [], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .unwrap();
         assert_eq!(stored, marker);
-        let count: usize = db
-            .query_one("SELECT count(*) FROM profiles", [], |r| r.get(0))
+        let count: usize = open_fixture()
+            .query_one(profile_records::COUNT_PROFILES, [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1);
-        db.execute("DELETE FROM pending_memory_reset", []).unwrap();
+        open_fixture()
+            .execute(card_records::REMOVE_PENDING_MEMORY_RESET_BY_ALL, [])
+            .unwrap();
     }
-    // SQLite INTEGER affinity can still store a fractional value. Bitwise
-    // operations alone would truncate it to the valid destructive mask 128.
-    db.execute("INSERT INTO pending_memory_reset VALUES(1,0,128.5)", [])
-        .unwrap();
-    assert!(matches!(Host::open(&path, None), Err(e)
-        if e.to_string() == "invalid stored memory reset marker"));
-    db.execute("DELETE FROM pending_memory_reset", []).unwrap();
     // Shared format, including the two options added in SGP.22 v3.
-    db.execute("INSERT INTO pending_memory_reset VALUES(1,0,248)", [])
+    open_fixture()
+        .execute(
+            card_records::INSERT_PENDING_MEMORY_RESET_BY_SLOT_PORT_MASK,
+            [1, 0, 248],
+        )
         .unwrap();
     assert!(Host::open(&path, None).unwrap().card.profiles().is_empty());
-    drop(db);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -1634,32 +1596,37 @@ fn cold_open_rejects_invalid_memory_reset_markers_without_deleting_profiles() {
 fn cold_open_validates_switch_and_termination_markers_on_each_port() {
     let package = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.4.5-v2.der");
     let path = database_with_upp("port-markers", package, Some((1, MepMode::B)));
-    let db = Connection::open(&path).unwrap();
+    let open_fixture = || {
+        let store = Store::open(&path).unwrap();
+        store.allow_invalid_fixture();
+        store
+    };
     let id = wire_iccid(&profile_image(package).unwrap());
     // Exercise recovery independently of the constraints on writes.
-    db.pragma_update(None, "ignore_check_constraints", true)
-        .unwrap();
     for port in 0..=1 {
-        let update = "UPDATE card_ports SET pending_iccid=?1,pending_enable=?2 WHERE port=?3";
-        db.execute("UPDATE profiles SET esim_port=NULL", [])
+        let update = card_records::SET_CARD_PORTS_PENDING_ICCID;
+        open_fixture()
+            .execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [None::<i64>])
             .unwrap();
         // A disabled target makes a mistakenly normalized nonzero enable flag
         // look valid to the card's higher-level switch-state checks.
         for (target, action) in [(Some(id), Some(2)), (Some(id), None), (None, Some(0))] {
-            db.execute(update, params![target, action, port]).unwrap();
+            open_fixture()
+                .execute(update, fields![target, action, port])
+                .unwrap();
             let error = Host::open(&path, None).err().expect("invalid port marker");
-            assert_eq!(
-                error.to_string(),
-                format!("invalid pending REFRESH state on port {port}")
-            );
+            assert_eq!(error.to_string(), "invalid card_ports record");
         }
 
         for enable in [true, false] {
             if !enable {
-                db.execute("UPDATE profiles SET esim_port=?", [port])
+                open_fixture()
+                    .execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [port])
                     .unwrap();
             }
-            db.execute(update, params![id, enable, port]).unwrap();
+            open_fixture()
+                .execute(update, fields![id, enable, port])
+                .unwrap();
             let host = Host::open(&path, None).unwrap();
             let state = host
                 .card
@@ -1668,7 +1635,8 @@ fn cold_open_validates_switch_and_termination_markers_on_each_port() {
                 .unwrap();
             assert_eq!(state.pending_refresh, Some((id, enable)));
         }
-        db.execute("UPDATE card_ports SET terminated=1 WHERE port=?", [port])
+        open_fixture()
+            .execute(card_records::SET_CARD_PORTS_TERMINATED, [port])
             .unwrap();
         let error = Host::open(&path, None)
             .err()
@@ -1677,21 +1645,31 @@ fn cold_open_validates_switch_and_termination_markers_on_each_port() {
             error.to_string(),
             format!("pending REFRESH on terminated port {port}")
         );
-        db.execute("UPDATE card_ports SET terminated=0 WHERE port=?", [port])
+        open_fixture()
+            .execute(card_records::SET_CARD_PORTS_TERMINATED_BY_PORT, [port])
             .unwrap();
-        db.execute(
-            update,
-            params![Option::<Vec<u8>>::None, Option::<bool>::None, port],
-        )
-        .unwrap();
+        open_fixture()
+            .execute(
+                update,
+                fields![Option::<Vec<u8>>::None, Option::<bool>::None, port],
+            )
+            .unwrap();
     }
-    db.execute("UPDATE card_ports SET terminated=-1 WHERE port=1", [])
+    open_fixture()
+        .execute(
+            card_records::SET_CARD_PORTS_TERMINATED_BY_PORT_VARIANT_2,
+            [],
+        )
         .unwrap();
     let error = Host::open(&path, None)
         .err()
         .expect("invalid termination flag");
-    assert_eq!(error.to_string(), "invalid termination state on port 1");
-    db.execute("UPDATE card_ports SET terminated=1 WHERE port=1", [])
+    assert_eq!(error.to_string(), "invalid card_ports record");
+    open_fixture()
+        .execute(
+            card_records::SET_CARD_PORTS_TERMINATED_BY_PORT_VARIANT_3,
+            [],
+        )
         .unwrap();
     let host = Host::open(&path, None).unwrap();
     assert!(
@@ -1702,7 +1680,6 @@ fn cold_open_validates_switch_and_termination_markers_on_each_port() {
             .terminated
     );
     drop(host);
-    drop(db);
     std::fs::remove_file(path).unwrap();
 }
 

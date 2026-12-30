@@ -7,8 +7,9 @@ use super::{
 };
 use crate::cli::{parse_hex_octets, parse_iccid};
 use crate::runtime::Host;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::{fields, OptionalRecord, Store};
 use crate::{der::Result, Error};
-use rusqlite::{params, Connection, OptionalExtension};
 use std::{fs::File, io::Read, path::Path};
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
@@ -21,7 +22,7 @@ pub(crate) fn provision(
 ) -> std::result::Result<(), Error> {
     let iccid = parse_iccid(digits)?;
     let aid = parse_hex_octets(aid)?;
-    let mut host = Host::open(db, None)?;
+    let host = Host::open(db, None)?;
     let profile = super::csim::installed_csim(&host, &iccid, &aid)?;
     let mut fields = Zeroizing::new(Vec::with_capacity(39));
     File::open(input)?.take(39).read_to_end(&mut fields)?;
@@ -39,9 +40,8 @@ pub(crate) fn provision(
     }
     let tx = host.db.transaction()?;
     let inserted = tx.execute(
-        "INSERT INTO csim_wlan(iccid,aid,k,opc,sqn) VALUES(?,?,?,?,?)
-         ON CONFLICT(iccid,aid) DO NOTHING",
-        params![iccid, aid, k, opc, sqn],
+        credential_records::SAVE_CSIM_WLAN,
+        fields![iccid, aid, k, opc, sqn],
     )?;
     if inserted == 0 {
         return Err("WLAN credentials already personalized for this CSIM".into());
@@ -51,7 +51,7 @@ pub(crate) fn provision(
 }
 
 pub(crate) fn authenticate(
-    db: &Connection,
+    db: &Store,
     profile: &CardProfile,
     aid: &[u8],
     cmd: &[u8],
@@ -64,18 +64,26 @@ pub(crate) fn authenticate(
     let iccid = profile.wire_iccid();
     let factory = db
         .query_row(
-            "SELECT k,opc,sqn FROM csim_wlan WHERE iccid=? AND aid=?",
-            params![iccid, aid],
+            credential_records::READ_CSIM_WLAN,
+            fields![iccid, aid],
             |r| Ok((Milenage::new(r.get(0)?, r.get(1)?), r.get::<_, [u8; 6]>(2)?)),
         )
         .optional()
         .map_err(|_| STORE)?;
     let service = vesta_card::CsimService::Wlan as u8;
-    let generated = db.query_row(
-        "SELECT service_key,wlan_sqn FROM csim_service_key WHERE iccid=? AND aid=? AND service=?",
-        params![iccid, aid, service],
-        |r| Ok((Zeroizing::new(r.get::<_, [u8; 16]>(0)?), r.get::<_, [u8; 6]>(1)?)),
-    ).optional().map_err(|_| STORE)?;
+    let generated = db
+        .query_row(
+            credential_records::READ_CSIM_SERVICE_KEY,
+            fields![iccid, aid, service],
+            |r| {
+                Ok((
+                    Zeroizing::new(r.get::<_, [u8; 16]>(0)?),
+                    r.get::<_, [u8; 6]>(1)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|_| STORE)?;
     let (mut apps, limit) = super::applications(&profile.image).map_err(|_| Sw::DATA)?;
     let (mut milenage, mut last) = match (factory, &generated) {
         (Some(config), _) => config,
@@ -113,13 +121,13 @@ pub(crate) fn authenticate(
     }
     let updated = if let Some(previous) = previous_service_sqn {
         db.execute(
-            "UPDATE csim_service_key SET wlan_sqn=? WHERE iccid=? AND aid=? AND service=? AND wlan_sqn=?",
-            params![sqn, iccid, aid, service, previous],
+            credential_records::SET_CSIM_SERVICE_KEY_WLAN_SQN,
+            fields![sqn, iccid, aid, service, previous],
         )
     } else {
         db.execute(
-            "UPDATE csim_wlan SET sqn=? WHERE iccid=? AND aid=? AND sqn=?",
-            params![sqn, iccid, aid, last],
+            credential_records::SET_CSIM_WLAN_SQN,
+            fields![sqn, iccid, aid, last],
         )
     };
     if updated.map_err(|_| STORE)? != 1 {

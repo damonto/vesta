@@ -1,5 +1,4 @@
 use log::{LevelFilter, Log, Metadata, Record};
-use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::{
     io::{BufWriter, Write},
     time::SystemTime,
@@ -45,34 +44,5 @@ pub(crate) fn init(debug: bool) -> Result<(), crate::Error> {
     } else {
         LevelFilter::Info
     });
-    Ok(())
-}
-
-pub(crate) fn trace_database(db: &mut rusqlite::Connection) -> rusqlite::Result<()> {
-    if log::log_enabled!(log::Level::Trace) {
-        db.trace_v2(
-            TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_PROFILE,
-            Some(|event: TraceEvent<'_>| match event {
-                // SQLite uses SQL comments for trigger invocation and trigger steps.
-                TraceEvent::Stmt(_, sql) if sql.starts_with("--") => {
-                    log::trace!("SQLite {sql}");
-                }
-                TraceEvent::Stmt(stmt, sql) => {
-                    log::trace!(
-                        "SQLite execute {}",
-                        stmt.expanded_sql().as_deref().unwrap_or(sql)
-                    );
-                }
-                TraceEvent::Profile(stmt, duration) => {
-                    log::trace!(
-                        "SQLite finished elapsed_ms={} statement={}",
-                        duration.as_millis(),
-                        stmt.sql()
-                    );
-                }
-                _ => {}
-            }),
-        )?;
-    }
     Ok(())
 }

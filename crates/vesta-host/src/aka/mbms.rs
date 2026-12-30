@@ -1,12 +1,13 @@
 //! UICC-based MBMS key management (TS 31.102 §7.1 and TS 33.246 Annex D).
+use crate::storage::access::credentials as credential_records;
 mod mikey;
 mod records;
 
 use super::{gba, STORE};
 use crate::der::{next, single, wrap, Result};
+use crate::storage::{fields, OptionalRecord, Store};
 use mikey::{Delivery, Ids, Message, ServiceKey};
 use records::{RecordEdit, Records, ServiceSlot, MSK, MUK, NAF};
-use rusqlite::{params, Connection, OptionalExtension};
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
 
@@ -15,23 +16,8 @@ const STALE: Sw = Sw(0x9865);
 const GBABP: u16 = 0x6fd6;
 const UA_PROTOCOL: [u8; 5] = [1, 0, 0, 0, 1]; // TS 33.220 Annex H.3
 
-pub(super) fn init(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS mbms_user (
-         iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE, aid BLOB NOT NULL,
-         idi BLOB NOT NULL, idr BLOB NOT NULL, slot INTEGER NOT NULL, key BLOB NOT NULL CHECK(length(key)=32),
-         stamp INTEGER NOT NULL, PRIMARY KEY(iccid,aid,idi), UNIQUE(iccid,aid,slot)) WITHOUT ROWID;
-         CREATE TABLE IF NOT EXISTS mbms_service (
-         iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE, aid BLOB NOT NULL,
-         domain BLOB NOT NULL CHECK(length(domain)=3), id BLOB NOT NULL CHECK(length(id)=4),
-         slot INTEGER NOT NULL, key BLOB NOT NULL, rand BLOB NOT NULL, lower_seq INTEGER NOT NULL,
-         upper_seq INTEGER NOT NULL, streaming INTEGER NOT NULL, stamp INTEGER,
-         PRIMARY KEY(iccid,aid,domain,id)) WITHOUT ROWID;"
-    )
-}
-
 struct App<'a> {
-    db: &'a Connection,
+    db: &'a Store,
     profile: &'a mut CardProfile,
     aid: &'a [u8],
     iccid: [u8; 10],
@@ -48,7 +34,7 @@ struct StoredService {
 }
 
 pub(crate) fn authenticate(
-    db: &Connection,
+    db: &Store,
     profile: &mut CardProfile,
     aid: &[u8],
     request: &[u8],
@@ -99,7 +85,7 @@ fn newer(stamp: u32, previous: u32) -> Result<()> {
     }
 }
 
-fn written(count: rusqlite::Result<usize>) -> Result<()> {
+fn written(count: crate::storage::Result<usize>) -> Result<()> {
     if count.map_err(|_| STORE)? == 1 {
         Ok(())
     } else {
@@ -115,9 +101,8 @@ impl App<'_> {
     fn stored_service(&self, message: &Message<'_>, index: usize) -> Result<Option<StoredService>> {
         self.db
             .query_row(
-                "SELECT key,rand,lower_seq,upper_seq,streaming,stamp FROM mbms_service
-             WHERE iccid=? AND aid=? AND domain=? AND id=? AND slot=?",
-                params![
+                credential_records::READ_MBMS_SERVICE,
+                fields![
                     self.iccid,
                     self.aid,
                     message.domain,
@@ -143,8 +128,8 @@ impl App<'_> {
         let (record, btid, key) = self
             .db
             .query_row(
-                "SELECT record,btid,internal_key FROM gba_naf WHERE iccid=? AND aid=? AND naf=?",
-                params![self.iccid, self.aid, naf],
+                credential_records::READ_GBA_NAF,
+                fields![self.iccid, self.aid, naf],
                 |r| {
                     Ok((
                         r.get::<_, usize>(0)?,
@@ -184,8 +169,8 @@ impl App<'_> {
         let last = self
             .db
             .query_row(
-                "SELECT idr,key,stamp FROM mbms_user WHERE iccid=? AND aid=? AND idi=?",
-                params![self.iccid, self.aid, ids.initiator],
+                credential_records::READ_MBMS_USER,
+                fields![self.iccid, self.aid, ids.initiator],
                 |r| {
                     Ok((
                         r.get::<_, Vec<u8>>(0)?,
@@ -242,19 +227,25 @@ impl App<'_> {
         }
         self.db
             .execute(
-                "DELETE FROM mbms_user WHERE iccid=? AND aid=? AND slot=? AND idi<>?",
-                params![self.iccid, self.aid, index, ids.initiator],
+                credential_records::REMOVE_MBMS_USER,
+                fields![self.iccid, self.aid, index, ids.initiator],
             )
             .map_err(|_| STORE)?;
         written(self.db.execute(
-            "INSERT INTO mbms_user(iccid,aid,idi,idr,slot,key,stamp) VALUES(?,?,?,?,?,?,?)
-             ON CONFLICT(iccid,aid,idi) DO UPDATE SET idr=excluded.idr,slot=excluded.slot,key=excluded.key,stamp=excluded.stamp",
-            params![self.iccid,self.aid,ids.initiator,ids.responder,index,key.as_slice(),message.timestamp],
+            credential_records::SAVE_MBMS_USER,
+            fields![
+                self.iccid,
+                self.aid,
+                ids.initiator,
+                ids.responder,
+                index,
+                key.as_slice(),
+                message.timestamp
+            ],
         ))?;
         written(self.db.execute(
-            "UPDATE gba_naf SET last_use=(SELECT max(last_use)+1 FROM gba_naf)
-              WHERE iccid=? AND aid=? AND naf=?",
-            params![self.iccid, self.aid, naf],
+            credential_records::SET_GBA_NAF_LAST_USE_BY_NAF_ICCID_AID,
+            fields![self.iccid, self.aid, naf],
         ))?;
         user_edit.apply(self.profile, &self.path)?;
         Ok(receipt)
@@ -299,9 +290,8 @@ impl App<'_> {
         // The record holds only the two most recently delivered *distinct* MSKs.
         self.db
             .execute(
-                "DELETE FROM mbms_service WHERE iccid=? AND aid=? AND slot=?
-              AND (domain<>? OR (id<>? AND id IS NOT ?))",
-                params![
+                credential_records::REMOVE_MBMS_SERVICE,
+                fields![
                     self.iccid,
                     self.aid,
                     index,
@@ -312,12 +302,20 @@ impl App<'_> {
             )
             .map_err(|_| STORE)?;
         written(self.db.execute(
-            "INSERT INTO mbms_service(iccid,aid,domain,id,slot,key,rand,lower_seq,upper_seq,streaming,stamp)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(iccid,aid,domain,id) DO UPDATE SET slot=excluded.slot,
-             key=excluded.key,rand=excluded.rand,lower_seq=excluded.lower_seq,upper_seq=excluded.upper_seq,
-             streaming=excluded.streaming,stamp=excluded.stamp",
-            params![self.iccid,self.aid,message.domain,message.service_id,index,key,random,
-                received.lower,received.upper,streaming,stamp],
+            credential_records::SAVE_MBMS_SERVICE,
+            fields![
+                self.iccid,
+                self.aid,
+                message.domain,
+                message.service_id,
+                index,
+                key,
+                random,
+                received.lower,
+                received.upper,
+                streaming,
+                stamp
+            ],
         ))?;
         edit.apply(self.profile, &self.path)
     }
@@ -349,8 +347,17 @@ impl App<'_> {
         let result = mikey::traffic_key(&plain, stored.streaming)?;
         slot.timestamp = message.timestamp;
         let edit = file.edit(index, &records::service_record(&message.domain, &slots))?;
-        written(self.db.execute("UPDATE mbms_service SET lower_seq=?,stamp=? WHERE iccid=? AND aid=? AND domain=? AND id=?",
-              params![sequence,message.timestamp,self.iccid,self.aid,message.domain,message.service_id]))?;
+        written(self.db.execute(
+            credential_records::SET_MBMS_SERVICE_LOWER_SEQ,
+            fields![
+                sequence,
+                message.timestamp,
+                self.iccid,
+                self.aid,
+                message.domain,
+                message.service_id
+            ],
+        ))?;
         edit.apply(self.profile, &self.path)?;
         Ok(result)
     }
@@ -359,8 +366,12 @@ impl App<'_> {
         let file = self.records(MSK)?;
         let (index, _) = file.group(domain, group)?.ok_or(MISSING)?;
         let edit = file.edit(index, &[])?;
-        self.db.execute("DELETE FROM mbms_service WHERE iccid=? AND aid=? AND domain=? AND substr(id,1,2)=?",
-            params![self.iccid,self.aid,domain,group]).map_err(|_| STORE)?;
+        self.db
+            .execute(
+                credential_records::REMOVE_MBMS_SERVICE_BY_DOMAIN_ID_ICCID_AID,
+                fields![self.iccid, self.aid, domain, group],
+            )
+            .map_err(|_| STORE)?;
         edit.apply(self.profile, &self.path)
     }
 
@@ -375,8 +386,8 @@ impl App<'_> {
         let naf_record: Option<usize> = self
             .db
             .query_row(
-                "SELECT record FROM gba_naf WHERE iccid=? AND aid=? AND naf=?",
-                params![self.iccid, self.aid, naf],
+                credential_records::GBA_NAF_RECORD,
+                fields![self.iccid, self.aid, naf],
                 |r| r.get(0),
             )
             .optional()
@@ -392,8 +403,8 @@ impl App<'_> {
         let rand: Option<[u8; 16]> = self
             .db
             .query_row(
-                "SELECT rand FROM gba_bootstrap WHERE iccid=? AND aid=?",
-                params![self.iccid, self.aid],
+                credential_records::GBA_BOOTSTRAP_RAND,
+                fields![self.iccid, self.aid],
                 |r| r.get(0),
             )
             .optional()
@@ -409,20 +420,20 @@ impl App<'_> {
         });
         self.db
             .execute(
-                "DELETE FROM mbms_user WHERE iccid=? AND aid=? AND idi=?",
-                params![self.iccid, self.aid, ids.initiator],
+                credential_records::REMOVE_MBMS_USER_BY_IDI_ICCID_AID,
+                fields![self.iccid, self.aid, ids.initiator],
             )
             .map_err(|_| STORE)?;
         if naf_record.is_some() {
             written(self.db.execute(
-                "DELETE FROM gba_naf WHERE iccid=? AND aid=? AND naf=?",
-                params![self.iccid, self.aid, naf],
+                credential_records::REMOVE_GBA_NAF_BY_NAF_ICCID_AID,
+                fields![self.iccid, self.aid, naf],
             ))?;
         }
         if remove_bootstrap {
             written(self.db.execute(
-                "DELETE FROM gba_bootstrap WHERE iccid=? AND aid=?",
-                params![self.iccid, self.aid],
+                credential_records::REMOVE_GBA_BOOTSTRAP,
+                fields![self.iccid, self.aid],
             ))?;
             self.profile
                 .image

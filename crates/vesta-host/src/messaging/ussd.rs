@@ -1,6 +1,7 @@
 //! TS 31.115 §6 and Annex A. Assemble protected USSD application-mode strings.
-use crate::backend::sql;
-use rusqlite::{params, Connection};
+use crate::backend::map_storage_error;
+use crate::storage::access::messaging as message_records;
+use crate::storage::{fields, Store};
 use vesta_card::{Card, Result, Sw};
 
 #[derive(Clone, Copy)]
@@ -9,17 +10,8 @@ struct Application<'a> {
     aid: &'a [u8],
 }
 
-pub(crate) const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS scp80_ussd_parts(
-        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL, ref INTEGER NOT NULL CHECK(ref BETWEEN 0 AND 255),
-        total INTEGER NOT NULL CHECK(total BETWEEN 1 AND 255),
-        seq INTEGER NOT NULL CHECK(seq BETWEEN 1 AND total),
-        data BLOB NOT NULL CHECK(length(data) BETWEEN 1 AND 156),
-        received INTEGER NOT NULL, PRIMARY KEY(iccid,aid,ref,seq)) WITHOUT ROWID;";
-
 pub(crate) fn receive(
-    db: &Connection,
+    db: &Store,
     backend: &mut dyn vesta_card::CardBackend,
     card: &mut Card,
     iccid: [u8; 10],
@@ -56,19 +48,17 @@ pub(crate) fn receive(
             return Err(Sw::DATA);
         }
     }
-    let key = params![iccid, aid, reference];
-    sql(db.execute(
-        "DELETE FROM scp80_ussd_parts WHERE iccid=?1 AND aid=?2 AND ref IN
-         (SELECT ref FROM scp80_ussd_parts WHERE iccid=?1 AND aid=?2 GROUP BY ref
-          HAVING max(received) < unixepoch()-86400)",
-        params![iccid, aid],
+    let key = fields![iccid, aid, reference];
+    map_storage_error(db.execute(
+        message_records::REMOVE_SCP80_USSD_PARTS,
+        fields![iccid, aid],
     ))?;
-    let (stored_total, count, previous): (Option<u8>, u8, Option<Vec<u8>>) = sql(db.query_row(
-        "SELECT min(total),count(*),max(CASE WHEN seq=?4 THEN data END) FROM scp80_ussd_parts
-         WHERE iccid=?1 AND aid=?2 AND ref=?3",
-        params![iccid, aid, reference, seq],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ))?;
+    let (stored_total, count, previous): (Option<u8>, u8, Option<Vec<u8>>) =
+        map_storage_error(db.query_row(
+            message_records::READ_SCP80_USSD_PARTS,
+            fields![iccid, aid, reference, seq],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ))?;
     if stored_total.is_some_and(|n| n != total) {
         return Err(Sw::DATA);
     }
@@ -77,19 +67,18 @@ pub(crate) fn receive(
     }
     if count < total - 1 {
         if count == 0 {
-            let groups: usize = sql(db.query_row(
-                "SELECT count(DISTINCT ref) FROM scp80_ussd_parts WHERE iccid=? AND aid=?",
-                params![iccid, aid],
+            let groups: usize = map_storage_error(db.query_row(
+                message_records::COUNT_SCP80_USSD_PARTS,
+                fields![iccid, aid],
                 |row| row.get(0),
             ))?;
             if groups >= 8 {
                 return Err(Sw(0x6a84));
             }
         }
-        let stored = sql(db.execute(
-            "INSERT INTO scp80_ussd_parts(iccid,aid,ref,total,seq,data,received)
-             VALUES(?,?,?,?,?,?,unixepoch())",
-            params![iccid, aid, reference, total, seq, part],
+        let stored = map_storage_error(db.execute(
+            message_records::INSERT_SCP80_USSD_PARTS,
+            fields![iccid, aid, reference, total, seq, part],
         ))?;
         if stored != 1 {
             return Err(Sw(0x6581));
@@ -98,16 +87,13 @@ pub(crate) fn receive(
     }
 
     // Leave the final fragment unstaged so a transient failure can retry it.
-    let mut select = sql(db.prepare(
-        "SELECT data,seq FROM scp80_ussd_parts WHERE iccid=?1 AND aid=?2 AND ref=?3
-         UNION ALL SELECT ?4,?5 ORDER BY seq",
-    ))?;
-    let mut rows = sql(select.query(params![iccid, aid, reference, part, seq]))?;
+    let select = db.request(message_records::READ_SCP80_USSD_PARTS_BY_ALL);
+    let rows = map_storage_error(select.query(fields![iccid, aid, reference, part, seq]))?;
     let mut bytes = Vec::new();
-    while let Some(row) = sql(rows.next())? {
-        bytes.extend(sql(row.get::<_, Vec<u8>>(0))?);
+    for row in rows {
+        bytes.extend(map_storage_error(row.get::<_, Vec<u8>>(0))?);
     }
-    drop(rows);
+
     let result = deliver(
         db,
         backend,
@@ -123,8 +109,8 @@ pub(crate) fn receive(
             Err(Sw::DATA | Sw::LENGTH | Sw::NOT_FOUND | Sw(0x6982) | Sw(0x6a81))
         )
     {
-        let retired = sql(db.execute(
-            "DELETE FROM scp80_ussd_parts WHERE iccid=? AND aid=? AND ref=?",
+        let retired = map_storage_error(db.execute(
+            message_records::REMOVE_SCP80_USSD_PARTS_BY_REF_ICCID_AID,
             key,
         ))?;
         if retired != usize::from(count) {
@@ -135,7 +121,7 @@ pub(crate) fn receive(
 }
 
 fn deliver(
-    db: &Connection,
+    db: &Store,
     backend: &mut dyn vesta_card::CardBackend,
     card: &mut Card,
     application: Application<'_>,
@@ -166,12 +152,16 @@ fn deliver(
     if command.requires_receipt() {
         crate::messaging::ussd_submit::ensure_slot(db, &iccid, aid)?;
     }
-    sql(db.execute_batch("SAVEPOINT toolkit_ussd"))?;
-    let accepted = crate::messaging::sms_pp::accept_command(
-        db, &iccid, domain.aid, minimum, &command, &verified,
-    );
-    let result = (|| {
-        let status = accepted?;
+    let domain_aid = domain.aid.to_vec();
+    let deliver = || {
+        let status = crate::messaging::sms_pp::accept_command(
+            db,
+            &iccid,
+            &domain_aid,
+            minimum,
+            &command,
+            &verified,
+        )?;
         let posted = if status == 0 {
             card.deliver_verified_ussd(tar, &string)?
         } else {
@@ -185,18 +175,14 @@ fn deliver(
             *acknowledgement = 0x6200;
         }
         Ok(reply)
-    })();
-    if result.is_err() {
-        sql(db.execute_batch("ROLLBACK TO toolkit_ussd"))?;
-    }
-    sql(db.execute_batch("RELEASE toolkit_ussd"))?;
-    result
+    };
+    map_storage_error(db.with_savepoint(deliver, Result::is_ok))?
 }
 
 /// TS 31.115 §6: the FACILITY return result carries a single USSD string.
 /// Larger responses are delivered by SEND USSD after an authenticated 0C notice.
 fn deliver_native(
-    db: &Connection,
+    db: &Store,
     backend: &mut dyn vesta_card::CardBackend,
     card: &mut vesta_card::Card,
     application: Application<'_>,
@@ -310,7 +296,7 @@ fn deliver_native(
 /// A direct return result has one PFI octet and at most 159 packet octets.
 /// A longer PoR travels by proactive SEND USSD after the short 0C notice.
 fn response(
-    db: &Connection,
+    db: &Store,
     card: &mut Card,
     application: Application<'_>,
     verified: &crate::scp::scp80::Verified,

@@ -1,5 +1,5 @@
 //! Operator-independent CAP variants with source-defined APDU and recovery oracles.
-//! Tests the Profile runtime, not BPP transport or SQLite recovery.
+//! Tests the Profile runtime, not BPP transport or redb recovery.
 use std::{collections::BTreeMap, path::Path, process::Command};
 use vesta_profile::{
     apdu::tlv, install_with_entropy, restore_with_entropy, ApduTransport, Applet, InstalledProfile,
@@ -134,8 +134,7 @@ fn strip_descriptor(pe: &[u8]) -> Vec<u8> {
 }
 
 fn base_profile() -> Vec<u8> {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new("fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
     let output = Command::new("unzip")
         .arg("-p")
         .arg(archive)

@@ -10,7 +10,6 @@ Choose the archive from [GitHub Releases](https://github.com/damonto/vesta/relea
 | --- | --- | --- |
 | Linux x86_64 / ARM64 | `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` | `.tar.gz` |
 | Windows x64 | `x86_64-pc-windows-msvc` | `.zip` |
-| macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
 
 Vesta uses RustCrypto for software cryptography on all release targets. On Linux, install compatible glibc and GCC runtime libraries. Check the archive’s `BUILD-INFO.txt` for the build environment and dependencies. Token-backed signing additionally requires your PKCS#11 provider.
 
@@ -32,13 +31,13 @@ On Windows use `Get-FileHash -Algorithm SHA256` to compare the downloaded archiv
 .\vesta.exe serve card.db --listen-address 127.0.0.1:3240
 ```
 
-On macOS compare the archive’s `shasum -a 256` digest with the manifest, extract it with `tar -xzf` and run the same `./vesta` commands shown above from the extracted directory. Use a private directory on APFS.
+On Apple Silicon, build Vesta locally and use a private directory on APFS for the card database. [Native desktop builds](development/releases.md#build-a-desktop-release-locally)
 
 Each archive contains the executable, `README.md`, `LICENSE` and `BUILD-INFO.txt`. Leave `serve` running and follow the [reader setup](reader.md) to connect an LPA. Development builds are available for 14 days under artifacts in the [CI workflow](https://github.com/damonto/vesta/actions/workflows/ci.yml), with the checked-out commit SHA in their names.
 
 ## Build from source
 
-For Windows or macOS, see [native desktop builds](development/releases.md#build-a-desktop-release-locally). For cross builds, follow the [Linux cross-compilation guide](development/releases.md#cross-compile-from-linux). A native Linux build requires Rust, Cargo and a C compiler for bundled SQLite. Run the build from the repository root.
+For Windows or macOS, see [native desktop builds](development/releases.md#build-a-desktop-release-locally). For cross builds, follow the [Linux cross-compilation guide](development/releases.md#cross-compile-from-linux). The card database uses redb, a pure Rust dependency. Run the build from the repository root.
 
 ```sh
 cargo build --locked --workspace
@@ -59,6 +58,12 @@ When using a release archive, replace `target/debug/vesta` with `./vesta` in sou
 Use a new database path for `init` and a 32-digit EID. Keep `serve` running. Use your [platform’s USB/IP client](reader.md#attach-the-reader) to list and attach bus ID `1-1`, then query the card through PC/SC. A fresh card has the EID you supplied and an empty profile list.
 
 To try a download, create a card whose EID matches the test certificate and start the reader with a signing identity. The [controlled download walkthrough](design/interoperability.md#controlled-download) covers the card, test server and LPA. The database and anonymous download staging files contain decrypted test profiles. Use a trusted temporary filesystem. Keep it and the identity directory private.
+
+## Card files and upgrades
+
+Each card occupies a private redb file. Stop the reader before copying the file or inspecting it with `vesta database-format card.db`. Both RSP editions use the `vesta.card.redb` family. Opening a card applies any pending named redb repairs. Back up a stopped card before upgrading. An older binary rejects a card with an unfamiliar repair.
+
+**SQLite cards require their original Vesta release.** This release has no SQLite importer or converter. Preserve the old database and its sidecars. To start with redb, run `vesta init` with a fresh path and provision the profiles again.
 
 ## Debug logging
 

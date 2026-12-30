@@ -277,8 +277,7 @@ fn first_three_octet_length_includes_the_complete_der_header_in_the_budget() {
 
 #[test]
 fn staged_and_slice_sources_agree_across_tca_packages() {
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/fixtures/tca");
+    let fixtures = std::path::Path::new("../vesta-testkit/fixtures/tca");
     let mut accepted = 0;
     let mut rejected = 0;
     for entry in fixtures.read_dir().unwrap() {

@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+mod common;
+
+use common::vesta;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -18,7 +21,7 @@ impl Drop for Server {
 }
 
 fn init(path: &Path) {
-    assert!(Command::new(env!("CARGO_BIN_EXE_vesta"))
+    assert!(vesta()
         .arg("init")
         .arg(path)
         .arg("89049032123451234512345678901235")
@@ -76,7 +79,7 @@ fn client_reconnects_with_fresh_channels_and_exits_on_sigterm() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let mut server = Server(
-            Command::new(env!("CARGO_BIN_EXE_vesta"))
+            vesta()
                 .arg("serve")
                 .arg(&path)
                 .args([
@@ -126,7 +129,7 @@ fn initial_connection_failure_exits_instead_of_retrying() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let output = Command::new(env!("CARGO_BIN_EXE_vesta"))
+    let output = vesta()
         .arg("serve")
         .arg(&path)
         .args(["--vpcd", &address.to_string()])

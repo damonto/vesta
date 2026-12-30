@@ -1,74 +1,63 @@
 //! Native MMS transfer reports and notification receiver (ETSI TS 102 223 §§7.6–7.7).
-use crate::{backend::sql, storage::schema::expect_one};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::storage::access::messaging as message_records;
+use crate::storage::{fields, OptionalRecord, Store};
+use crate::{backend::map_storage_error, storage::schema::expect_one};
 use vesta_card::{MmsTransfer, MmsTransferUpdate, Result, Sw};
-
-pub(crate) const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS cat_mms_notifications(
-        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL, complete INTEGER NOT NULL CHECK(complete IN (0,1)),
-        data BLOB NOT NULL CHECK(length(data) BETWEEN 1 AND 65535),
-        PRIMARY KEY(iccid,aid,complete)) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS cat_mms_transfers(
-        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL, path BLOB NOT NULL, identifier BLOB NOT NULL,
-        submission INTEGER NOT NULL CHECK(submission IN (0,1)),
-        complete INTEGER NOT NULL CHECK(complete IN (0,1)),
-        data BLOB NOT NULL CHECK(length(data)<=65535),
-        PRIMARY KEY(iccid,aid,path,identifier,submission,complete)) WITHOUT ROWID;";
 
 /// ENVELOPE carries no sequence number. Append in arrival order and publish
 /// only after Last Envelope, in the same host transaction as its acknowledgement.
 pub(crate) fn receive(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     aid: &[u8],
     fragment: &[u8],
     last: bool,
 ) -> Result<()> {
-    let pending: Option<Vec<u8>> = sql(db
-        .query_row(
-            "SELECT data FROM cat_mms_notifications WHERE iccid=? AND aid=? AND complete=0",
-            params![iccid, aid],
+    let pending: Option<Vec<u8>> = map_storage_error(
+        db.query_row(
+            message_records::CAT_MMS_NOTIFICATIONS_DATA,
+            fields![iccid, aid],
             |row| row.get(0),
         )
-        .optional())?;
+        .optional(),
+    )?;
     let had_pending = pending.is_some();
     let mut data = pending.unwrap_or_default();
     let oversized = data.len() + fragment.len() > usize::from(u16::MAX);
     if had_pending && (last || oversized) {
         // No message identifier is available to resynchronize an oversized chain.
         // Retire the pending message in the same transaction as publication.
-        sql(db
-            .execute(
-                "DELETE FROM cat_mms_notifications WHERE iccid=? AND aid=? AND complete=0",
-                params![iccid, aid],
+        map_storage_error(
+            db.execute(
+                message_records::REMOVE_CAT_MMS_NOTIFICATIONS,
+                fields![iccid, aid],
             )
-            .and_then(expect_one))?;
+            .and_then(expect_one),
+        )?;
     }
     if oversized {
         return Err(Sw(0x6f00));
     }
     data.extend_from_slice(fragment);
-    sql(db
-        .execute(
-            "INSERT INTO cat_mms_notifications(iccid,aid,complete,data) VALUES(?,?,?,?)
-         ON CONFLICT(iccid,aid,complete) DO UPDATE SET data=excluded.data",
-            params![iccid, aid, last, data],
+    map_storage_error(
+        db.execute(
+            message_records::SAVE_CAT_MMS_NOTIFICATIONS,
+            fields![iccid, aid, last, data],
         )
-        .and_then(expect_one))?;
+        .and_then(expect_one),
+    )?;
     Ok(())
 }
 
 /// Keep up to eight outstanding requests and the latest completed report for each USIM.
 pub(crate) fn update_transfer(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     aid: &[u8],
     transfer: MmsTransfer<'_>,
     update: MmsTransferUpdate<'_>,
 ) -> Result<()> {
-    let key = params![
+    let key = fields![
         iccid,
         aid,
         transfer.path,
@@ -77,64 +66,58 @@ pub(crate) fn update_transfer(
     ];
     match update {
         MmsTransferUpdate::Requested => {
-            let outstanding: usize = sql(db.query_row(
-                "SELECT count(*) FROM cat_mms_transfers WHERE iccid=? AND aid=? AND complete=0",
-                params![iccid, aid],
+            let outstanding: usize = map_storage_error(db.query_row(
+                message_records::COUNT_CAT_MMS_TRANSFERS,
+                fields![iccid, aid],
                 |r| r.get(0),
             ))?;
             if outstanding >= 8 {
                 return Err(Sw(0x6a84));
             }
-            let changed = sql(db.execute(
-                "INSERT INTO cat_mms_transfers VALUES(?1,?2,?3,?4,?5,0,x'')
-                 ON CONFLICT DO NOTHING",
-                key,
-            ))?;
+            let changed =
+                map_storage_error(db.execute(message_records::SAVE_CAT_MMS_TRANSFERS, key))?;
             if changed == 0 {
                 return Err(Sw::CONDITIONS);
             }
         }
         MmsTransferUpdate::Report { fragment, last } => {
-            let length: usize = sql(db
-                .query_row(
-                    "SELECT length(data) FROM cat_mms_transfers WHERE iccid=? AND aid=? AND path=?
-                 AND identifier=? AND submission=? AND complete=0",
+            let length: usize = map_storage_error(
+                db.query_row(
+                    message_records::UPDATE_TRANSFER_CAT_MMS_TRANSFERS,
                     key,
                     |r| r.get(0),
                 )
-                .optional())?
+                .optional(),
+            )?
             .ok_or(Sw::CONDITIONS)?;
             if length + fragment.len() > usize::from(u16::MAX) {
-                sql(db
-                    .execute(
-                        "DELETE FROM cat_mms_transfers WHERE iccid=? AND aid=? AND path=?
-                     AND identifier=? AND submission=? AND complete=0",
-                        key,
-                    )
-                    .and_then(expect_one))?;
+                map_storage_error(
+                    db.execute(message_records::REMOVE_CAT_MMS_TRANSFERS, key)
+                        .and_then(expect_one),
+                )?;
                 return Err(Sw(0x6f00));
             }
             if last {
-                sql(db.execute(
-                    "DELETE FROM cat_mms_transfers WHERE iccid=? AND aid=? AND complete=1",
-                    params![iccid, aid],
+                map_storage_error(db.execute(
+                    message_records::REMOVE_CAT_MMS_TRANSFERS_BY_COMPLETE_ICCID_AID,
+                    fields![iccid, aid],
                 ))?;
             }
-            sql(db.execute(
-                "UPDATE cat_mms_transfers SET data=CAST(data || ?6 AS BLOB),complete=?7
-                 WHERE iccid=?1 AND aid=?2 AND path=?3 AND identifier=?4 AND submission=?5 AND complete=0
-                   AND (?7=0 OR NOT EXISTS(SELECT 1 FROM cat_mms_transfers
-                                           WHERE iccid=?1 AND aid=?2 AND complete=1))",
-                params![
-                    iccid,
-                    aid,
-                    transfer.path,
-                    transfer.identifier,
-                    transfer.submission,
-                    fragment,
-                    last
-                ],
-            ).and_then(expect_one))?;
+            map_storage_error(
+                db.execute(
+                    message_records::SET_CAT_MMS_TRANSFERS_DATA,
+                    fields![
+                        iccid,
+                        aid,
+                        transfer.path,
+                        transfer.identifier,
+                        transfer.submission,
+                        fragment,
+                        last
+                    ],
+                )
+                .and_then(expect_one),
+            )?;
         }
     }
     Ok(())
@@ -143,28 +126,26 @@ pub(crate) fn update_transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::access::fixtures as fixture_records;
+    use crate::storage::access::messaging as message_records;
+    use crate::storage::access::profiles as profile_records;
+    use crate::storage::testing::{Fault, Write};
 
-    fn initialise(db: &mut Connection) {
+    fn initialise(db: &mut Store) {
         let tx = db.transaction().unwrap();
-        tx.execute_batch(SCHEMA).unwrap();
+
         tx.commit().unwrap();
     }
 
     #[test]
     fn resume_pending_transfers() {
-        let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "PRAGMA foreign_keys=ON;
-             CREATE TABLE profiles(iccid BLOB PRIMARY KEY);
-             INSERT INTO profiles VALUES(zeroblob(10));
-             ",
-        )
-        .unwrap();
+        let mut db = Store::in_memory().unwrap();
+        db.seed_profile(&[0; 10], &[0; 10]);
         initialise(&mut db);
-        db.execute_batch("             INSERT INTO cat_mms_transfers VALUES(zeroblob(10),x'01',x'3f007fff',x'',0,1,x'01');
-             INSERT INTO cat_mms_transfers VALUES(zeroblob(10),x'01',x'3f007fff',x'',1,0,x'02');",
-        )
-        .unwrap();
+        db.execute(fixture_records::INSERT_CAT_MMS_TRANSFERS, [])
+            .unwrap();
+        db.execute(fixture_records::INSERT_CAT_MMS_TRANSFERS_BY_ALL, [])
+            .unwrap();
         initialise(&mut db);
         let request = MmsTransfer {
             submission: false,
@@ -174,8 +155,7 @@ mod tests {
         update_transfer(&db, &[0; 10], &[1], request, MmsTransferUpdate::Requested).unwrap();
         initialise(&mut db);
         let rows = || {
-            db.prepare("SELECT submission,complete,data FROM cat_mms_transfers ORDER BY 1,2")
-                .unwrap()
+            db.request(message_records::READ_CAT_MMS_TRANSFERS)
                 .query_map([], |r| {
                     Ok((
                         r.get::<_, bool>(0)?,
@@ -184,7 +164,7 @@ mod tests {
                     ))
                 })
                 .unwrap()
-                .collect::<rusqlite::Result<Vec<_>>>()
+                .collect::<crate::storage::Result<Vec<_>>>()
                 .unwrap()
         };
         assert_eq!(
@@ -214,14 +194,13 @@ mod tests {
 
     #[test]
     fn transfer_limit_recipient_isolation_and_publish_rollback() {
-        let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE profiles(iccid BLOB PRIMARY KEY)")
-            .unwrap();
+        let mut db = Store::in_memory().unwrap();
+
         initialise(&mut db);
         let iccid = [1; 10];
         let peer = [2; 10];
         for id in [iccid, peer] {
-            db.execute("INSERT INTO profiles VALUES(?)", [id]).unwrap();
+            db.seed_profile(&id, &id);
         }
         let request = MmsTransfer {
             submission: true,
@@ -262,11 +241,7 @@ mod tests {
             Err(Sw(0x6a84))
         );
         update_transfer(&db, &iccid, aid, request, report(b"A", false)).unwrap();
-        db.execute_batch(
-            "CREATE TEMP TRIGGER fail_publish BEFORE UPDATE ON cat_mms_transfers
-                          WHEN NEW.complete=1 BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        db.fail_write(Fault::new(Write::Update, "cat_mms_transfers").field("complete", 1));
         {
             let tx = db.transaction().unwrap();
             assert_eq!(
@@ -274,12 +249,8 @@ mod tests {
                 Err(Sw(0x6581))
             );
         }
-        db.execute_batch(
-            "DROP TRIGGER fail_publish;
-             CREATE TEMP TRIGGER refuse_retirement BEFORE DELETE ON cat_mms_transfers
-             WHEN OLD.complete=1 BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        db.clear_fault();
+        db.fail_write(Fault::new(Write::Delete, "cat_mms_transfers").field("complete", 1));
         let other = MmsTransfer {
             identifier: &[2],
             ..request
@@ -292,17 +263,14 @@ mod tests {
             );
         }
         assert_eq!(
-            db.query_row(
-                "SELECT data FROM cat_mms_transfers WHERE identifier=x'02' AND complete=0",
-                [],
-                |row| row.get::<_, Vec<u8>>(0),
-            )
-            .unwrap(),
+            db.query_row(message_records::CAT_MMS_TRANSFERS_DATA, [], |row| row
+                .get::<_, Vec<u8>>(0),)
+                .unwrap(),
             b""
         );
         let state = |complete: bool| {
             db.query_row(
-                "SELECT data FROM cat_mms_transfers WHERE identifier=x'01' AND complete=?",
+                message_records::CAT_MMS_TRANSFERS_DATA_BY_IDENTIFIER_COMPLETE,
                 [complete],
                 |row| row.get::<_, Vec<u8>>(0),
             )
@@ -310,54 +278,44 @@ mod tests {
         };
         assert_eq!(state(true), b"old");
         assert_eq!(state(false), b"A");
-        db.execute_batch("DROP TRIGGER refuse_retirement").unwrap();
+        db.clear_fault();
         update_transfer(&db, &iccid, aid, request, report(b"B", true)).unwrap();
         assert_eq!(state(true), b"AB");
-        db.execute("DELETE FROM profiles WHERE iccid=?", [iccid])
+        db.execute(profile_records::REMOVE_PROFILES, [iccid])
             .unwrap();
         assert_eq!(
-            db.query_row("SELECT count(*) FROM cat_mms_transfers", [], |row| row
-                .get::<_, usize>(0))
-                .unwrap(),
+            db.query_row(message_records::COUNT_CAT_MMS_TRANSFERS_BY_ALL, [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .unwrap(),
             0
         );
     }
 
     #[test]
     fn incomplete_notifications_are_scoped_and_survive_a_failed_publish() {
-        let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE profiles(iccid BLOB PRIMARY KEY)")
-            .unwrap();
-        db.execute_batch(SCHEMA).unwrap();
+        let db = Store::in_memory().unwrap();
+
         let iccid = [1; 10];
-        db.execute("INSERT INTO profiles VALUES(?)", [iccid])
-            .unwrap();
+        db.seed_profile(&iccid, &iccid);
         receive(&db, &iccid, &[1], &[42], true).unwrap();
         receive(&db, &iccid, &[1], &[1], false).unwrap();
         receive(&db, &iccid, &[2], &[2], false).unwrap();
-        db.execute_batch(
-            "CREATE TEMP TRIGGER refuse_retirement BEFORE DELETE ON cat_mms_notifications
-             BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        db.fail_write(Fault::new(Write::Delete, "cat_mms_notifications"));
         {
             let tx = db.transaction().unwrap();
             assert_eq!(receive(&tx, &iccid, &[1], &[3], true), Err(Sw(0x6581)));
         }
-        db.execute_batch(
-            "DROP TRIGGER refuse_retirement;
-             CREATE TEMP TRIGGER refuse_publish BEFORE INSERT ON cat_mms_notifications
-             WHEN NEW.complete=1 BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        db.clear_fault();
+        db.fail_write(Fault::new(Write::Insert, "cat_mms_notifications").field("complete", 1));
         {
             let tx = db.transaction().unwrap();
             assert_eq!(receive(&tx, &iccid, &[1], &[3], true), Err(Sw(0x6581)));
         }
         let data = |aid, complete| {
             db.query_row(
-                "SELECT data FROM cat_mms_notifications WHERE iccid=? AND aid=? AND complete=?",
-                params![iccid, [aid], complete],
+                message_records::CAT_MMS_NOTIFICATIONS_DATA_BY_COMPLETE_ICCID_AID,
+                fields![iccid, [aid], complete],
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .optional()
@@ -365,7 +323,7 @@ mod tests {
         };
         assert_eq!(data(1u8, true), Some(vec![42]));
         assert_eq!(data(1, false), Some(vec![1]));
-        db.execute_batch("DROP TRIGGER refuse_publish").unwrap();
+        db.clear_fault();
         receive(&db, &iccid, &[1], &[3], true).unwrap();
         assert_eq!(data(1, true), Some(vec![1, 3]));
         assert_eq!(data(1, false), None);

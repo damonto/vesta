@@ -1,10 +1,11 @@
 //! GBA_U AUTHENTICATE, TS 31.102 §7.1, TS 31.103 §7.1 and TS 33.220 §5.3.
+use crate::storage::access::credentials as credential_records;
 pub(crate) mod local;
 
 use super::{run_aka, Context, STORE};
 use crate::der::{next, wrap, Result};
+use crate::storage::{fields, OptionalRecord, Store};
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{params, Connection, OptionalExtension};
 use sha2::Sha256;
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
@@ -52,7 +53,7 @@ pub(super) fn lv<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
 }
 
 pub(crate) fn authenticate(
-    db: &Connection,
+    db: &Store,
     profile: &mut CardProfile,
     aid: &[u8],
     command: &[u8],
@@ -70,7 +71,7 @@ pub(crate) fn authenticate(
 }
 
 fn bootstrap(
-    db: &Connection,
+    db: &Store,
     profile: &mut CardProfile,
     aid: &[u8],
     files: &Files,
@@ -93,9 +94,8 @@ fn bootstrap(
         let rand = &command[1..17];
         crate::storage::schema::execute_one(
             db,
-            "INSERT INTO gba_bootstrap(iccid,aid,rand,ks) VALUES(?,?,?,?)
-             ON CONFLICT(iccid,aid) DO UPDATE SET rand=excluded.rand,ks=excluded.ks",
-            params![profile.wire_iccid(), aid, rand, key.as_slice()],
+            credential_records::SAVE_GBA_BOOTSTRAP,
+            fields![profile.wire_iccid(), aid, rand, key.as_slice()],
         )
         .map_err(|_| STORE)?;
         let bp = profile
@@ -133,7 +133,7 @@ pub(super) fn hmac(key: &[u8], input: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 /// A UICC-resident HTTPS application uses Ks_int_NAF (TS 33.222 §5.4).
 /// Revalidate EF.GBABP against the same USIM's authenticated bootstrap before every TLS attempt.
 pub(crate) fn native_naf_key(
-    db: &Connection,
+    db: &Store,
     profile: &CardProfile,
     aid: &[u8],
     impi: &[u8],
@@ -165,11 +165,17 @@ pub(crate) fn native_naf_key(
     {
         return Ok(None);
     }
+    let Ok(expires) = expiry.parse::<x509_cert::der::DateTime>() else {
+        return Ok(None);
+    };
+    let now = std::time::UNIX_EPOCH.elapsed().map_err(|_| STORE)?;
+    if expires.unix_duration() <= now {
+        return Ok(None);
+    }
     let ks = db
         .query_row(
-            "SELECT ks FROM gba_bootstrap WHERE iccid=? AND aid=? AND rand=?
-           AND unixepoch(?) > unixepoch()",
-            params![profile.wire_iccid(), aid, rand, expiry],
+            credential_records::GBA_BOOTSTRAP_KS,
+            fields![profile.wire_iccid(), aid, rand],
             |row| row.get::<_, [u8; 32]>(0).map(Zeroizing::new),
         )
         .optional()
@@ -188,7 +194,7 @@ pub(crate) struct NativeNafKey {
 
 /// Reuse the NAF's current record, then a free record, then the least recently used.
 fn record_index(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     aid: &[u8],
     data: &[u8],
@@ -207,11 +213,9 @@ fn record_index(
     }
     // A personalized record without private key history is the oldest.
     let mut ages = vec![0i64; records.len()];
-    let mut stmt = db
-        .prepare("SELECT record, last_use FROM gba_naf WHERE iccid=? AND aid=?")
-        .map_err(|_| STORE)?;
-    let mut rows = stmt.query(params![iccid, aid]).map_err(|_| STORE)?;
-    while let Some(row) = rows.next().map_err(|_| STORE)? {
+    let stmt = db.request(credential_records::READ_GBA_NAF_BY_ICCID_AID);
+    let rows = stmt.query(fields![iccid, aid]).map_err(|_| STORE)?;
+    for row in rows {
         let n: usize = row.get(0).map_err(|_| STORE)?;
         if let Some(age) = n.checked_sub(1).and_then(|i| ages.get_mut(i)) {
             *age = row.get(1).map_err(|_| STORE)?;
@@ -225,7 +229,7 @@ fn record_index(
 }
 
 fn derive(
-    db: &Connection,
+    db: &Store,
     profile: &mut CardProfile,
     aid: &[u8],
     files: &Files,
@@ -247,8 +251,8 @@ fn derive(
     }
     let (rand, ks) = db
         .query_row(
-            "SELECT rand,ks FROM gba_bootstrap WHERE iccid=? AND aid=?",
-            params![iccid, aid],
+            credential_records::READ_GBA_BOOTSTRAP,
+            fields![iccid, aid],
             |r| {
                 Ok((
                     r.get::<_, [u8; 16]>(0)?,
@@ -293,18 +297,16 @@ fn derive(
     let external = derive_key(&ks, b"gba-me", &[&rand, impi, naf])?;
     let internal = derive_key(&ks, b"gba-u", &[&rand, impi, naf])?;
     db.execute(
-        "DELETE FROM gba_naf WHERE iccid=? AND aid=? AND (naf=? OR record=?)",
-        params![iccid, aid, naf, index + 1],
+        credential_records::REMOVE_GBA_NAF,
+        fields![iccid, aid, naf, index + 1],
     )
     .map_err(|_| STORE)?;
     // EF.GBANL can be edited independently. A previous entry for this NAF
     // can occupy another slot and must be retired before installing its key.
     crate::storage::schema::execute_one(
         db,
-        "INSERT INTO gba_naf(iccid,aid,record,naf,btid,internal_key)
-         SELECT ?1,?2,?3,?4,?5,?6
-         WHERE NOT EXISTS(SELECT 1 FROM gba_naf WHERE iccid=?1 AND aid=?2 AND naf=?4)",
-        params![iccid, aid, index + 1, naf, btid, internal.as_slice()],
+        credential_records::INSERT_GBA_NAF,
+        fields![iccid, aid, index + 1, naf, btid, internal.as_slice()],
     )
     .map_err(|_| STORE)?;
     let slot = profile

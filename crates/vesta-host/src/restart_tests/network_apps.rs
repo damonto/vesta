@@ -1,4 +1,7 @@
 use super::*;
+use crate::storage::access::credentials as credential_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 #[test]
 fn repeated_pe_labels_keep_deferred_personalization_error_offsets() {
@@ -41,8 +44,7 @@ fn repeated_pe_labels_keep_deferred_personalization_error_offsets() {
 
 #[test]
 fn tca_csim_original_packages_authenticate_after_reopen() {
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/fixtures/tca");
+    let fixtures = std::path::Path::new("../vesta-testkit/fixtures/tca");
     for version in [2, 3] {
         for case in [13, 14, 15, 20] {
             let name = format!("8.2.4.{case}-v{version}");
@@ -91,7 +93,8 @@ fn tca_extended_tuak_checks_the_whole_mac_and_restores_sequence_numbers() {
             applet_trace(&mut host, trace);
             assert_eq!(
                 host.db
-                    .query_row("SELECT uses FROM aka_uses", [], |row| row.get::<_, u32>(0))
+                    .query_row(credential_records::AKA_USES_USES, [], |row| row
+                        .get::<_, u32>(0))
                     .unwrap(),
                 uses
             );
@@ -112,7 +115,7 @@ fn check_multiple_naa(naa: &str, capability: u8, traces: [&str; 2]) {
         if matches!(naa, "usim" | "isim") {
             assert_eq!(
                 host.db
-                    .query_row("SELECT count(DISTINCT aid) FROM aka_sequence", [], |r| r
+                    .query_row(credential_records::COUNT_AKA_SEQUENCE, [], |r| r
                         .get::<_, u8>(0))
                     .unwrap(),
                 2
@@ -167,7 +170,7 @@ fn csim_equipment_id_is_scoped_to_the_verified_application_and_survives_restart(
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-csim-equipment-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -264,11 +267,7 @@ fn csim_mmss_and_packet_parameters_share_one_durable_commit() {
     applet_trace(&mut host, stage);
     // Abort the later CSIM file write after the three TELECOM files.
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_packet_update BEFORE INSERT ON profile_files
-         WHEN NEW.fid=0x6f4e BEGIN SELECT RAISE(ABORT,'interrupted'); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "profile_files").field("fid", 0x6f4e));
     applet_trace(&mut host, "80cc000001 6581");
     drop(host);
     let mut host = open();
@@ -364,25 +363,13 @@ fn check_csim_atomic_commit(
     };
     let mut host = open();
     applet_trace(&mut host, set.split_once("80CC000001 ").unwrap().0);
+    let before = host.db.record_snapshot("profile_files");
     host.db
-        .execute_batch(&format!(
-            "CREATE TEMP TABLE before_commit AS SELECT * FROM profile_files;
-             CREATE TEMP TRIGGER interrupt_commit BEFORE INSERT ON profile_files
-             WHEN NEW.fid={interrupted_fid} BEGIN SELECT RAISE(ABORT,'interrupted'); END"
-        ))
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "profile_files").field("fid", interrupted_fid));
     applet_trace(&mut host, "80CC000001 6581");
-    let unchanged: bool = host
-        .db
-        .query_row(
-            "SELECT NOT EXISTS (SELECT * FROM profile_files EXCEPT SELECT * FROM before_commit)
-         AND NOT EXISTS (SELECT * FROM before_commit EXCEPT SELECT * FROM profile_files)",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(
-        unchanged,
+    assert_eq!(
+        before,
+        host.db.record_snapshot("profile_files"),
         "an interrupted CSIM COMMIT changed persistent EF contents"
     );
     drop(host);
@@ -477,7 +464,7 @@ fn csim_nam_lock_masks_terminal_writes_and_survives_reopen() {
     add_csim_file_alias(&mut package, 0x6ffe, 0x6f35, 12);
     let path = std::env::temp_dir().join(format!("vesta-csim-namlock-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let select = |host: &mut Host| {
@@ -524,11 +511,7 @@ fn classic_file_update_reports_storage_failure_and_rolls_back() {
     let original = host.transmit(&read);
     assert_eq!(original, [1, 0x90, 0]);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_language BEFORE INSERT ON profile_files
-         WHEN NEW.fid=0x6f05 BEGIN SELECT RAISE(ABORT,'interrupted'); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "profile_files").field("fid", 0x6f05));
     assert_eq!(host.transmit(&[0xa0, 0xd6, 0, 0, 1, 2]), [0x92, 0x40]);
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
@@ -544,7 +527,7 @@ fn same_naa_aids_keep_files_separate_across_profile_switch_and_reopen() {
     let package = lab_package("VESTA-NATIVE-SIM.der");
     let path = database_with_upp("naa-iccid-scope", &package, None);
     let second_isdp = vesta_card::isdp_aid(0x11).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(
         &db,
         &with_iccid_suffix(&package, 0x58),
@@ -635,7 +618,7 @@ fn identical_naa_vectors_are_independent_across_profiles_after_reopen() {
         let package = lab_package(order);
         let path = database_with_upp("naa-vector-scope", &package, None);
         let second_isdp = vesta_card::isdp_aid(0x11).unwrap();
-        let db = Connection::open(&path).unwrap();
+        let db = Store::open(&path).unwrap();
         insert_profile(
             &db,
             &with_iccid_suffix(&package, 0x58),
@@ -658,11 +641,9 @@ fn identical_naa_vectors_are_independent_across_profiles_after_reopen() {
         applet_trace(&mut second, trace);
         let counts: (u8, u8, u8) = second
             .db
-            .query_row(
-                "SELECT count(DISTINCT iccid), count(DISTINCT aid), count(*) FROM aka_sequence",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+            .query_row(credential_records::READ_AKA_SEQUENCE, [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .unwrap();
         assert_eq!(counts, (2, 2, 4));
         drop(second);
@@ -728,7 +709,7 @@ pub(crate) fn issuer_directory() -> std::path::PathBuf {
 
 fn issuer_card(package: &[u8]) -> std::path::PathBuf {
     let dir = issuer_directory();
-    let db = Connection::open(dir.join("card.db")).unwrap();
+    let db = Store::open(&dir.join("card.db")).unwrap();
     insert_profile(&db, package, 2, true, &vesta_card::FIRST_ISDP_AID);
     bind_download_signers(&db, (&dir, "localhost"));
     drop(db);
@@ -1051,9 +1032,8 @@ fn eap_sim_reauth_state_is_bound_to_the_subscription_and_transaction() {
     write(&mut open(), &expected).unwrap().unwrap();
     let mut host = open();
     assert!(read(&mut host) == expected);
-    host.db.execute_batch(
-        "CREATE TEMP TRIGGER skip_identity BEFORE UPDATE ON eap_sim_state BEGIN SELECT RAISE(IGNORE); END;"
-    ).unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Update, "eap_sim_state"));
     assert!(write(&mut host, &EapSimState::default()).is_err());
     drop(host);
     assert!(read(&mut open()) == expected);

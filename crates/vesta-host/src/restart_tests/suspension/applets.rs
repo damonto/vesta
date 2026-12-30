@@ -1,5 +1,9 @@
 //! TS 102 241 §10.2 callbacks across APDU transactions and cold restarts.
 use super::*;
+use crate::storage::access::card as card_records;
+use crate::storage::access::registry as registry_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 const SECOND: &str = "01a4040c07f0564553540102";
 const COUNTERS: &str = "814000000a";
@@ -22,7 +26,7 @@ fn rel17_both_instances_receive_the_original_bounds_and_the_lower_limit() {
     let lifetime: u32 = host
         .db
         .query_row(
-            "SELECT expires_ms-issued_ms FROM uicc_suspension",
+            card_records::REL17_BOTH_INSTANCES_RECEIVE_THE_ORIGINAL_BOUNDS_AND_THE_LOWER_LIMIT_UICC_SUSPENSION,
             [],
             |r| r.get(0),
         )
@@ -77,7 +81,7 @@ fn rel17_applet_veto_stops_at_the_first_rejection_and_issues_no_token() {
     exchange(&mut host, COUNTERS, "000000000000000000009000");
     assert_eq!(
         host.db
-            .query_row("SELECT count(*) FROM uicc_suspension", [], |r| r
+            .query_row(card_records::COUNT_UICC_SUSPENSION, [], |r| r
                 .get::<_, usize>(0))
             .unwrap(),
         0
@@ -117,11 +121,7 @@ fn rel17_suspension_and_resume_rollback_callback_writes_with_the_token() {
     let path = profile_database("applet-rollback", ORDER);
     let fail_write = |host: &Host| {
         host.db
-            .execute_batch(
-                "CREATE TEMP TRIGGER refuse_fields BEFORE INSERT ON applet_fields
-             BEGIN SELECT RAISE(ABORT,'suspension callback'); END",
-            )
-            .unwrap();
+            .fail_write(Fault::new(Write::Insert, "applet_fields"));
     };
     let mut host = open_ota_terminal(&path, None);
     exchange(&mut host, APPLET, "9000");
@@ -132,7 +132,7 @@ fn rel17_suspension_and_resume_rollback_callback_writes_with_the_token() {
     let mut host = open_ota_terminal(&path, None);
     assert_eq!(
         host.db
-            .query_row("SELECT count(*) FROM uicc_suspension", [], |r| r
+            .query_row(card_records::COUNT_UICC_SUSPENSION, [], |r| r
                 .get::<_, usize>(0))
             .unwrap(),
         0
@@ -176,11 +176,9 @@ fn rel17_cancelled_resume_replays_every_capability_before_the_next_reset() {
         exchange(&mut host, "80aa000005a903830103", "9000");
         let fields = |host: &Host| {
             host.db
-                .query_row(
-                    "SELECT fields FROM applet_fields WHERE aid=x'F0564553540101'",
-                    [],
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
+                .query_row(registry_records::APPLET_FIELDS_FIELDS_BY_AID, [], |r| {
+                    r.get::<_, Vec<u8>>(0)
+                })
                 .unwrap()
         };
         let before = fields(&host);
@@ -194,7 +192,7 @@ fn rel17_cancelled_resume_replays_every_capability_before_the_next_reset() {
         // reports REPLY_BUSY, including the one for the power-on capability.
         assert_eq!(
             host.db
-                .query_row("SELECT count(*) FROM uicc_suspension", [], |r| r
+                .query_row(card_records::COUNT_UICC_SUSPENSION, [], |r| r
                     .get::<_, usize>(0))
                 .unwrap(),
             0

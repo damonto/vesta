@@ -1,4 +1,6 @@
 //! GlobalPlatform Amendment D, SCP03 S8 and S16 with random challenges and AES.
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 use vesta_card::{Result, Sw};
 pub(crate) use vesta_scp::scp03::{cmac, unwrap_aes_component, DataEncryptionKey, Session};
 pub fn begin(version: u8, keys: [&[u8]; 3], host: &[u8], option: u8) -> Result<(Session, Vec<u8>)> {
@@ -24,6 +26,7 @@ fn derive(key: &[u8], label: u8, output: &mut [u8], context: &[u8]) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::access::profiles as profile_records;
     fn bytes(s: &str) -> Vec<u8> {
         s.as_bytes()
             .as_chunks::<2>()
@@ -111,7 +114,7 @@ mod tests {
             (fields, expected)
         }
 
-        fn provision_extra_mac(db: &rusqlite::Connection) {
+        fn provision_extra_mac(db: &crate::storage::Store) {
             use crate::der::{next, wrap};
             let fixture = include_bytes!("../../../vesta-testkit/fixtures/security-domain.der");
             let mut sd = next(&mut fixture.as_slice(), 0xa6).unwrap().value;
@@ -126,14 +129,15 @@ mod tests {
             records.extend(wrap(0x30, &mac));
             let updated = wrap(0xa6, &[header, config, &wrap(0xa2, &records)].concat());
             let mut upp: Vec<u8> = db
-                .query_row("SELECT upp FROM profiles", [], |r| r.get(0))
+                .query_row(profile_records::PROFILES_UPP, [], |r| r.get(0))
                 .unwrap();
             let at = upp
                 .windows(fixture.len())
                 .position(|pe| pe == fixture)
                 .unwrap();
             upp.splice(at..at + fixture.len(), updated);
-            db.execute("UPDATE profiles SET upp=?", [upp]).unwrap();
+            db.execute(profile_records::SET_PROFILES_UPP, [upp])
+                .unwrap();
         }
 
         for (width, version, fixture) in [
@@ -142,7 +146,7 @@ mod tests {
             (32, 0x32, "VESTA-DOMAIN-256.der"),
         ] {
             let path = crate::restart_tests::ota_database("rotate-keys", fixture, None);
-            let db = rusqlite::Connection::open(&path).unwrap();
+            let db = crate::storage::Store::open(&path).unwrap();
             if width == 16 {
                 provision_extra_mac(&db);
             }
@@ -165,11 +169,7 @@ mod tests {
                 [0x69, 0x82]
             );
             host.db
-                .execute_batch(
-                    "CREATE TEMP TRIGGER reject_keys BEFORE INSERT ON scp03_keysets
-                               BEGIN SELECT RAISE(ABORT,'injected'); END",
-                )
-                .unwrap();
+                .fail_write(Fault::new(Write::Insert, "scp03_keysets"));
             assert_eq!(
                 host.transmit(&protected(&mut sender, 0xd8, version, 0x81, &fields)),
                 [0x65, 0x81]
@@ -300,11 +300,7 @@ mod tests {
             let mut sender = authenticate(&mut host, 0x3f, &added);
             let (pair, expected) = key_fields(0x3e, &added[2], &original[..2]);
             host.db
-                .execute_batch(
-                    "CREATE TEMP TRIGGER reject_promotion BEFORE DELETE ON scp03_incomplete
-                 BEGIN SELECT RAISE(ABORT,'injected'); END",
-                )
-                .unwrap();
+                .fail_write(Fault::new(Write::Delete, "scp03_incomplete"));
             assert_eq!(
                 host.transmit(&protected(&mut sender, 0xd8, 0, 0x81, &pair)),
                 [0x65, 0x81]
@@ -407,7 +403,7 @@ mod tests {
         impl vesta_card::NetworkBackend for Fixed {}
 
         impl vesta_card::CardBackend for Fixed {}
-        let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        let archive = std::path::Path::new(
             "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
         );
         let base = std::process::Command::new("unzip")

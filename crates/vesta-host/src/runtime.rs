@@ -1,6 +1,5 @@
 //! A single open card, its owner lock and per-port sessions.
 pub(crate) mod configuration;
-mod lock;
 mod memory_reset;
 pub(crate) mod personalisation;
 mod reader;
@@ -8,12 +7,11 @@ mod recovery;
 mod resources;
 mod transaction;
 
+use crate::storage::Store;
 use crate::{
     identity::{self, Identity},
     rsp, Error,
 };
-use lock::CardLock;
-use rusqlite::Connection;
 use std::path::Path;
 use vesta_card::{lsi::LsiBase, ApduTransport, Card};
 use vesta_profile::InstalledProfile;
@@ -55,13 +53,12 @@ pub(crate) fn wire_iccid(p: &InstalledProfile) -> [u8; 10] {
 
 pub(crate) struct Host {
     pub(crate) card: Card,
-    pub(crate) db: Connection,
+    pub(crate) db: Store,
     pub(crate) session: rsp::Session,
     pub(crate) id: Option<Identity>,
     pub(crate) eid: [u8; 16],
     pub(crate) failed: bool,
     pub(crate) base: Option<LsiBase>,
-    _lock: CardLock,
 }
 pub(crate) struct IdentityConfig<'a> {
     pub(crate) directory: &'a Path,

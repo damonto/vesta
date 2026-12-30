@@ -11,7 +11,7 @@ An external local profile assistant (LPA) connects to the SM-DP+ over ES9+. On L
 | `vesta-aka` | Network authentication requests and Profile credentials | AKA, Milenage, TUAK, SQN windows and SUCI formatting |
 | `vesta-scp` | Protected messages and session state | BSP, SCP03, SCP11 access rules, SCP80 and optional SCP81 over a TLS adapter |
 | `vesta-rsp` | DER and ES10b segments | Authentication, download admission, staged delivery, RPM, device change, notifications and CRL processing |
-| `vesta-host` | CLI configuration and requests for `CardBackend` services | Test identities, host services, SQLite transactions and reopening |
+| `vesta-host` | CLI configuration and requests for `CardBackend` services | Test identities, host services, redb transactions and reopening |
 
 The host supplies the card implementation to the reader. Card and Profile tests can exercise the same command handlers without attaching a USB device.
 
@@ -22,7 +22,7 @@ The host's [vpcd adapter](../../crates/vesta-host/src/vpcd.rs) connects outward 
 1. The reader decodes the CCID frame and checks the slot, power state, protocol and sequence number. It passes a command APDU to the card through `ReaderCard`. [Reader interface](../../crates/vesta-ccid/src/lib.rs)
 2. The card resolves the logical SE and channel, checks the selected application and dispatches the command. The card owns channel selection, pending responses, terminal capabilities and CAT state. [Command dispatch](../../crates/vesta-card/src/dispatch.rs)
 3. The installed Profile supplies the file system, security domains, network applications and applets. The installer interprets Profile Elements in package order and validates CAP components before linking executable packages. [Profile implementation](../../crates/vesta-profile/src/)
-4. Operations requiring credentials, randomness or persistent writes call the appropriate `CardBackend` interface. The host serializes commands for a card and commits related changes in one SQLite transaction. The response ends with a two-byte APDU status word. USB errors, CCID errors and RSP procedure results have separate representations. [Backend interfaces](../../crates/vesta-card/src/backend.rs)
+4. Operations requiring credentials, randomness or persistent writes call the appropriate `CardBackend` interface. The host serializes commands for a card and commits related changes in one redb transaction. The response ends with a two-byte APDU status word. USB errors, CCID errors and RSP procedure results have separate representations. [Backend interfaces](../../crates/vesta-card/src/backend.rs)
 
 ## Software cryptography
 
@@ -44,11 +44,13 @@ The [reader adapter](../../crates/vesta-host/src/runtime/reader.rs) translates p
 
 The host commits a Profile switch together with port assignment and the resulting notifications. If REFRESH defers a switch, the committed state records what the next reset must complete. Reopening a database validates factory configuration, reconstructs installed Profiles and reapplies committed GlobalPlatform records and VM snapshots. Repeating an applet installer could allocate objects twice or repeat external effects. [Factory configuration](../../crates/vesta-host/src/runtime/configuration.rs) · [Profile recovery](../../crates/vesta-profile/src/recovery.rs)
 
-The host accepts only the database format declared in the schema. Opening an incompatible database fails and preserves the file. Restart tests use temporary databases to exercise successful commits, rollback and recovery. [Database schema](../../crates/vesta-host/src/storage/schema.rs) · [Restart tests](../../crates/vesta-host/src/restart_tests/)
+The host calls domain storage operations for profile metadata, port assignments, journals and snapshots. The storage module owns key encoding, owner relationships and indexes. It stores each original UPP separately in 64 KiB chunks keyed by ICCID and offset. Recovery streams those chunks through the same profile reader as installation. Updating a nickname or a port writes metadata alone.
+
+The database adapter owns the exclusive card handle and the transaction for each command. A fresh redb card records the `vesta.card.redb` family and the `create-card` marker. To change the stored layout, append a named repair to `MIGRATION_STEPS`. The repair reads the previous representation and updates affected records and indexes before normal card recovery. Its edits and completion marker commit in one transaction. Reopening skips completed steps, retries an interrupted step and rejects unknown markers. [Card storage](../../crates/vesta-host/src/storage.rs) · [Open and migration](../../crates/vesta-host/src/storage/database.rs)
 
 ## Large Profile directories
 
-The host accounts for 256 MiB of nonvolatile storage and 64 MiB of simulated card RAM. Actual process RSS and SQLite file size depend on the installed files, applications and runtime state. Each UPP is limited to 8 MiB. Downloads stay in memory through 64 KiB and spill to an anonymous temporary file above that threshold. [Download staging](profile-download.md)
+The host accounts for 256 MiB of nonvolatile storage and 64 MiB of simulated card RAM. Actual process RSS and redb file size depend on the installed files, applications and runtime state. Each UPP is limited to 8 MiB. Downloads stay in memory through 64 KiB and spill to an anonymous temporary file above that threshold. [Download staging](profile-download.md)
 
 The [directory](../../crates/vesta-card/src/directory.rs) keeps each Profile aligned with its PIN state in installation order and indexes ICCIDs, ISD-P slots and active ports. GetProfilesInfo can select one ICCID or ISD-P AID directly. For large lists, request only the required tags and follow GET RESPONSE until the final status. Unfiltered requests build the full response in memory. The local BF2D value must fit in three length octets (16,777,215 bytes). Clients may impose smaller limits.
 
@@ -56,4 +58,4 @@ The host checks active Profiles and entries touched by each transaction, includi
 
 ## Linux validation
 
-The protocol libraries use `core` and `alloc`. Linux supplies the runtime, SQLite storage and reader integration. [Linux interoperability](interoperability.md)
+The protocol libraries use `core` and `alloc`. Linux supplies the runtime, redb storage and reader integration. [Linux interoperability](interoperability.md)

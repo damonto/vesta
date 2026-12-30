@@ -1,6 +1,6 @@
 # SGP.22 editions in the card OS
 
-`rsp-v2` advertises SVN 2.5.0 and remains the default for the card, host and testkit. Input validation and installation admission retain the existing v2.1 compatibility policy, with support for v2.5 metadata and information fields. This compatibility mode is not a claim of complete v2.5 conformance. `rsp-v3` selects v3.1. Cargo unifies features across dependencies, so a v3 build must disable defaults. Selecting both features or disabling both produces a compiler error. The host and testkit forward their selection to the same card crate. The reader transport, SQLite format and TCA Profile Package interpreter are shared.
+`rsp-v2` advertises SVN 2.5.0 and remains the default for the card, host and testkit. Input validation and installation admission retain the existing v2.1 compatibility policy, with support for v2.5 metadata and information fields. This compatibility mode is not a claim of complete v2.5 conformance. `rsp-v3` selects v3.1. Cargo unifies features across dependencies, so a v3 build must disable defaults. Selecting both features or disabling both produces a compiler error. The host and testkit forward their selection to the same card crate. The reader transport, redb format and TCA Profile Package interpreter are shared.
 
 | Card interface | Default v2.5 | Explicit v3.1 |
 | --- | --- | --- |

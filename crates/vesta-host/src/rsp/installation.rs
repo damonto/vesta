@@ -3,14 +3,15 @@ use super::{
     stage::Package,
     Session,
 };
+use crate::storage::access::profiles as profile_records;
+use crate::storage::fields;
 use crate::{
-    backend::{sql, Backend},
+    backend::{map_storage_error, Backend},
     der::wrap,
     download::{Metadata, Reason},
     identity::{crypto, Identity},
     storage::schema::execute_one,
 };
-use rusqlite::params;
 use vesta_card::{CardProfile, DownloadTerminal, Result, Sw};
 use vesta_rsp::provisioning::{
     append_pe_status, failure_outcome, installation_result, interpreter_failure,
@@ -46,7 +47,7 @@ impl Backend<'_> {
         // A signing failure after reserving a sequence number must abort the host transaction.
         let sig = self.session.signer()?.sign(&pir).map_err(|_| Sw(0x6581))?;
         let result = wrap(0xbf37, &[pir, sig].concat());
-        sql(store_notification(self.db, seq, 128, &meta, &result))?;
+        map_storage_error(store_notification(self.db, seq, 128, &meta, &result))?;
         log::debug!(
             "Installation notification staged port={} transaction={:02X?} seq={seq} iccid={iccid:02X?} outcome={outcome:02X?}",
             self.port,
@@ -235,93 +236,93 @@ impl Backend<'_> {
         der: &mut Package,
         ara: Option<&vesta_profile::ara::RuleSet>,
     ) -> Result<()> {
-        sql(execute_one(
+        map_storage_error(execute_one(
             self.db,
-            "INSERT INTO profiles(iccid,aid,provider,name,class,upp,policy) VALUES(?,?,?,?,?,?,?)",
-            params![
+            profile_records::INSERT_PROFILES,
+            fields![
                 data.iccid.as_slice(),
                 aid,
                 data.provider,
                 data.name,
                 data.class,
-                rusqlite::blob::ZeroBlob(der.len() as u64),
+                der.len(),
                 data.policy.mask()
             ],
         ))?;
-        der.persist(self.db)?;
+        der.persist(self.db, &data.iccid)?;
         let signer = self.session.signer()?.id();
-        sql(execute_one(
+        map_storage_error(execute_one(
             self.db,
-            "INSERT INTO profile_signers(iccid,ci,v3) VALUES(?,?,?)",
-            params![data.iccid.as_slice(), signer.ci.as_slice(), signer.v3],
+            profile_records::INSERT_PROFILE_SIGNERS,
+            fields![data.iccid.as_slice(), signer.ci.as_slice(), signer.v3],
         ))?;
         if let vesta_card::ApduTransport::T1 { ifsc, ifsd, nad } = self.transport {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_install_t1(iccid,ifsc,ifsd,nad) VALUES(?,?,?,?)",
-                params![data.iccid.as_slice(), ifsc, ifsd, nad],
+                profile_records::INSERT_PROFILE_INSTALL_T1,
+                fields![data.iccid.as_slice(), ifsc, ifsd, nad],
             ))?;
         }
         if let Some(policy) = ara {
-            sql(crate::ara::insert_policy(self.db, &data.iccid, policy))?;
+            map_storage_error(crate::ara::insert_policy(self.db, &data.iccid, policy))?;
         }
         if let Some(config) = &data.rpm_configuration {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_rpm_configuration(iccid,configuration) VALUES(?,?)",
-                params![data.iccid.as_slice(), config.as_bytes()],
+                profile_records::INSERT_PROFILE_RPM_CONFIGURATION,
+                fields![data.iccid.as_slice(), config.as_bytes()],
             ))?;
         }
         if let Some(config) = &data.enterprise {
-            sql(crate::enterprise::save(self.db, &data.iccid, config))?;
+            map_storage_error(crate::enterprise::save(self.db, &data.iccid, config))?;
         }
         if let Some(config) = &data.device_change {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_device_change_configuration(iccid,configuration) VALUES(?,?)",
-                params![data.iccid.as_slice(), config.as_bytes()],
+                profile_records::INSERT_PROFILE_DEVICE_CHANGE_CONFIGURATION,
+                fields![data.iccid.as_slice(), config.as_bytes()],
             ))?;
         }
         if let Some(config) = &data.lpr {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_lpr_configuration(iccid,configuration) VALUES(?,?)",
-                params![data.iccid.as_slice(), config.as_bytes()],
+                profile_records::INSERT_PROFILE_LPR_CONFIGURATION,
+                fields![data.iccid.as_slice(), config.as_bytes()],
             ))?;
         }
         if let Some(records) = &data.android_carrier_rules {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_android_carrier_rules(iccid,records) VALUES(?,?)",
-                params![data.iccid.as_slice(), records],
+                profile_records::INSERT_PROFILE_ANDROID_CARRIER_RULES,
+                fields![data.iccid.as_slice(), records],
             ))?;
         }
         if let Some(services) = &data.vendor_services {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_vendor_services(iccid,services) VALUES(?,?)",
-                params![data.iccid.as_slice(), services],
+                profile_records::INSERT_PROFILE_VENDOR_SERVICES,
+                fields![data.iccid.as_slice(), services],
             ))?;
         }
         if let Some(raw) = &data.dp_proprietary_data {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_dp_data(iccid,data) VALUES(?,?)",
-                params![data.iccid.as_slice(), raw],
+                profile_records::INSERT_PROFILE_DP_DATA,
+                fields![data.iccid.as_slice(), raw],
             ))?;
         }
         if let Some(owner) = &data.owner {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_owner VALUES(?,?)",
-                params![data.iccid.as_slice(), owner],
+                profile_records::INSERT_PROFILE_OWNER,
+                fields![data.iccid.as_slice(), owner],
             ))?;
         }
         if data.hri_server_address.is_some() || data.service_description.is_some() {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_services(iccid,hri_address,service_description) VALUES(?,?,?)",
-                params![
+                profile_records::INSERT_PROFILE_SERVICES,
+                fields![
                     data.iccid.as_slice(),
                     data.hri_server_address,
                     data.service_description.map(|s| s.der_value())
@@ -329,13 +330,13 @@ impl Backend<'_> {
             ))?;
         }
         if data.icon_type.is_some() {
-            sql(execute_one(
+            map_storage_error(execute_one(
                 self.db,
-                "INSERT INTO profile_icons VALUES(?,?,?)",
-                params![data.iccid.as_slice(), data.icon_type, data.icon],
+                profile_records::INSERT_PROFILE_ICONS,
+                fields![data.iccid.as_slice(), data.icon_type, data.icon],
             ))?;
         }
-        sql(save_subscriptions(
+        map_storage_error(save_subscriptions(
             self.db,
             &data.iccid,
             data.subscriptions.as_deref(),

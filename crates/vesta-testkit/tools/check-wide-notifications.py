@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 import runpy
-import sqlite3
+import card_fixture
 import subprocess
 import sys
 import tempfile
@@ -87,8 +87,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         db = Path(tmp) / 'card.db'
         subprocess.run(init_command(args.vesta, db, linux['EID']), check=True)
-        with sqlite3.connect(db) as conn:
-            conn.execute('UPDATE card SET seq=?', (FIRST_WIDE - 1,))
+        card_fixture.run(args.vesta, db, 'notification-sequence', str(FIRST_WIDE - 1))
         with linux['mounted'](args, db, identity, args.server):
             receipt = checks['lpac'](args, 'profile', 'download', '-s', args.server, '-m', 'VESTA', https=True)
             assert receipt['seqNumber'] == FIRST_WIDE

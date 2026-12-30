@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 import runpy
-import sqlite3
+import card_fixture
 import subprocess
 import sys
 import tempfile
@@ -93,24 +93,18 @@ def main():
         config = asn1_v3.encode('RpmConfiguration', {
             'managingDpList': [{'managingDpOid': rpm['manager_oid'](args.lab), 'rpmType': (bytes([0xe0]), 3)}],
             'allowedCiPKId': rpm['ci_id'](args.lab), 'profileOwnerOid': '1.2.3'})
-        with sqlite3.connect(db) as con:
-            con.execute('DELETE FROM factory_test_profiles')
-            con.execute('UPDATE profiles SET class=2')
-            con.execute('UPDATE profiles SET esim_port=1 WHERE iccid=?', [first])
-            con.execute('INSERT INTO profile_rpm_configuration SELECT iccid, ? FROM profiles', [field(config, 0x30)[0]])
-            con.execute("INSERT INTO subscriptions SELECT iccid, 126, 'operator.example' FROM profiles")
+        card_fixture.run(args.vesta, db, 'rpm-switch', field(config, 0x30)[0].hex(), first.hex())
         for phase in ('reject', 'commit', 'verify'):
             with linux['mounted'](args, db, args.lab / 'identity', 'localhost'):
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--client', phase,
                                 '--lab', args.lab], check=True)
-            with sqlite3.connect(db) as con:
-                plans = con.execute('SELECT * FROM rpm_pending').fetchall()
-                assert plans == ([(1, first, 1, second)] if phase == 'commit' else []), plans
-                active = con.execute('SELECT iccid,esim_port FROM profiles WHERE esim_port IS NOT NULL').fetchall()
-                assert active == [(second if phase == 'verify' else first, 1)], active
-                events = con.execute('SELECT event FROM notifications ORDER BY seq').fetchall()
-                expected = {'reject': [1], 'commit': [1, 1], 'verify': [1, 1, 4, 2, 8]}
-                assert [e for e, in events] == expected[phase], events
+            plans = card_fixture.rows(args.vesta, db, 'rpm-pending')
+            assert plans == ([(1, first, 1, second)] if phase == 'commit' else []), plans
+            active = [(iccid, port) for iccid, port, _ in card_fixture.rows(args.vesta, db, 'profiles', active=True)]
+            assert active == [(second if phase == 'verify' else first, 1)], active
+            events = [event for event, _ in card_fixture.rows(args.vesta, db, 'notifications')]
+            expected = {'reject': [1], 'commit': [1, 1], 'verify': [1, 1, 4, 2, 8]}
+            assert events == expected[phase], events
         print('Signed MEP-B RPM disable/delete/enable, LSI rejection, cold recovery and ordered notifications passed')
 
 

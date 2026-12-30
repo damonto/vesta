@@ -1,15 +1,16 @@
 //! Optional 3G Access UAK personalization (C.S0065-C Annex E).
 use crate::cli::{parse_hex_octets, parse_iccid};
 use crate::runtime::Host;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::fields;
 use crate::Error;
-use rusqlite::params;
 use std::{fs::File, io::Read, path::Path};
 use zeroize::Zeroizing;
 
 pub(crate) fn provision(db: &Path, digits: &str, aid: &str, input: &Path) -> Result<(), Error> {
     let iccid = parse_iccid(digits)?;
     let aid = parse_hex_octets(aid)?;
-    let mut host = Host::open(db, None)?;
+    let host = Host::open(db, None)?;
     let profile = super::csim::installed_csim(&host, &iccid, &aid)?;
     // f11 is defined only for a 128-bit subscriber authentication key.
     super::permanent_csim_root(&host.db, profile, &aid)
@@ -25,8 +26,8 @@ pub(crate) fn provision(db: &Path, digits: &str, aid: &str, input: &Path) -> Res
     let tx = host.db.transaction()?;
     crate::storage::schema::execute_one(
         &tx,
-        "INSERT INTO csim_uak(iccid,aid,family,key) VALUES(?,?,?,?)",
-        params![iccid, aid, family, key],
+        credential_records::INSERT_CSIM_UAK,
+        fields![iccid, aid, family, key],
     )?;
     tx.commit()?;
     Ok(())

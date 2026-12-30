@@ -1,5 +1,6 @@
 //! Synchronize BCMCS private key records with the public EF throughout a host transaction.
-use rusqlite::{params, Connection};
+use crate::storage::access::credentials as credential_records;
+use crate::storage::{fields, Store};
 use vesta_profile::InstalledProfile;
 use zeroize::Zeroizing;
 
@@ -13,7 +14,7 @@ pub(crate) fn provision(
     use std::io::Read;
     let iccid = crate::cli::parse_iccid(digits)?;
     let aid = crate::cli::parse_hex_octets(aid)?;
-    let mut host = crate::runtime::Host::open(db, None)?;
+    let host = crate::runtime::Host::open(db, None)?;
     let profile = super::csim::installed_csim(&host, &iccid, &aid)?;
     let mut key = Zeroizing::new([0; 16]);
     let mut source = std::fs::File::open(input)?;
@@ -27,8 +28,8 @@ pub(crate) fn provision(
     let tx = host.db.transaction()?;
     crate::storage::schema::execute_one(
         &tx,
-        "INSERT INTO csim_service_key(iccid,aid,service,service_key) VALUES(?,?,?,?)",
-        params![
+        credential_records::INSERT_CSIM_SERVICE_KEY,
+        fields![
             iccid,
             aid,
             vesta_card::CsimService::Bcmcs as u8,
@@ -43,14 +44,14 @@ pub(crate) fn provision(
 /// command. Remove the corresponding secret before committing that rewrite,
 /// so restoring an earlier record's bytes later cannot restore a deleted key.
 pub(crate) fn prune_records(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     image: &InstalledProfile,
-) -> rusqlite::Result<()> {
-    let mut query = db.prepare("SELECT aid,fid,metadata FROM csim_bak WHERE iccid=?")?;
-    let mut rows = query.query([iccid])?;
+) -> crate::storage::Result<()> {
+    let query = db.request(credential_records::READ_CSIM_BAK);
+    let rows = query.query([iccid])?;
     let mut stale = Vec::new();
-    while let Some(row) = rows.next()? {
+    for row in rows {
         let aid: Vec<u8> = row.get(0)?;
         let fid: u16 = row.get(1)?;
         let metadata: Vec<u8> = row.get(2)?;
@@ -58,12 +59,12 @@ pub(crate) fn prune_records(
             stale.push((aid, fid, metadata));
         }
     }
-    drop(rows);
+
     for (aid, fid, metadata) in stale {
         crate::storage::schema::execute_one(
             db,
-            "DELETE FROM csim_bak WHERE iccid=? AND aid=? AND fid=? AND metadata=?",
-            params![iccid, aid, fid, metadata],
+            credential_records::REMOVE_CSIM_BAK,
+            fields![iccid, aid, fid, metadata],
         )?;
     }
     Ok(())

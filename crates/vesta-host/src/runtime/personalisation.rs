@@ -1,7 +1,9 @@
-//! Publish a fully committed SQLite database in one filesystem operation.
+//! Publish a fully committed card database in one filesystem operation.
 use crate::runtime::{configuration, platform_entropy, PROFILE_CAPACITY};
+use crate::storage::access::card as card_records;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::{fields, Store};
 use crate::{aka, ara, private_fs, storage::schema, Error};
-use rusqlite::{params, Connection, OpenFlags};
 use std::{fs, io::Read, path::Path};
 use vesta_card::{
     lsi::MepMode, Card, CardProfile, ProfileDetails, RulesAuthorisationTable, TreInfo,
@@ -85,55 +87,52 @@ pub(crate) fn personalise(
     publish(path, |db| {
         schema::create(db)?;
         for root in roots {
-            db.execute("INSERT INTO root_discovery(address) VALUES(?)", [root])?;
+            db.execute(card_records::INSERT_ROOT_DISCOVERY, [root])?;
         }
         db.execute(
-            "INSERT INTO card(eid,mep_mode) VALUES(?,?)",
-            params![eid.as_slice(), (highest_port > 0).then_some(mode as u8)],
+            card_records::INSERT_CARD_BY_EID_MEP_MODE,
+            fields![eid.as_slice(), (highest_port > 0).then_some(mode as u8)],
         )?;
         for port in 0..=highest_port {
-            db.execute("INSERT INTO card_ports(port) VALUES(?)", [port])?;
+            db.execute(card_records::INSERT_CARD_PORTS, [port])?;
         }
         if let Some(tre) = tre {
             db.execute(
-                "INSERT INTO factory_tre VALUES(1,?,?)",
-                params![tre.product_reference(), tre.uses_remote_memory()],
+                card_records::INSERT_FACTORY_TRE,
+                fields![tre.product_reference(), tre.uses_remote_memory()],
             )?;
         }
         if let Some(info) = additional_euicc_info {
-            db.execute("INSERT INTO eum_info VALUES(1,?)", [info])?;
+            db.execute(card_records::INSERT_EUM_INFO, [info])?;
         }
         if let Some((name, ci)) = factory_dp {
             db.execute(
-                "INSERT INTO factory_dp VALUES(1,?,?)",
-                params![name, ci.as_ref().map(|v| v.as_slice())],
+                card_records::INSERT_FACTORY_DP,
+                fields![name, ci.as_ref().map(|v| v.as_slice())],
             )?;
-            db.execute("INSERT INTO configured_dp SELECT * FROM factory_dp", [])?;
+            db.execute(card_records::INSERT_CONFIGURED_DP, [])?;
         }
         if let Some(rat) = rat {
-            db.execute("UPDATE factory_rat SET der=? WHERE slot=1", [rat.as_der()])?;
+            db.execute(card_records::SET_FACTORY_RAT_DER, [rat.as_der()])?;
         }
         aka::gba::local::personalise(db, gba_local_key_slots, gba_local_rules)?;
         if let Some(value) = factory_umpc {
-            db.execute("INSERT INTO factory_umpc VALUES(1,?)", [value.as_slice()])?;
+            db.execute(card_records::INSERT_FACTORY_UMPC, [value.as_slice()])?;
         }
         if let Some(value) = factory_env_classes {
-            db.execute("INSERT INTO factory_env_classes VALUES(1,?)", [value])?;
+            db.execute(card_records::INSERT_FACTORY_ENV_CLASSES, [value])?;
         }
         if let Some((label, url)) = certification_data {
             db.execute(
-                "INSERT INTO factory_certification VALUES(1,?,?)",
-                params![label, url],
+                card_records::INSERT_FACTORY_CERTIFICATION,
+                fields![label, url],
             )?;
         }
         if !sas_accreditation_number.is_empty() {
-            db.execute(
-                "INSERT INTO factory_sas VALUES(1,?)",
-                [sas_accreditation_number],
-            )?;
+            db.execute(card_records::INSERT_FACTORY_SAS, [sas_accreditation_number])?;
         }
         if let Some(version) = pp_version {
-            db.execute("INSERT INTO factory_pp VALUES(1,?)", [version.as_slice()])?;
+            db.execute(card_records::INSERT_FACTORY_PP, [version.as_slice()])?;
         }
         let mut card = configuration::load(db, card_eid, highest_port, mode)?;
         install_factory_tests(db, &mut card, factory_tests)
@@ -143,15 +142,15 @@ pub(crate) fn personalise(
 /// SGP.22 Annex D / SGP.02 Annex H. Allocate inside the installation
 /// transaction, in the same namespace for factory and downloaded Profiles.
 pub(crate) fn available_isdp_aid(
-    db: &Connection,
+    db: &Store,
     hint: u64,
     mut available: impl FnMut(&[u8; 16]) -> bool,
-) -> rusqlite::Result<Option<[u8; 16]>> {
+) -> crate::storage::Result<Option<[u8; 16]>> {
     let first = vesta_card::FIRST_ISDP_SLOT;
     let start = first + (hint % u64::from(vesta_card::ISDP_SLOT_COUNT)) as u16;
     // The big-endian slot suffix sorts in AID index order. Seek once per
     // contiguous range, including a second seek only when wrapping around.
-    let mut occupied = db.prepare_cached("SELECT aid FROM profiles WHERE aid >= ? ORDER BY aid")?;
+    let occupied = db.request(profile_records::PROFILES_AID);
     for range in [start..=u16::MAX, first..=start - 1] {
         let mut candidates = range
             .filter_map(vesta_card::isdp_aid)
@@ -162,7 +161,7 @@ pub(crate) fn available_isdp_aid(
         let mut rows = occupied.query([initial.as_slice()])?;
         let mut candidate = Some(initial);
         while let Some(aid) = candidate {
-            let Some(row) = rows.next()? else {
+            let Some(row) = rows.next() else {
                 return Ok(Some(aid));
             };
             match row.get_ref(0)?.as_blob()?.cmp(&aid) {
@@ -175,11 +174,7 @@ pub(crate) fn available_isdp_aid(
     Ok(None)
 }
 
-fn install_factory_tests(
-    db: &Connection,
-    card: &mut Card,
-    profiles: &[&Path],
-) -> Result<(), Error> {
+fn install_factory_tests(db: &Store, card: &mut Card, profiles: &[&Path]) -> Result<(), Error> {
     if profiles.is_empty() {
         return Ok(());
     }
@@ -244,12 +239,13 @@ fn install_factory_tests(
         let name = format!("Factory test profile {}", index + 1);
         crate::storage::schema::execute_one(
             db,
-            "INSERT INTO profiles(iccid,aid,provider,name,class,upp) VALUES(?,?,'',?,0,?)",
-            params![iccid.as_slice(), aid.as_slice(), name, package.as_slice()],
+            profile_records::INSERT_PROFILES_BY_ICCID_AID_PROVIDER_NAME,
+            fields![iccid.as_slice(), aid.as_slice(), name, package.len()],
         )?;
+        crate::storage::packages::save_bytes(db, &iccid, &package)?;
         crate::storage::schema::execute_one(
             db,
-            "INSERT INTO factory_test_profiles VALUES(?)",
+            profile_records::INSERT_FACTORY_TEST_PROFILES,
             [iccid.as_slice()],
         )?;
         let mut ara = image.ara.take();
@@ -279,7 +275,7 @@ fn install_factory_tests(
 
 fn publish(
     target: &Path,
-    initialise: impl FnOnce(&Connection) -> Result<(), Error>,
+    initialise: impl FnOnce(&Store) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let parent = target
         .parent()
@@ -292,13 +288,11 @@ fn publish(
     let result = (|| -> Result<(), Error> {
         let source = staging.join("card.db");
         let file = private_fs::create_private_file(&source)?;
-        let mut db = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        crate::logging::trace_database(&mut db)?;
-        db.pragma_update(None, "foreign_keys", true)?;
+        let db = Store::create(&source)?;
         let tx = db.transaction()?;
         initialise(&tx)?;
         tx.commit()?;
-        db.close().map_err(|(_, error)| error)?;
+        drop(db);
         file.sync_all()?;
         // hard_link fails if another initialiser has already published this name.
         fs::hard_link(&source, target)?;
@@ -329,13 +323,14 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::access::card as card_records;
+    use crate::storage::access::profiles as profile_records;
     use std::sync::Barrier;
 
     #[test]
     fn isdp_allocation_wraps_past_the_last_occupied_slot() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE profiles(aid BLOB PRIMARY KEY)")
-            .unwrap();
+        let db = Store::in_memory().unwrap();
+
         let first = available_isdp_aid(&db, 0, |_| true).unwrap().unwrap();
         assert_eq!(
             first,
@@ -346,14 +341,17 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&last[13..], &[0xff, 0xff, 0]);
-        for aid in [first.as_slice(), last.as_slice(), &first[..12]] {
-            db.execute("INSERT INTO profiles VALUES(?)", [aid]).unwrap();
+        for (index, aid) in [first.as_slice(), last.as_slice(), &first[..12]]
+            .into_iter()
+            .enumerate()
+        {
+            db.seed_profile(&[index as u8; 10], aid);
         }
         let next = available_isdp_aid(&db, last_hint, |_| true)
             .unwrap()
             .unwrap();
         assert_eq!(&next[13..], &[0, 0x11, 0]);
-        db.execute("DELETE FROM profiles WHERE aid=?", [first.as_slice()])
+        db.execute(profile_records::REMOVE_PROFILES_BY_AID, [first.as_slice()])
             .unwrap();
         assert_eq!(
             available_isdp_aid(&db, last_hint, |_| true).unwrap(),
@@ -363,32 +361,22 @@ mod tests {
 
     #[test]
     fn isdp_allocation_scans_a_dense_prefix_once_and_skips_conflicting_aids() {
-        use rusqlite::trace::{TraceEvent, TraceEventCodes};
-        use std::cell::Cell;
-        thread_local! {
-            static STATEMENTS: Cell<usize> = const { Cell::new(0) };
-        }
-        let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE profiles(aid BLOB UNIQUE NOT NULL)")
-            .unwrap();
+        let db = Store::in_memory().unwrap();
+
         let aid = |index| vesta_card::isdp_aid(vesta_card::FIRST_ISDP_SLOT + index).unwrap();
         {
-            let mut insert = db.prepare("INSERT INTO profiles VALUES(?)").unwrap();
-            for i in (0..1000).chain([1001, 1003]) {
-                insert.execute([aid(i)]).unwrap();
+            let tx = db.transaction().unwrap();
+            for index in (0..1000u16).chain([1001, 1003]) {
+                let mut id = [0; 10];
+                id[..2].copy_from_slice(&index.to_be_bytes());
+                db.seed_profile(&id, &aid(index));
             }
+            tx.commit().unwrap();
         }
-        STATEMENTS.set(0);
-        db.trace_v2(
-            TraceEventCodes::SQLITE_TRACE_STMT,
-            Some(|_: TraceEvent<'_>| STATEMENTS.set(STATEMENTS.get() + 1)),
-        )
-        .unwrap();
+        let before = db.operation_count();
         let found = available_isdp_aid(&db, 0, |id| *id != aid(1000)).unwrap();
-        db.trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
-            .unwrap();
         assert_eq!(found, Some(aid(1002)));
-        assert_eq!(STATEMENTS.get(), 1);
+        assert_eq!(db.operation_count() - before, 1);
     }
 
     #[test]
@@ -397,7 +385,7 @@ mod tests {
         fs::create_dir(&parent).unwrap();
         let target = parent.join("card.db");
         assert!(publish(&target, |db| {
-            db.execute_batch("CREATE TABLE partial(x);")?;
+            db.execute(card_records::INSERT_FACTORY_RAT, [])?;
             assert!(!target.exists());
             Err("interrupted".into())
         })
@@ -408,8 +396,7 @@ mod tests {
             let start = |id| {
                 barrier.wait();
                 publish(&target, |db| {
-                    db.execute_batch("CREATE TABLE card(id INTEGER);")?;
-                    db.execute("INSERT INTO card VALUES(?)", [id])?;
+                    db.execute(card_records::INSERT_CARD_BY_EID, [[id; 16]])?;
                     Ok(())
                 })
                 .is_ok()
@@ -417,11 +404,11 @@ mod tests {
             let first = scope.spawn(move || start(1));
             let other_won = start(2);
             assert_ne!(first.join().unwrap(), other_won);
-            let db = Connection::open(&target).unwrap();
-            let id: i32 = db
-                .query_row("SELECT id FROM card", [], |row| row.get(0))
+            let db = Store::open(&target).unwrap();
+            let id: [u8; 16] = db
+                .query_row(card_records::CARD_EID, [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(id, if other_won { 2 } else { 1 });
+            assert_eq!(id, if other_won { [2; 16] } else { [1; 16] });
         });
         assert_eq!(parent.read_dir().unwrap().count(), 1);
         fs::remove_dir_all(parent).unwrap();

@@ -1,20 +1,21 @@
-use super::{domain_key_move, load_dap, sql, Backend};
+use super::{domain_key_move, load_dap, map_storage_error, Backend};
+use crate::storage::access::registry as registry_records;
+use crate::storage::fields;
 use crate::storage::schema;
-use rusqlite::params;
 use vesta_card::{Result, Sw};
 
 impl vesta_card::SecurityDomainBackend for Backend<'_> {
     fn receipt_counter(&mut self, iccid: &[u8; 10], domain: &[u8]) -> Result<u16> {
-        use rusqlite::OptionalExtension;
+        use crate::storage::OptionalRecord;
         let result = self
             .db
             .query_row(
-                "SELECT value FROM domain_receipt_counters WHERE iccid=? AND aid=?",
-                params![iccid.as_slice(), domain],
+                registry_records::DOMAIN_RECEIPT_COUNTERS_VALUE,
+                fields![iccid.as_slice(), domain],
                 |row| row.get(0),
             )
             .optional();
-        self.storage_result(sql(result))
+        self.storage_result(map_storage_error(result))
             .map(Option::unwrap_or_default)
     }
 
@@ -26,13 +27,10 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
     ) -> Result<()> {
         let result = schema::execute_one(
             self.db,
-            "INSERT INTO domain_receipt_counters(iccid,aid,value)
-             SELECT ?1,?2,?3+1 WHERE ?3=coalesce((SELECT value FROM domain_receipt_counters
-                WHERE iccid=?1 AND aid=?2),0)
-             ON CONFLICT(iccid,aid) DO UPDATE SET value=excluded.value",
-            params![iccid.as_slice(), domain, signed],
+            registry_records::SAVE_DOMAIN_RECEIPT_COUNTERS,
+            fields![iccid.as_slice(), domain, signed],
         );
-        self.storage_result(sql(result))
+        self.storage_result(map_storage_error(result))
     }
 
     fn start_domain_scp11(
@@ -84,15 +82,15 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
 
     fn stored_domain_keysets(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<Vec<(u8, u8)>> {
         let result = (|| {
-            let mut statement = self.db.prepare(
-                "SELECT version, length(keys)/3 FROM scp03_keysets WHERE iccid=? AND aid=? ORDER BY version",
-            )?;
-            let rows = statement.query_map(params![iccid.as_slice(), aid], |row| {
+            let statement = self
+                .db
+                .request(registry_records::READ_SCP03_KEYSETS_BY_ICCID_AID);
+            let rows = statement.query_map(fields![iccid.as_slice(), aid], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
             rows.collect()
         })();
-        self.storage_result(sql(result))
+        self.storage_result(map_storage_error(result))
     }
 
     fn incomplete_domain_keysets(
@@ -101,41 +99,35 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         aid: &[u8],
     ) -> Result<Vec<(u8, u8, u8)>> {
         let result = (|| {
-            let mut statement = self.db.prepare(
-                "SELECT version, length(keys)/3, slots FROM scp03_incomplete WHERE iccid=? AND aid=? ORDER BY version",
-            )?;
-            let rows = statement.query_map(params![iccid.as_slice(), aid], |row| {
+            let statement = self.db.request(registry_records::READ_SCP03_INCOMPLETE);
+            let rows = statement.query_map(fields![iccid.as_slice(), aid], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
             rows.collect()
         })();
-        self.storage_result(sql(result))
+        self.storage_result(map_storage_error(result))
     }
 
     fn managed_key_versions(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<Vec<u8>> {
         let result = (|| {
-            let mut statement = self.db.prepare_cached(
-                "SELECT version FROM scp80_managed_factory_sets WHERE iccid=?1 AND aid=?2
-                 UNION ALL SELECT version FROM scp03_managed_versions WHERE iccid=?1 AND aid=?2",
-            )?;
-            let rows = statement.query_map(params![iccid, aid], |row| row.get(0))?;
+            let statement = self
+                .db
+                .request(registry_records::SCP80_MANAGED_FACTORY_SETS_VERSION);
+            let rows = statement.query_map(fields![iccid, aid], |row| row.get(0))?;
             rows.collect()
         })();
-        self.storage_result(sql(result))
+        self.storage_result(map_storage_error(result))
     }
 
     fn transport_key_slots(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<Vec<(u8, u8, u8)>> {
         let result = (|| {
-            let mut statement = self.db.prepare_cached(
-                "SELECT version,length(key),1 << (id-1) FROM scp80_keys
-                 WHERE iccid=? AND aid=? ORDER BY version,id",
-            )?;
-            let rows = statement.query_map(params![iccid, aid], |row| {
+            let statement = self.db.request(registry_records::READ_SCP80_KEYS);
+            let rows = statement.query_map(fields![iccid, aid], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
             rows.collect()
         })();
-        self.storage_result(sql(result))
+        self.storage_result(map_storage_error(result))
     }
 
     fn add_domain_keys(
@@ -147,7 +139,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         keys: &[u8],
         provisioned: [Option<&[u8]>; 3],
     ) -> Result<()> {
-        use rusqlite::OptionalExtension;
+        use crate::storage::OptionalRecord;
         use zeroize::Zeroizing;
         let count = slots.len();
         if count == 0 || slots.end > 3 || !keys.len().is_multiple_of(count) {
@@ -161,18 +153,18 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
             return Err(Sw::DATA);
         }
         let occupied = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM scp03_keysets WHERE iccid=? AND aid=? AND version=?)",
-            params![iccid.as_slice(), aid, version],
+            registry_records::HAS_SCP03_KEYSETS,
+            fields![iccid.as_slice(), aid, version],
             |row| row.get::<_, bool>(0),
         );
-        if self.storage_result(sql(occupied))? {
+        if self.storage_result(map_storage_error(occupied))? {
             return Err(Sw::DATA);
         }
         let pending = self
             .db
             .query_row(
-                "SELECT slots, keys FROM scp03_incomplete WHERE iccid=? AND aid=? AND version=?",
-                params![iccid.as_slice(), aid, version],
+                registry_records::READ_SCP03_INCOMPLETE_BY_VERSION_ICCID_AID,
+                fields![iccid.as_slice(), aid, version],
                 |row| {
                     Ok((
                         row.get::<_, u8>(0)?,
@@ -182,7 +174,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
             )
             .optional();
         let (stored, mut combined) = self
-            .storage_result(sql(pending))?
+            .storage_result(map_storage_error(pending))?
             .unwrap_or_else(|| (0, Zeroizing::new(vec![0; 3 * width])));
         let added = ((1u8 << count) - 1) << first;
         if combined.len() != 3 * width {
@@ -204,10 +196,10 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
             self.add_domain_keyset(iccid, aid, version, &combined)?;
             if stored != 0 {
                 let deleted = self.db.execute(
-                    "DELETE FROM scp03_incomplete WHERE iccid=? AND aid=? AND version=?",
-                    params![iccid.as_slice(), aid, version],
+                    registry_records::REMOVE_SCP03_INCOMPLETE,
+                    fields![iccid.as_slice(), aid, version],
                 );
-                self.storage_result(sql(deleted.and_then(schema::expect_one)))?;
+                self.storage_result(map_storage_error(deleted.and_then(schema::expect_one)))?;
             }
         } else {
             self.save_partial_domain_keys(iccid, aid, version, occupied | added, &combined)?;
@@ -216,12 +208,11 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         let allocated = self
             .db
             .execute(
-                "INSERT INTO scp03_domain_allocations(iccid,aid,bytes) VALUES(?1,?2,?3)
-             ON CONFLICT(iccid,aid) DO UPDATE SET bytes=bytes+excluded.bytes",
-                params![iccid, aid, charge],
+                registry_records::SAVE_SCP03_DOMAIN_ALLOCATIONS,
+                fields![iccid, aid, charge],
             )
             .and_then(schema::expect_one);
-        self.storage_result(sql(allocated))?;
+        self.storage_result(map_storage_error(allocated))?;
         Ok(())
     }
 
@@ -375,11 +366,10 @@ impl Backend<'_> {
         keys: &[u8],
     ) -> Result<()> {
         let result = self.db.execute(
-            "INSERT INTO scp03_keysets(iccid,aid,version,keys) VALUES(?,?,?,?)
-             ON CONFLICT(iccid,aid,version) DO NOTHING",
-            params![iccid.as_slice(), aid, version, keys],
+            registry_records::SAVE_SCP03_KEYSETS,
+            fields![iccid.as_slice(), aid, version, keys],
         );
-        if self.storage_result(sql(result))? == 0 {
+        if self.storage_result(map_storage_error(result))? == 0 {
             return Err(Sw::DATA);
         }
         Ok(())
@@ -395,12 +385,11 @@ impl Backend<'_> {
         let saved = self
             .db
             .execute(
-                "INSERT INTO scp03_keysets(iccid,aid,version,keys) VALUES(?,?,?,?)
-             ON CONFLICT(iccid,aid,version) DO UPDATE SET keys=excluded.keys",
-                params![iccid.as_slice(), aid, version, keys],
+                registry_records::SAVE_SCP03_KEYSETS_BY_ICCID_AID_VERSION_KEYS,
+                fields![iccid.as_slice(), aid, version, keys],
             )
             .and_then(schema::expect_one);
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
     }
 }
 
@@ -414,11 +403,10 @@ impl Backend<'_> {
         keys: &[u8],
     ) -> Result<()> {
         let saved = self.db.execute(
-            "INSERT INTO scp03_incomplete(iccid,aid,version,slots,keys) VALUES(?,?,?,?,?)
-             ON CONFLICT(iccid,aid,version) DO UPDATE SET slots=excluded.slots,keys=excluded.keys",
-            params![iccid, aid, version, slots, keys],
+            registry_records::SAVE_SCP03_INCOMPLETE,
+            fields![iccid, aid, version, slots, keys],
         );
-        self.storage_result(sql(saved.and_then(schema::expect_one)))
+        self.storage_result(map_storage_error(saved.and_then(schema::expect_one)))
     }
 
     fn saved_domain_keyset(
@@ -428,15 +416,16 @@ impl Backend<'_> {
         version: u8,
         width: usize,
     ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
-        use rusqlite::OptionalExtension;
-        let saved = sql(self
-            .db
-            .query_row(
-                "SELECT keys FROM scp03_keysets WHERE iccid=? AND aid=? AND version=?",
-                params![iccid.as_slice(), aid, version],
-                |row| row.get::<_, Vec<u8>>(0).map(zeroize::Zeroizing::new),
-            )
-            .optional());
+        use crate::storage::OptionalRecord;
+        let saved = map_storage_error(
+            self.db
+                .query_row(
+                    registry_records::SCP03_KEYSETS_KEYS,
+                    fields![iccid.as_slice(), aid, version],
+                    |row| row.get::<_, Vec<u8>>(0).map(zeroize::Zeroizing::new),
+                )
+                .optional(),
+        );
         let saved = self.storage_result(saved)?;
         if saved.as_ref().is_some_and(|keys| keys.len() != 3 * width) {
             return self.storage_result(Err(Sw(0x6581)));

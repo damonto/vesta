@@ -1,9 +1,12 @@
 //! Original GSMA TS.48 v7.0 profiles distributed with the v7.1 specification.
 use super::*;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 fn fixture(variant: &str) -> Vec<u8> {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v7.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v7.0.zip",
+    );
     let output = std::process::Command::new("unzip")
         .arg("-p")
         .arg(archive)
@@ -68,7 +71,7 @@ fn check_restart(variant: &str, rfm_count: usize) {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("ts48.db");
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 0, false, &vesta_card::FIRST_ISDP_AID);
     drop(db);
 
@@ -127,11 +130,7 @@ fn check_restart(variant: &str, rfm_count: usize) {
         record_reply(&committed)
     );
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_test_update BEFORE INSERT ON profile_files
-             WHEN NEW.fid=0x2ffb BEGIN SELECT RAISE(ABORT,'test interrupted write'); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "profile_files").field("fid", 0x2ffb));
     update[5..].fill(0x32);
     assert_eq!(host.transmit(&update), [0x65, 0x81]);
     // Storage failure closes the live interface; recovery uses the committed DB.
@@ -145,12 +144,7 @@ fn check_restart(variant: &str, rfm_count: usize) {
         host.transmit(&[0, 0xb2, 1, 4, 124]),
         record_reply(&committed)
     );
-    assert_eq!(
-        host.db
-            .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
-            .unwrap(),
-        "ok"
-    );
+    crate::storage::schema::check_format(&host.db).unwrap();
 }
 
 #[test]

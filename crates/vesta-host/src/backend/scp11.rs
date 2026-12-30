@@ -1,11 +1,11 @@
 //! GlobalPlatform Amendment F, MUTUAL AUTHENTICATE (SCP11a and SCP11c).
 use super::scp11_cert;
+use crate::storage::Store;
 use crate::{
     crypto::ec::{Curve, PrivateKey},
     der,
     scp::scp03,
 };
-use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use vesta_card::{AraSession, Result, Sw};
 use vesta_profile::security_domain::{Scp11Dek, Scp11Domain};
@@ -108,7 +108,7 @@ fn agree(key: &PrivateKey, encoded: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 pub(super) fn start(
-    db: &Connection,
+    db: &Store,
     domain: &Scp11Domain<'_>,
     [version, id]: [u8; 2],
     verified: Option<&[u8]>,

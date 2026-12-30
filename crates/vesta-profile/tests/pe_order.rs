@@ -9,10 +9,7 @@ fn misplaced_profile_elements_abort_at_the_requesting_element() {
         (4, Error::Conflict, 131, 10),
     ] {
         for version in [2, 3] {
-            let path = format!(
-                "{}/../vesta-testkit/fixtures/tca/8.2.1.{case}-v{version}.der",
-                env!("CARGO_MANIFEST_DIR")
-            );
+            let path = format!("../vesta-testkit/fixtures/tca/8.2.1.{case}-v{version}.der");
             let package = std::fs::read(path).unwrap();
             let mut statuses = Vec::new();
             let result = interpret_with_entropy(

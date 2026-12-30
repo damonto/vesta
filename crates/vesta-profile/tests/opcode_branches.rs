@@ -3,8 +3,9 @@ use vesta_profile::install;
 
 #[test]
 fn installed_cap_compares_signed_values_and_references_and_returns_from_shared_subroutine() {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let output = Command::new("unzip")
         .arg("-p")
         .arg(archive)

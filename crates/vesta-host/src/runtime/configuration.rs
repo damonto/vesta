@@ -1,30 +1,40 @@
-//! Build the platform card from its SQLite settings before installing or restoring Profiles.
+//! Build the platform card from its redb settings before installing or restoring Profiles.
+use crate::storage::access::card as card_records;
+use crate::storage::{OptionalRecord, Store};
 use crate::{
     identity::Identity,
     runtime::{monotonic_micros, RAM_CAPACITY},
     Error,
 };
-use rusqlite::{Connection, OptionalExtension};
 use vesta_card::{lsi::MepMode, Card, Eid, RulesAuthorisationTable, TreInfo};
 
-pub(crate) fn factory_rat(db: &Connection) -> Result<RulesAuthorisationTable, Error> {
-    let der: Vec<u8> =
-        db.query_row("SELECT der FROM factory_rat WHERE slot=1", [], |r| r.get(0))?;
+pub(crate) fn factory_rat(db: &Store) -> Result<RulesAuthorisationTable, Error> {
+    let der: Vec<u8> = db.query_row(card_records::FACTORY_RAT_DER, [], |r| r.get(0))?;
     RulesAuthorisationTable::parse(&der).map_err(|_| "invalid factory RAT".into())
 }
 
+pub(super) fn certification(db: &Store) -> Result<Option<(String, String)>, Error> {
+    let certification: Option<(String, String)> = db
+        .query_row(card_records::READ_FACTORY_CERTIFICATION, [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    if vesta_card::RSP_V3 && certification.is_none() {
+        return Err("card lacks the DLOA certification data required by SGP.22 v3.1".into());
+    }
+    Ok(certification)
+}
+
 pub(crate) fn load(
-    db: &Connection,
+    db: &Store,
     card_eid: Eid,
     highest_port: u8,
     mode: MepMode,
 ) -> Result<Card, Error> {
     let tre = db
-        .query_row(
-            "SELECT product_reference,remote_memory FROM factory_tre WHERE slot=1",
-            [],
-            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
-        )
+        .query_row(card_records::READ_FACTORY_TRE, [], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?))
+        })
         .optional()?
         .map(|(label, remote)| TreInfo::new(label.as_deref(), remote))
         .transpose()
@@ -32,7 +42,7 @@ pub(crate) fn load(
     let mut card = Card::new_with_tre(card_eid, tre);
     card.set_card_ara(crate::ara::load_card(db)?);
     if let Some(number) = db
-        .query_row("SELECT number FROM factory_sas WHERE slot=1", [], |r| {
+        .query_row(card_records::FACTORY_SAS_NUMBER, [], |r| {
             r.get::<_, String>(0)
         })
         .optional()?
@@ -41,7 +51,7 @@ pub(crate) fn load(
             .map_err(|_| "invalid stored SAS accreditation number")?;
     }
     if let Some(version) = db
-        .query_row("SELECT version FROM factory_pp WHERE slot=1", [], |r| {
+        .query_row(card_records::FACTORY_PP_VERSION, [], |r| {
             r.get::<_, Vec<u8>>(0)
         })
         .optional()?
@@ -51,41 +61,22 @@ pub(crate) fn load(
             .map_err(|_| "invalid stored protection profile version")?;
         card.set_pp_version(version);
     }
-    let certification: Option<(String, String)> = db
-        .query_row(
-            "SELECT platform_label,discovery_url FROM factory_certification WHERE slot=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    if let Some((label, url)) = certification {
+    if let Some((label, url)) = certification(db)? {
         card.set_certification_data(&label, &url)
             .map_err(|_| "invalid stored certification data")?;
-    } else if vesta_card::RSP_V3 {
-        return Err("card lacks the DLOA certification data required by SGP.22 v3.1".into());
     }
     let classes: Option<Vec<u8>> = db
-        .query_row(
-            "SELECT value FROM factory_env_classes WHERE slot=1",
-            [],
-            |r| r.get(0),
-        )
+        .query_row(card_records::FACTORY_ENV_CLASSES_VALUE, [], |r| r.get(0))
         .optional()?;
     card.set_factory_env_classes(classes.as_deref())
         .map_err(|_| "invalid stored factory EF.ENV-CLASSES")?;
     let umpc = db
-        .query_row("SELECT value FROM factory_umpc WHERE slot=1", [], |r| {
-            r.get(0)
-        })
+        .query_row(card_records::FACTORY_UMPC_VALUE, [], |r| r.get(0))
         .optional()?;
     card.set_factory_umpc(umpc)
         .map_err(|_| "invalid stored factory EF.UMPC")?;
     let info: Option<Vec<u8>> = db
-        .query_row(
-            "SELECT additional_info FROM eum_info WHERE slot=1",
-            [],
-            |r| r.get(0),
-        )
+        .query_row(card_records::EUM_INFO_ADDITIONAL_INFO, [], |r| r.get(0))
         .optional()?;
     card.set_additional_euicc_info(info.as_deref())
         .map_err(|_| "invalid stored additional eUICC information")?;
@@ -102,19 +93,16 @@ pub(crate) fn load(
         0xff, // ECIES B, SUCI, DNS, SCP11a/c, BF20, S16, enhanced AKA and IoT minimal
     ])
     .map_err(|_| "invalid platform UICC capability bits")?;
-    let mut roots = db.prepare("SELECT address FROM root_discovery ORDER BY position")?;
+    let roots = db.request(card_records::ROOT_DISCOVERY_ADDRESS);
     for root in roots.query_map([], |r| r.get::<_, String>(0))? {
         card.addresses
             .add_root_ds(&root?)
             .map_err(|_| "invalid or duplicate Root SM-DS address")?;
     }
-    drop(roots);
     if let Some((name, ci)) = db
-        .query_row(
-            "SELECT address,allowed_ci FROM factory_dp WHERE slot=1",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get(1)?)),
-        )
+        .query_row(card_records::READ_FACTORY_DP, [], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?))
+        })
         .optional()?
     {
         card.addresses
@@ -122,11 +110,9 @@ pub(crate) fn load(
             .map_err(|_| "invalid stored factory SM-DP+ address")?;
     }
     if let Some((address, ci)) = db
-        .query_row(
-            "SELECT address,allowed_ci FROM configured_dp WHERE slot=1",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get(1)?)),
-        )
+        .query_row(card_records::READ_CONFIGURED_DP, [], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?))
+        })
         .optional()?
     {
         card.addresses

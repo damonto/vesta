@@ -630,8 +630,9 @@ fn object_snapshot_checks_reachability_types_and_aliases_before_replacing_state(
 #[test]
 fn service_abort_releases_its_new_object_at_entry_exit() {
     extern crate std;
-    let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = std::path::Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let output = std::process::Command::new("unzip")
         .arg("-p")
         .arg(archive)

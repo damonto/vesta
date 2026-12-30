@@ -1,11 +1,12 @@
 //! ETSI TS 102 484 §7.3 strong-GBA APDU connections.
 use super::{hmac, payload, STORE};
+use crate::storage::access::credentials as credential_records;
+use crate::storage::{fields, OptionalRecord, Store};
 use crate::{
     der::{end, next, single, wrap, Result},
     identity::crypto,
     storage::schema::execute_one,
 };
-use rusqlite::{params, Connection, OptionalExtension};
 use vesta_card::{CardProfile, EstablishedConnection, GbaConnection, Sw};
 use zeroize::Zeroizing;
 
@@ -22,24 +23,18 @@ struct Session {
     limit: u64,
 }
 
-pub(crate) fn live(
-    db: &Connection,
-    profile: &CardProfile,
-    aid: &[u8],
-    id: &[u8; 16],
-) -> Result<bool> {
+pub(crate) fn live(db: &Store, profile: &CardProfile, aid: &[u8], id: &[u8; 16]) -> Result<bool> {
     let applet = profile.image.applets.iter().any(|app| app.aid() == aid);
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM gba_active_master WHERE iccid=? AND endpoint=? AND id=?
-         AND (NOT ? OR applet_bound))",
-        params![profile.wire_iccid(), aid, id, applet],
+        credential_records::HAS_GBA_ACTIVE_MASTER,
+        fields![profile.wire_iccid(), aid, id, applet],
         |row| row.get(0),
     )
     .map_err(|_| STORE)
 }
 
 pub(crate) fn begin(
-    db: &Connection,
+    db: &Store,
     profile: &CardProfile,
     aid: &[u8],
     request: &[u8],
@@ -59,9 +54,8 @@ pub(crate) fn begin(
     let applet = profile.image.applets.iter().any(|app| app.aid() == aid);
     let (psk, connections, limit) = db
         .query_row(
-            "SELECT key,connections,counter_limit FROM gba_active_master
-         WHERE iccid=? AND endpoint=? AND id=? AND (NOT ? OR applet_bound)",
-            params![profile.wire_iccid(), aid, master_id, applet],
+            credential_records::READ_GBA_ACTIVE_MASTER,
+            fields![profile.wire_iccid(), aid, master_id, applet],
             |row| {
                 Ok((
                     Zeroizing::new(row.get::<_, [u8; 32]>(0)?),
@@ -74,7 +68,8 @@ pub(crate) fn begin(
         .map_err(|_| STORE)?
         .ok_or(EXPIRED)?;
     if connections <= 1 {
-        execute_one(db, "DELETE FROM gba_master_sa WHERE id=?", [master_id]).map_err(|_| STORE)?;
+        execute_one(db, credential_records::REMOVE_GBA_MASTER_SA, [master_id])
+            .map_err(|_| STORE)?;
         return Err(EXPIRED);
     }
     let limit = u64::from_be_bytes(limit[8..].try_into().map_err(|_| STORE)?);
@@ -123,7 +118,7 @@ pub(crate) fn begin(
     );
     execute_one(
         db,
-        "UPDATE gba_master_sa SET connections=connections-1 WHERE id=?",
+        credential_records::SET_GBA_MASTER_SA_CONNECTIONS,
         [master_id],
     )
     .map_err(|_| STORE)?;

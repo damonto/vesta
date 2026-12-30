@@ -1,7 +1,5 @@
 //! Single-card TS.48 directory, switch and steady-state EF.ICCID reads.
 use super::*;
-use rusqlite::trace::{TraceEvent, TraceEventCodes};
-use std::cell::Cell;
 use std::time::Instant;
 
 #[test]
@@ -41,7 +39,7 @@ fn single_card_scale() {
         let start = Instant::now();
         let mut host = Host::open(&path, None).unwrap();
         let elapsed = start.elapsed();
-        let power_sql = count_statements(&mut host, |host| {
+        let power_operations = count_operations(&mut host, |host| {
             assert_eq!(host.power_on(), vesta_card::ATR);
         });
         open_isdr_channel(&mut host);
@@ -58,8 +56,8 @@ fn single_card_scale() {
         assert_eq!(host.transmit(&hex("00a4000c022fe2")), hex("9000"));
         let expected = [last.as_slice(), &[0x90, 0]].concat();
         counts.push((
-            power_sql,
-            measure_reads(&mut host, &expected, size, elapsed, power_sql),
+            power_operations,
+            measure_reads(&mut host, &expected, size, elapsed, power_operations),
         ));
         if size > 1 {
             let middle = ids.len() / 2;
@@ -89,7 +87,7 @@ fn check_directory(host: &mut Host, ids: &[[u8; 10]]) {
 
 fn seed(path: &Path, package: &[u8], iccid: [u8; 10], size: u16) -> Vec<[u8; 10]> {
     init(path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let mut db = Connection::open(path).unwrap();
+    let db = Store::open(path).unwrap();
     let tx = db.transaction().unwrap();
     let mut ids = Vec::new();
     for index in 0..size {
@@ -106,37 +104,24 @@ fn seed(path: &Path, package: &[u8], iccid: [u8; 10], size: u16) -> Vec<[u8; 10]
     ids
 }
 
-fn count_statements(host: &mut Host, run: impl FnOnce(&mut Host)) -> usize {
-    thread_local! {
-        static STATEMENTS: Cell<usize> = const { Cell::new(0) };
-    }
-    STATEMENTS.set(0);
-    host.db
-        .trace_v2(
-            TraceEventCodes::SQLITE_TRACE_STMT,
-            Some(|_: TraceEvent<'_>| STATEMENTS.set(STATEMENTS.get() + 1)),
-        )
-        .unwrap();
+fn count_operations(host: &mut Host, run: impl FnOnce(&mut Host)) -> usize {
+    let before = host.db.operation_count();
     run(host);
-    host.db
-        .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
-        .unwrap();
-    let sql = STATEMENTS.get();
-    assert!(sql > 0);
-
-    sql
+    let calls = host.db.operation_count() - before;
+    assert!(calls > 0);
+    calls
 }
 
-// Trace just the warm-up read. Keep statement counting out of the timed loop.
+// Trace just the warm-up read. Keep operation counting out of the timed loop.
 fn measure_reads(
     host: &mut Host,
     expected: &[u8],
     size: u16,
     elapsed: std::time::Duration,
-    power_sql: usize,
+    power_operations: usize,
 ) -> usize {
     let read = [0, 0xb0, 0, 0, 10];
-    let sql = count_statements(host, |host| assert_eq!(host.transmit(&read), expected));
+    let calls = count_operations(host, |host| assert_eq!(host.transmit(&read), expected));
     let samples = if cfg!(debug_assertions) { 10 } else { 2000 };
     let mut timings = Vec::with_capacity(samples);
     let start = Instant::now();
@@ -155,7 +140,7 @@ fn measure_reads(
         .find_map(|line| line.strip_prefix("VmRSS:"))
         .unwrap_or("unavailable")
         .trim();
-    eprintln!("profiles={size} open={elapsed:?} rss={rss} sql/power={power_sql} sql/read={sql} samples={samples} reads/s={rate:.0} p50={:.2}us p95={:.2}us p99={:.2}us", us(50), us(95), us(99));
+    eprintln!("profiles={size} open={elapsed:?} rss={rss} operations/power={power_operations} operations/read={calls} samples={samples} reads/s={rate:.0} p50={:.2}us p95={:.2}us p99={:.2}us", us(50), us(95), us(99));
 
-    sql
+    calls
 }

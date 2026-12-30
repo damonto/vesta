@@ -15,8 +15,9 @@ const RAT: &[u8] = &[
 ];
 
 fn load_fixture() -> Vec<u8> {
-    let zip = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let zip = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let file = Command::new("unzip")
         .arg("-p")
         .arg(zip)

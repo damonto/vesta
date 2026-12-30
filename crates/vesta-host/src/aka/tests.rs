@@ -2,6 +2,10 @@ use super::*;
 use crate::der::{take, wrap};
 use crate::runtime::personalisation::init as init_card;
 use crate::runtime::Host;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::access::profiles as profile_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -17,8 +21,9 @@ fn bytes6(n: u64) -> [u8; 6] {
     n.to_be_bytes()[2..].try_into().unwrap()
 }
 fn archived() -> Vec<u8> {
-    let zip = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let zip = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let out = Command::new("unzip")
         .arg("-p")
         .arg(zip)
@@ -33,8 +38,9 @@ fn card(path: &Path, upp: &[u8]) -> Host {
     install_card(path, upp)
 }
 fn install_card(path: &Path, upp: &[u8]) -> Host {
-    let db = Connection::open(path).unwrap();
+    let db = Store::open(path).unwrap();
     crate::restart_tests::insert_profile(&db, upp, 2, true, &vesta_card::FIRST_ISDP_AID);
+    drop(db);
     Host::open(path, None).unwrap()
 }
 fn select(host: &mut Host) {
@@ -144,8 +150,8 @@ fn service_bindings_follow_the_saip_key_owner_and_preserve_shared_replay_state()
     // A service root can have been committed before the offline assignment.
     host.db
         .execute(
-            "INSERT INTO csim_service_key(iccid,aid,service,service_key) VALUES(?,?,128,?)",
-            params![
+            credential_records::INSERT_CSIM_SERVICE_KEY_BY_ICCID_AID_SERVICE_SERVICE_KEY,
+            fields![
                 crate::cli::parse_iccid(ICCID).unwrap(),
                 hex(CSIM),
                 hex("465b5ce8b199b49faa5f0a2ee238a6bc")
@@ -160,7 +166,11 @@ fn service_bindings_follow_the_saip_key_owner_and_preserve_shared_replay_state()
     let mut host = Host::open(&path, None).unwrap();
     let owner: Vec<u8> = host
         .db
-        .query_row("SELECT owner_aid FROM csim_aka_binding", [], |r| r.get(0))
+        .query_row(
+            credential_records::CSIM_AKA_BINDING_OWNER_AID_BY_ALL,
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(owner, USIM);
     select(&mut host);
@@ -203,24 +213,15 @@ fn tuak_known_answer_apdu_counter_rollback_and_deletion() {
         0x8d,
     ];
     let request = req([0x42; 16], &autn);
-    for (table, failure) in [
-        ("aka_sequence", "ABORT,'fixture'"),
-        ("aka_uses", "IGNORE"),
-        ("aka_sequence", "IGNORE"),
-    ] {
-        host.db
-            .execute_batch(&format!(
-                "CREATE TEMP TRIGGER fail_write BEFORE INSERT ON {table}
-                 BEGIN SELECT RAISE({failure}); END;"
-            ))
-            .unwrap();
+    for table in ["aka_sequence", "aka_uses"] {
+        host.db.fail_write(Fault::new(Write::Insert, table));
         assert_eq!(host.transmit(&request), [0x65, 0x81], "{table}");
         drop(host);
         host = Host::open(&path, None).unwrap();
         let rows: usize = host
             .db
             .query_row(
-                "SELECT (SELECT count(*) FROM aka_uses)+(SELECT count(*) FROM aka_sequence)",
+                credential_records::SAVED_AKA_SEQUENCE_AND_USE_COUNT,
                 [],
                 |row| row.get(0),
             )
@@ -237,11 +238,13 @@ fn tuak_known_answer_apdu_counter_rollback_and_deletion() {
     let mut host = Host::open(&path, None).unwrap();
     select(&mut host);
     assert_eq!(host.transmit(&request), [0x6f, 0]);
-    host.db.execute("DELETE FROM profiles", []).unwrap();
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
     assert_eq!(
         host.db
             .query_row(
-                "SELECT (SELECT count(*) FROM aka_sequence)+(SELECT count(*) FROM aka_uses)",
+                credential_records::TUAK_KNOWN_ANSWER_APDU_COUNTER_ROLLBACK_AND_DELETION_AKA_SEQUENCE,
                 [],
                 |r| r.get::<_, u32>(0)
             )
@@ -622,14 +625,12 @@ fn gba_naf_moves_the_private_key_when_the_public_record_was_edited() {
     assert_eq!(host.transmit(&[0, 0xa4, 0, 12, 2, 0x6f, 0xda]), [0x90, 0]);
     assert_eq!(host.transmit(&update), [0x90, 0]);
 
-    host.db.execute_batch(
-        "CREATE TEMP TRIGGER retain_old_key BEFORE DELETE ON gba_naf BEGIN SELECT RAISE(IGNORE); END;"
-    ).unwrap();
+    host.db.fail_write(Fault::new(Write::Delete, "gba_naf"));
     assert_eq!(host.transmit(&derive), [0x65, 0x81]);
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
-    let records = |db: &Connection| -> (usize, usize) {
-        db.query_row("SELECT count(*),min(record) FROM gba_naf", [], |row| {
+    let records = |db: &Store| -> (usize, usize) {
+        db.query_row(credential_records::READ_GBA_NAF_BY_ALL, [], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap()
@@ -665,11 +666,7 @@ fn gba_record_replacement_internal_keys_and_storage_rollback() {
     select(&mut host);
     let challenge = bootstrap_gba_usim(&mut host);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER skip_bootstrap BEFORE UPDATE ON gba_bootstrap
-             BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Update, "gba_bootstrap"));
     assert_eq!(host.transmit(&challenge), [0x65, 0x81]);
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
@@ -687,9 +684,8 @@ fn gba_record_replacement_internal_keys_and_storage_rollback() {
     invalid[39] ^= 1;
     assert_eq!(host.transmit(&invalid), [0x98, 0x62]);
     assert_eq!(host.transmit(&gba_naf_command(b'p'))[..2], [0xdb, 32]);
-    let entries = |db: &Connection| {
-        db.prepare("SELECT record,substr(naf,1,1),hex(internal_key) FROM gba_naf ORDER BY record")
-            .unwrap()
+    let entries = |db: &Store| {
+        db.request(credential_records::NAF_KEY_SLOTS)
             .query_map([], |r| {
                 Ok((
                     r.get::<_, usize>(0)?,
@@ -698,7 +694,7 @@ fn gba_record_replacement_internal_keys_and_storage_rollback() {
                 ))
             })
             .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
+            .collect::<crate::storage::Result<Vec<_>>>()
             .unwrap()
     };
     let before = entries(&host.db);
@@ -712,30 +708,25 @@ fn gba_record_replacement_internal_keys_and_storage_rollback() {
         )
     );
     assert_eq!(before[1].1, b'p');
-    for failure in ["ABORT,'test'", "IGNORE"] {
-        host.db
-            .execute_batch(&format!(
-                "CREATE TEMP TRIGGER fail_naf BEFORE INSERT ON gba_naf
-             BEGIN SELECT RAISE({failure}); END;"
-            ))
-            .unwrap();
-        assert_eq!(host.transmit(&gba_naf_command(b'q')), [0x65, 0x81]);
-        drop(host);
-        host = Host::open(&path, None).unwrap();
-        assert_eq!(entries(&host.db), before);
-        let list = host.card.profiles()[0]
-            .image
-            .application_content(&USIM, 0x6fda)
-            .unwrap();
-        assert_eq!((list[2], list[102]), (b'n', b'p'));
-        select(&mut host);
-    }
+    host.db.fail_write(Fault::new(Write::Insert, "gba_naf"));
+    assert_eq!(host.transmit(&gba_naf_command(b'q')), [0x65, 0x81]);
+    drop(host);
+    host = Host::open(&path, None).unwrap();
+    assert_eq!(entries(&host.db), before);
+    let list = host.card.profiles()[0]
+        .image
+        .application_content(&USIM, 0x6fda)
+        .unwrap();
+    assert_eq!((list[2], list[102]), (b'n', b'p'));
+    select(&mut host);
     assert_eq!(host.transmit(&gba_naf_command(b'q'))[..2], [0xdb, 32]);
-    host.db.execute("DELETE FROM profiles", []).unwrap();
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
     assert!(entries(&host.db).is_empty());
     assert_eq!(
         host.db
-            .query_row("SELECT count(*) FROM gba_bootstrap", [], |r| r
+            .query_row(credential_records::COUNT_GBA_BOOTSTRAP, [], |r| r
                 .get::<_, usize>(0))
             .unwrap(),
         0
@@ -845,15 +836,19 @@ fn csim_wlan_factory_personalization_replay_and_storage_failure() {
     )
     .unwrap();
     assert!(wlan::provision(&path, ICCID, "a0000000871002ff49ff0589", &input).is_err());
-    let db = Connection::open(&path).unwrap();
-    db.execute("UPDATE profiles SET class=0", []).unwrap();
+    Store::open(&path)
+        .unwrap()
+        .execute(profile_records::SET_PROFILES_CLASS, [])
+        .unwrap();
     let error = wlan::provision(&path, ICCID, AID, &input).unwrap_err();
     assert_eq!(
         error.to_string(),
         "WLAN key does not satisfy Test Profile key restrictions"
     );
-    db.execute("UPDATE profiles SET class=2", []).unwrap();
-    drop(db);
+    Store::open(&path)
+        .unwrap()
+        .execute(profile_records::SET_PROFILES_CLASS_BY_ALL, [])
+        .unwrap();
     wlan::provision(&path, ICCID, AID, &input).unwrap();
     let reopen = || {
         let mut host = Host::open(&path, None).unwrap();
@@ -870,24 +865,29 @@ fn csim_wlan_factory_personalization_replay_and_storage_failure() {
     const WINDOW: u64 = 1 << 28;
     let previous = bytes6(SQN - WINDOW - 1);
     host.db
-        .execute("UPDATE csim_wlan SET sqn=?", [previous])
+        .execute(credential_records::SET_CSIM_WLAN_SQN_BY_ALL, [previous])
         .unwrap();
     let resync = host.transmit(&request);
     assert!(matches!(resync.as_slice(), [1, auts @ .., 0x90, 0] if auts.len() == 14));
     assert_eq!(
         host.db
-            .query_row("SELECT sqn FROM csim_wlan", [], |r| r.get::<_, [u8; 6]>(0))
+            .query_row(credential_records::CSIM_WLAN_SQN, [], |r| r
+                .get::<_, [u8; 6]>(0))
             .unwrap(),
         previous
     );
     host.db
-        .execute("UPDATE csim_wlan SET sqn=?", [bytes6(SQN - WINDOW)])
+        .execute(
+            credential_records::SET_CSIM_WLAN_SQN_BY_ALL,
+            [bytes6(SQN - WINDOW)],
+        )
         .unwrap();
-    host.db.execute_batch("CREATE TRIGGER fail_wlan BEFORE UPDATE ON csim_wlan BEGIN SELECT RAISE(ABORT,'fixture'); END").unwrap();
+    host.db
+        .fail_write_across_reopen(Fault::new(Write::Update, "csim_wlan"));
     assert_eq!(host.transmit(&request), [0x65, 0x81]);
     drop(host);
     let mut host = reopen();
-    host.db.execute_batch("DROP TRIGGER fail_wlan").unwrap();
+    host.db.clear_fault();
     assert_eq!(host.transmit(&request), expected);
     assert_eq!(host.transmit(&hex("805c0000")), [0x69, 0x85]);
     drop(host);
@@ -902,10 +902,12 @@ fn csim_wlan_factory_personalization_replay_and_storage_failure() {
     assert_eq!(host.transmit(&req([0; 16], &[0; 16])), [0x6f, 0]);
     assert_eq!(host.transmit(&select_csim), [0x90, 0]);
     assert_eq!(host.transmit(&request), [0x6f, 0]);
-    host.db.execute("DELETE FROM profiles", []).unwrap();
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
     assert_eq!(
         host.db
-            .query_row("SELECT COUNT(*) FROM csim_wlan", [], |r| r
+            .query_row(credential_records::COUNT_CSIM_WLAN, [], |r| r
                 .get::<_, usize>(0))
             .unwrap(),
         0

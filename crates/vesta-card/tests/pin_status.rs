@@ -32,8 +32,9 @@ fn fixture_variant(version: &str) -> vesta_profile::InstalledProfile {
 }
 
 fn fixture_bytes(version: &str) -> Vec<u8> {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let fixture = Command::new("unzip")
         .arg("-p")
         .arg(archive)

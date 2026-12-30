@@ -1,4 +1,5 @@
-use super::{sql, Backend};
+use super::{map_storage_error, Backend};
+use crate::storage::access::credentials as credential_records;
 use crate::storage::schema::expect_one;
 use vesta_card::{CardProfile, GsmDiallingNumber, Result, Sw};
 
@@ -76,15 +77,14 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         df: u16,
         key_reference: u8,
     ) -> Result<vesta_card::EapSimState> {
-        use rusqlite::{params, OptionalExtension};
+        use crate::storage::{fields, OptionalRecord};
         use vesta_card::{EapSimReauth, EapSimState};
         let permanent = self.eap_sim_identity(profile, aid, df, key_reference)?;
         let saved = self
             .db
             .query_row(
-                "SELECT pseudonym,reauth_identity,master_key,counter FROM eap_sim_state
-             WHERE iccid=? AND aid=? AND df=? AND key_reference=? AND permanent=?",
-                params![profile.wire_iccid(), aid, df, key_reference, permanent],
+                credential_records::READ_EAP_SIM_STATE,
+                fields![profile.wire_iccid(), aid, df, key_reference, permanent],
                 |r| {
                     Ok(EapSimState {
                         pseudonym: r.get(0)?,
@@ -100,7 +100,7 @@ impl vesta_card::NetworkBackend for Backend<'_> {
                 },
             )
             .optional();
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
             .map(Option::unwrap_or_default)
     }
 
@@ -115,13 +115,8 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         let permanent = self.eap_sim_identity(profile, aid, df, key_reference)?;
         let reauth = state.reauth.as_ref();
         let write = self.db.execute(
-            "INSERT INTO eap_sim_state
-                (iccid,aid,df,key_reference,permanent,pseudonym,reauth_identity,master_key,counter)
-             VALUES (?,?,?,?,?,?,?,?,?)
-             ON CONFLICT(iccid,aid,df,key_reference) DO UPDATE SET permanent=excluded.permanent,
-                pseudonym=excluded.pseudonym, reauth_identity=excluded.reauth_identity,
-                master_key=excluded.master_key, counter=excluded.counter",
-            rusqlite::params![
+            credential_records::SAVE_EAP_SIM_STATE,
+            crate::storage::fields![
                 profile.wire_iccid(),
                 aid,
                 df,
@@ -133,7 +128,7 @@ impl vesta_card::NetworkBackend for Backend<'_> {
                 reauth.map(|v| v.counter)
             ],
         );
-        self.storage_result(sql(write.and_then(expect_one)))
+        self.storage_result(map_storage_error(write.and_then(expect_one)))
     }
 
     fn authenticate_eap(

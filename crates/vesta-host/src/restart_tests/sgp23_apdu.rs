@@ -1,5 +1,6 @@
 //! SGP.23-1 v3.1.3 ES10 sequences using Annex D terminal APDUs.
 use super::*;
+use crate::storage::access::profiles as profile_records;
 
 const EID1: &str = "89049032123451234512345678901235";
 const DEFAULT_RAT: &str = "bf4319a017301580020560a10b30098003eeeeee8100820082020780";
@@ -138,7 +139,7 @@ fn set_nickname_on_enabled_and_disabled_profiles() {
             std::process::id()
         ));
         init(&path, parse_eid(EID1).unwrap()).unwrap();
-        let db = Connection::open(&path).unwrap();
+        let db = Store::open(&path).unwrap();
         insert_profile(
             &db,
             OPERATIONAL_PROFILE_1,
@@ -146,7 +147,7 @@ fn set_nickname_on_enabled_and_disabled_profiles() {
             enabled,
             &vesta_card::FIRST_ISDP_AID,
         );
-        db.execute("UPDATE profiles SET nickname=?", [initial])
+        db.execute(profile_records::SET_PROFILES_NICKNAME_BY_ALL, [initial])
             .unwrap();
         drop(db);
 
@@ -222,7 +223,7 @@ fn nickname_character_limit_survives_segmented_store_and_reopen() {
     let path = std::env::temp_dir().join(format!("vesta-nick-limit-{}.db", std::process::id()));
     let iccid = hex("989209012143658709f5");
     init(&path, parse_eid(EID1).unwrap()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(
         &db,
         OPERATIONAL_PROFILE_1,
@@ -451,10 +452,10 @@ fn sep_case3_persists_profile_state_and_each_configured_notification() {
     let iccid = wire_iccid(&profile_image(&upp).unwrap());
     let path = std::env::temp_dir().join(format!("vesta-case3-events-{}.db", std::process::id()));
     init(&path, parse_eid(EID1).unwrap()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, false, &vesta_card::FIRST_ISDP_AID);
     db.execute(
-        "INSERT INTO subscriptions VALUES(?,112,'notify.example')",
+        profile_records::SEED_MANAGEMENT_SUBSCRIPTION,
         [iccid.as_slice()],
     )
     .unwrap();
@@ -567,21 +568,21 @@ fn sep_memory_reset_for_operational_profiles_and_default_address() {
             },
         )
         .unwrap();
-        let db = Connection::open(&path).unwrap();
+        let db = Store::open(&path).unwrap();
         let enabled = sequence == 2;
         insert_profile(&db, &upp, 2, enabled, &vesta_card::FIRST_ISDP_AID);
         if !enabled {
             let second_aid = vesta_card::isdp_aid(0x11).unwrap();
             insert_profile(&db, &second, 2, false, &second_aid);
             db.execute(
-                "UPDATE profiles SET nickname='Nickname 3' WHERE aid=?",
+                profile_records::SET_PROFILES_NICKNAME_BY_AID,
                 [second_aid.as_slice()],
             )
             .unwrap();
         }
         db.execute(
-            "INSERT INTO subscriptions VALUES(?,16,?)",
-            params![first_iccid.as_slice(), DP],
+            profile_records::INSERT_SUBSCRIPTIONS_BY_ALL,
+            fields![first_iccid.as_slice(), DP],
         )
         .unwrap();
         bind_download_signers(&db, identity);

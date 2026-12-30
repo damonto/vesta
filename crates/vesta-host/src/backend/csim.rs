@@ -1,6 +1,7 @@
-use super::{sql, Backend};
+use super::{map_storage_error, Backend};
+use crate::storage::access::credentials as credential_records;
+use crate::storage::fields;
 use crate::storage::schema;
-use rusqlite::params;
 use vesta_card::{CardProfile, Result};
 
 impl vesta_card::CsimBackend for Backend<'_> {
@@ -88,9 +89,9 @@ impl vesta_card::CsimBackend for Backend<'_> {
         key: Option<&[u8; 16]>,
         operator: Option<&[u8; 17]>,
     ) -> Result<()> {
-        self.storage_result(sql(crate::aka::service_credentials::store_ehrpd(
-            self.db, iccid, aid, key, operator,
-        )))
+        self.storage_result(map_storage_error(
+            crate::aka::service_credentials::store_ehrpd(self.db, iccid, aid, key, operator),
+        ))
     }
 
     fn store_csim_root_key(
@@ -101,12 +102,11 @@ impl vesta_card::CsimBackend for Backend<'_> {
     ) -> Result<()> {
         let owner = crate::aka::root_key_owner(profile, aid)?;
         let saved = self.db.query_row(
-            "INSERT INTO csim_root_key(iccid,owner_aid,root_key) VALUES(?,?,?)
-             ON CONFLICT(iccid,owner_aid) DO UPDATE SET root_key=excluded.root_key RETURNING 1",
-            params![profile.wire_iccid(), owner, key],
+            credential_records::SAVE_CSIM_ROOT_KEY,
+            fields![profile.wire_iccid(), owner, key],
             |_| Ok(()),
         );
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
     }
 
     fn csim_a_key(
@@ -114,16 +114,16 @@ impl vesta_card::CsimBackend for Backend<'_> {
         iccid: &[u8; 10],
         aid: &[u8],
     ) -> Result<Option<zeroize::Zeroizing<[u8; 8]>>> {
-        use rusqlite::OptionalExtension;
+        use crate::storage::OptionalRecord;
         let saved = self
             .db
             .query_row(
-                "SELECT a_key FROM csim_a_key WHERE iccid=? AND aid=?",
-                params![iccid, aid],
+                credential_records::CSIM_A_KEY_A_KEY,
+                fields![iccid, aid],
                 |row| row.get(0).map(zeroize::Zeroizing::new),
             )
             .optional();
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
     }
 
     fn csim_packet_update(
@@ -132,7 +132,9 @@ impl vesta_card::CsimBackend for Backend<'_> {
         aid: &[u8],
         kind: vesta_card::CsimPacketData,
     ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
-        self.storage_result(sql(crate::csim_packet::read(self.db, iccid, aid, kind)))
+        self.storage_result(map_storage_error(crate::csim_packet::read(
+            self.db, iccid, aid, kind,
+        )))
     }
 
     fn store_csim_packet_update(
@@ -142,7 +144,7 @@ impl vesta_card::CsimBackend for Backend<'_> {
         kind: vesta_card::CsimPacketData,
         data: &[u8],
     ) -> Result<()> {
-        self.storage_result(sql(crate::csim_packet::write(
+        self.storage_result(map_storage_error(crate::csim_packet::write(
             self.db, iccid, aid, kind, data,
         )))
     }
@@ -161,16 +163,16 @@ impl vesta_card::CsimBackend for Backend<'_> {
         aid: &[u8],
         service: vesta_card::CsimService,
     ) -> Result<Option<zeroize::Zeroizing<[u8; 16]>>> {
-        use rusqlite::OptionalExtension;
+        use crate::storage::OptionalRecord;
         let result = self
             .db
             .query_row(
-                "SELECT service_key FROM csim_service_key WHERE iccid=? AND aid=? AND service=?",
-                params![iccid, aid, service as u8],
+                credential_records::CSIM_SERVICE_KEY_SERVICE_KEY,
+                fields![iccid, aid, service as u8],
                 |row| row.get(0).map(zeroize::Zeroizing::new),
             )
             .optional();
-        self.storage_result(sql(result))
+        self.storage_result(map_storage_error(result))
     }
 
     fn csim_bak(
@@ -180,16 +182,16 @@ impl vesta_card::CsimBackend for Backend<'_> {
         fid: u16,
         metadata: &[u8],
     ) -> Result<Option<zeroize::Zeroizing<[u8; 16]>>> {
-        use rusqlite::OptionalExtension;
+        use crate::storage::OptionalRecord;
         let result = self
             .db
             .query_row(
-                "SELECT key FROM csim_bak WHERE iccid=? AND aid=? AND fid=? AND metadata=?",
-                params![iccid, aid, fid, metadata],
+                credential_records::CSIM_BAK_KEY,
+                fields![iccid, aid, fid, metadata],
                 |row| row.get(0).map(zeroize::Zeroizing::new),
             )
             .optional();
-        self.storage_result(sql(result))
+        self.storage_result(map_storage_error(result))
     }
 
     fn set_csim_bak(
@@ -203,17 +205,18 @@ impl vesta_card::CsimBackend for Backend<'_> {
         let result = match value {
             Some(key) => schema::execute_one(
                 self.db,
-                "INSERT INTO csim_bak(iccid,aid,fid,metadata,key) VALUES(?,?,?,?,?)
-                 ON CONFLICT(iccid,aid,fid,metadata) DO UPDATE SET key=excluded.key",
-                params![iccid, aid, fid, metadata, key],
+                credential_records::SAVE_CSIM_BAK,
+                fields![iccid, aid, fid, metadata, key],
             ),
-            None => schema::DeleteRows::prepare(
-                self.db,
-                "csim_bak WHERE iccid=? AND aid=? AND fid=? AND metadata=?",
-            )
-            .and_then(|mut delete| delete.execute(&[iccid, &aid, &fid, &metadata])),
+            None => self
+                .db
+                .execute(
+                    credential_records::REMOVE_CSIM_BAK,
+                    fields![iccid, aid, fid, metadata],
+                )
+                .map(drop),
         };
-        self.storage_result(sql(result))
+        self.storage_result(map_storage_error(result))
     }
 
     fn store_csim_service_key(
@@ -225,21 +228,20 @@ impl vesta_card::CsimBackend for Backend<'_> {
     ) -> Result<()> {
         let initial_sqn = (service == vesta_card::CsimService::Wlan).then_some([0u8; 6]);
         let saved = self.db.query_row(
-            "INSERT INTO csim_service_key(iccid,aid,service,service_key,wlan_sqn) VALUES(?,?,?,?,?)
-             ON CONFLICT(iccid,aid,service) DO UPDATE SET service_key=excluded.service_key RETURNING 1",
-            params![iccid, aid, service as u8, key, initial_sqn], |_| Ok(()),
+            credential_records::SAVE_CSIM_SERVICE_KEY,
+            fields![iccid, aid, service as u8, key, initial_sqn],
+            |_| Ok(()),
         );
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
     }
 
     fn store_csim_a_key(&mut self, iccid: &[u8; 10], aid: &[u8], key: &[u8; 8]) -> Result<()> {
         let saved = self.db.query_row(
-            "INSERT INTO csim_a_key(iccid,aid,a_key) VALUES(?,?,?)
-                 ON CONFLICT(iccid,aid) DO UPDATE SET a_key=excluded.a_key RETURNING 1",
-            params![iccid, aid, key],
+            credential_records::SAVE_CSIM_A_KEY,
+            fields![iccid, aid, key],
             |_| Ok(()),
         );
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
     }
 
     fn csim_ssd(
@@ -247,35 +249,34 @@ impl vesta_card::CsimBackend for Backend<'_> {
         iccid: &[u8; 10],
         aid: &[u8],
     ) -> Result<Option<zeroize::Zeroizing<[u8; 16]>>> {
-        use rusqlite::OptionalExtension;
+        use crate::storage::OptionalRecord;
         let saved = self
             .db
             .query_row(
-                "SELECT ssd FROM csim_ssd WHERE iccid=? AND aid=?",
-                params![iccid, aid],
+                credential_records::CSIM_SSD_SSD,
+                fields![iccid, aid],
                 |row| row.get(0).map(zeroize::Zeroizing::new),
             )
             .optional();
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
     }
 
     fn store_csim_ssd(&mut self, iccid: &[u8; 10], aid: &[u8], ssd: &[u8; 16]) -> Result<()> {
         let saved = self.db.query_row(
-            "INSERT INTO csim_ssd(iccid,aid,ssd) VALUES(?,?,?)
-                 ON CONFLICT(iccid,aid) DO UPDATE SET ssd=excluded.ssd RETURNING 1",
-            params![iccid, aid, ssd],
+            credential_records::SAVE_CSIM_SSD,
+            fields![iccid, aid, ssd],
             |_| Ok(()),
         );
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
     }
 
     fn csim_uak(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<Option<vesta_card::CsimUak>> {
-        use rusqlite::OptionalExtension;
+        use crate::storage::OptionalRecord;
         let saved = self
             .db
             .query_row(
-                "SELECT family,key FROM csim_uak WHERE iccid=? AND aid=?",
-                params![iccid, aid],
+                credential_records::READ_CSIM_UAK,
+                fields![iccid, aid],
                 |r| {
                     Ok(vesta_card::CsimUak {
                         family: zeroize::Zeroizing::new(r.get(0)?),
@@ -284,16 +285,16 @@ impl vesta_card::CsimBackend for Backend<'_> {
                 },
             )
             .optional();
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
     }
 
     fn confirm_csim_uak(&mut self, iccid: &[u8; 10], aid: &[u8], key: &[u8; 16]) -> Result<()> {
         let saved = schema::execute_one(
             self.db,
-            "UPDATE csim_uak SET key=? WHERE iccid=? AND aid=?",
-            params![key, iccid, aid],
+            credential_records::SET_CSIM_UAK_KEY,
+            fields![key, iccid, aid],
         );
-        self.storage_result(sql(saved))
+        self.storage_result(map_storage_error(saved))
     }
 
     fn csim_access_aka(

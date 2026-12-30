@@ -1,8 +1,8 @@
 # CI and releases
 
-The [CI workflow](../../.github/workflows/ci.yml) runs on branch pushes, pull requests, manual dispatch and published Releases. It builds both RSP editions for Linux x86_64 and ARM64, Windows x64 and macOS ARM64. Each target builds and tests on its own OS and architecture. Windows uses MSVC on `windows-latest`. macOS uses Apple Silicon on `macos-latest`.
+CI runs on branch pushes, pull requests, manual dispatch and published releases. Linux x86_64, Linux ARM64 and Windows x64 (MSVC) each build and test both RSP editions on a native runner. The macOS ARM64 matrix entry is temporarily commented out. [CI workflow](../../.github/workflows/ci.yml)
 
-Each target runs workspace Clippy and ordinary tests. Native runners unpack the release archives, check the version, create a card, reopen it with `serve` and request the USB/IP device list over loopback. See the [interoperability record](../design/interoperability.md) for PC/SC and LPA results.
+Each runner runs workspace Clippy and tests, then builds and packages the release binary. Before upload, it unpacks the archive, checks the version, creates a card, reopens it with `serve` and requests the USB/IP device list over loopback. [PC/SC and LPA results](../design/interoperability.md)
 
 ## Build a desktop release locally
 
@@ -16,15 +16,15 @@ The executable is `target/release/vesta.exe` on Windows or `target/release/vesta
 
 ## Cross-compile from Linux
 
-Install the target Rust standard libraries with `rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin`. The target C compiler builds bundled SQLite. The examples limit Cargo to one build job.
+Install the target Rust standard libraries with `rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin`. The examples limit Cargo to one build job.
 
-For an optional Windows GNU build from Linux, install the MinGW-w64 x86_64 C compiler and binutils, then run:
+For an optional Windows GNU build from Linux, install the MinGW-w64 x86_64 C compiler and binutils, then run the build from the repository root.
 
 ```sh
 cargo build -j 1 --locked --release -p vesta-host --target x86_64-pc-windows-gnu
 ```
 
-For macOS ARM64, supply an extracted macOS SDK and install Clang, LLD (including `ld64.lld`), `llvm-ar` and `llvm-ranlib`. Run from the repository root with the absolute path to your SDK:
+For macOS ARM64, supply an extracted macOS SDK and install Clang, LLD (including `ld64.lld`), `llvm-ar` and `llvm-ranlib`. Run from the repository root with the absolute path to your SDK.
 
 ```sh
 export SDKROOT=/path/to/MacOSX.sdk
@@ -44,4 +44,4 @@ The executables appear under `target/<target>/release/`. To build v3, add `--no-
 2. Create a tag matching that version, optionally prefixed with `v` (for example `v0.1.0`).
 3. Publish a GitHub Release for that tag.
 
-After all eight packages pass their native tests, the release job uploads the eight archives and `SHA256SUMS`. Rerunning the workflow for the same release replaces the corresponding assets. Only the release upload job receives repository write permission.
+After every enabled target and edition passes its native tests, the release job uploads the verified archives and `SHA256SUMS`. Rerunning the workflow for the same release replaces the corresponding assets. Only the release upload job receives repository write permission.

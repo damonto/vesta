@@ -118,7 +118,7 @@ lab=/tmp/vesta-lab
 In a second terminal, point the harness at the release binary, the prepared lab and the independent reader client. The public identity and CA below come from the sysmocom setup above.
 
 ```sh
-cargo build --locked --release -p vesta-host
+cargo build --locked --release -p vesta-host --features fixture-tools
 lab=/tmp/vesta-lab
 python3 crates/vesta-testkit/tools/check-linux.py \
   --vesta "$PWD/target/release/vesta" --lab "$lab" --lpac lpac \

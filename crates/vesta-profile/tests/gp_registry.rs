@@ -9,7 +9,6 @@ fn profile_with_applets(applets: &[u8]) -> Vec<u8> {
             "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
             "TS48 V2 eSIM_GTP_SAIP2.1_NoBERTLV.rename2der",
         ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .unwrap();
     assert!(fixture.status.success());

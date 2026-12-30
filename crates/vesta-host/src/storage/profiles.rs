@@ -1,41 +1,28 @@
 //! Read the installed directory, validating each UPP before applying its durable changes.
-use super::{applets, files, registry, schema};
+use super::{applets, files, layout, packages::StoredPackage, records::Record, registry, schema};
 use crate::rsp;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::access::registry as registry_records;
+use crate::storage::fields;
+use crate::storage::{OptionalRecord, Store};
 use crate::{
     aka, ara, enterprise,
     runtime::{platform_entropy, wire_iccid},
     Error,
 };
-use rusqlite::params;
-use rusqlite::{Connection, OptionalExtension, Row};
 use vesta_card::{ApduTransport, Card, CardProfile, ProfilePolicyRules};
 
-struct StoredPackage<'a>(rusqlite::blob::Blob<'a>);
-
-impl vesta_profile::ProfileSource for StoredPackage<'_> {
-    fn package_len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn read_exact_at(&mut self, offset: usize, out: &mut [u8]) -> Result<(), vesta_profile::Error> {
-        self.0
-            .read_at_exact(out, offset)
-            .map_err(|_| vesta_profile::Error::Encoding)
-    }
-}
-
-pub(crate) fn load(db: &Connection, card: &mut Card) -> Result<(), Error> {
-    let mut stmt = db.prepare("SELECT p.rowid AS profile_row, p.iccid, p.aid, p.provider, p.name, p.class,
-                p.nickname, p.policy, p.esim_port, typeof(p.upp) AS package_type, EXISTS(SELECT 1 FROM factory_test_profiles WHERE iccid=p.iccid) AS preloaded_test,
-                coalesce((SELECT bytes FROM scp80_net_allocations WHERE iccid=p.iccid), 0) +
-                coalesce((SELECT sum(bytes) FROM scp03_domain_allocations WHERE iccid=p.iccid), 0) AS key_allocation
-             FROM profiles p ORDER BY p.rowid")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let profile = read_profile(db, card, row)?;
+pub(crate) fn load(db: &Store, card: &mut Card) -> Result<(), Error> {
+    let mut profiles = db.matching(&layout::PROFILES, &[])?;
+    profiles.sort_by(|left, right| left["rowid"].cmp(&right["rowid"]));
+    let allocations = registry::key_allocations(db)?;
+    for record in profiles {
+        let iccid = record.get("iccid")?;
+        let key_bytes = allocations.get(&iccid).copied().unwrap_or(0).try_into()?;
+        let profile = read_profile(db, card, &record, iccid, key_bytes)?;
         let pins: zeroize::Zeroizing<Vec<u8>> = zeroize::Zeroizing::new(
-            db.prepare_cached("SELECT state FROM pin_state WHERE iccid=?")?
-                .query_one([profile.wire_iccid().as_slice()], |row| row.get(0))?,
+            db.request(profile_records::PIN_STATE_STATE)
+                .query_one([iccid], |row| row.get(0))?,
         );
         card.add_profile_with_pin_state(profile, &pins)
             .map_err(|_| "inconsistent profile directory")?;
@@ -43,16 +30,17 @@ pub(crate) fn load(db: &Connection, card: &mut Card) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfile, Error> {
-    if row.get::<_, String>("package_type")? != "blob" {
-        return Err("invalid stored package type".into());
-    }
-    let mut upp =
-        StoredPackage(db.blob_open("main", "profiles", "upp", row.get("profile_row")?, true)?);
-    let package_size = upp.0.len();
-    let iccid: [u8; 10] = row.get("iccid")?;
+fn read_profile(
+    db: &Store,
+    card: &Card,
+    record: &Record,
+    iccid: [u8; 10],
+    key_bytes: usize,
+) -> Result<CardProfile, Error> {
+    let package_size = record.get("package_length")?;
+    let mut upp = StoredPackage::open(db, iccid, package_size)?;
     let transport = db
-        .prepare_cached("SELECT ifsc,ifsd,nad FROM profile_install_t1 WHERE iccid=?")?
+        .request(profile_records::READ_PROFILE_INSTALL_T1)
         .query_row([iccid.as_slice()], |r| {
             Ok(ApduTransport::T1 {
                 ifsc: r.get(0)?,
@@ -71,18 +59,18 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
         platform_entropy,
     )
     .map_err(|e| format!("invalid stored profile: {e:?}"))?;
-    upp.0.close()?;
-    aka::validate_profile(&image, row.get("class")?)
+    let class = record.get("class")?;
+    aka::validate_profile(&image, class)
         .map_err(|reason| format!("invalid stored AKA parameters ({reason:?})"))?;
     if wire_iccid(&image) != iccid {
         return Err("stored ICCID mismatch".into());
     }
     let owner: Option<Vec<u8>> = db
-        .prepare_cached("SELECT owner FROM profile_owner WHERE iccid=?")?
+        .request(profile_records::PROFILE_OWNER_OWNER)
         .query_row([iccid.as_slice()], |r| r.get(0))
         .optional()?;
-    let policy =
-        ProfilePolicyRules::from_mask(row.get("policy")?).ok_or("invalid stored profile policy")?;
+    let policy = ProfilePolicyRules::from_mask(record.get("policy")?)
+        .ok_or("invalid stored profile policy")?;
     if let Some(owner_der) = owner.as_deref() {
         let operator =
             vesta_card::OperatorId::parse(owner_der).map_err(|_| "invalid stored profile owner")?;
@@ -104,10 +92,9 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
     let records = registry::load(db, &iccid)?;
     image = applets::restore(db, &iccid, transport, image, &records)?;
     files::restore_contents(db, &iccid, &mut image)?;
-    let mut allocations =
-        db.prepare_cached("SELECT aid,bytes FROM domain_key_allocations WHERE iccid=?")?;
-    let mut allocation_rows = allocations.query([iccid.as_slice()])?;
-    while let Some(row) = allocation_rows.next()? {
+    let allocations = db.request(registry_records::READ_DOMAIN_KEY_ALLOCATIONS);
+    let allocation_rows = allocations.query([iccid.as_slice()])?;
+    for row in allocation_rows {
         let aid: Vec<u8> = row.get(0)?;
         image
             .restore_domain_key_allocation(&aid, row.get(1)?)
@@ -115,14 +102,12 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
     }
     image.clear_modified();
     let (icon_type, icon) = db
-        .prepare_cached("SELECT kind,icon FROM profile_icons WHERE iccid=?")?
+        .request(profile_records::READ_PROFILE_ICONS)
         .query_row([iccid.as_slice()], |r| Ok((Some(r.get(0)?), r.get(1)?)))
         .optional()?
         .unwrap_or_default();
     let (hri_server_address, service_bits): (Option<String>, Option<Vec<u8>>) = db
-        .prepare_cached(
-            "SELECT hri_address,service_description FROM profile_services WHERE iccid=?",
-        )?
+        .request(profile_records::READ_PROFILE_SERVICES)
         .query_row([iccid.as_slice()], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?
         .unwrap_or_default();
@@ -134,7 +119,7 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
         })
         .transpose()?;
     let vendor_services: Option<Vec<u8>> = db
-        .prepare_cached("SELECT services FROM profile_vendor_services WHERE iccid=?")?
+        .request(profile_records::PROFILE_VENDOR_SERVICES_SERVICES)
         .query_row([iccid.as_slice()], |r| r.get(0))
         .optional()?;
     if let Some(services) = &vendor_services {
@@ -142,7 +127,7 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
             .map_err(|_| "invalid stored vendor services")?;
     }
     let rpm_configuration = db
-        .prepare_cached("SELECT configuration FROM profile_rpm_configuration WHERE iccid=?")?
+        .request(profile_records::PROFILE_RPM_CONFIGURATION_CONFIGURATION)
         .query_row([iccid.as_slice()], |r| r.get::<_, Vec<u8>>(0))
         .optional()?
         .as_deref()
@@ -151,9 +136,7 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
         .map_err(|_| "invalid stored RPM configuration")?;
     let enterprise = enterprise::load(db, &iccid)?;
     let device_change = db
-        .prepare_cached(
-            "SELECT configuration FROM profile_device_change_configuration WHERE iccid=?",
-        )?
+        .request(profile_records::PROFILE_DEVICE_CHANGE_CONFIGURATION_CONFIGURATION)
         .query_row([iccid.as_slice()], |r| r.get::<_, Vec<u8>>(0))
         .optional()?
         .as_deref()
@@ -161,7 +144,7 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
         .transpose()
         .map_err(|_| "invalid stored device change configuration")?;
     let lpr = db
-        .prepare_cached("SELECT configuration FROM profile_lpr_configuration WHERE iccid=?")?
+        .request(profile_records::PROFILE_LPR_CONFIGURATION_CONFIGURATION)
         .query_row([iccid.as_slice()], |r| r.get::<_, Vec<u8>>(0))
         .optional()?
         .as_deref()
@@ -169,25 +152,24 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
         .transpose()
         .map_err(|_| "invalid stored LPR configuration")?;
     let dp_proprietary_data: Option<Vec<u8>> = db
-        .prepare_cached("SELECT data FROM profile_dp_data WHERE iccid=?")?
+        .request(profile_records::PROFILE_DP_DATA_DATA)
         .query_row([iccid.as_slice()], |r| r.get(0))
         .optional()?;
     if let Some(raw) = &dp_proprietary_data {
         vesta_card::validate_dp_proprietary_data(raw)
             .map_err(|_| "invalid stored DP proprietary data")?;
     }
-    let mut subs =
-        db.prepare_cached("SELECT event,address FROM subscriptions WHERE iccid=? ORDER BY rowid")?;
+    let subs = db.request(profile_records::READ_SUBSCRIPTIONS);
     let subscriptions = subs
         .query_map([iccid.as_slice()], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<crate::storage::Result<Vec<_>>>()?;
     let history = db
-        .prepare_cached("SELECT aid FROM application_history WHERE iccid=? ORDER BY position")?
+        .request(profile_records::APPLICATION_HISTORY_AID)
         .query_map([iccid.as_slice()], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<crate::storage::Result<Vec<_>>>()?;
     let application_history = vesta_card::ApplicationHistory::restore(&image, history)
         .map_err(|_| "invalid stored application selection history")?;
-    let port: Option<u8> = row.get("esim_port")?;
+    let port: Option<u8> = record.get("esim_port")?;
     let ara = ara::load(db, &iccid)?;
     if image.ara.take().is_some() && !ara.as_ref().is_some_and(|rules| rules.has_master()) {
         return Err("missing stored ARA-M policy".into());
@@ -199,14 +181,14 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
     }
     let ara_client_registry = ara::load_registry(db, &iccid, ara.as_ref(), &image)?;
     let android_carrier_rules: Option<Vec<u8>> = db
-        .prepare_cached("SELECT records FROM profile_android_carrier_rules WHERE iccid=?")?
+        .request(profile_records::PROFILE_ANDROID_CARRIER_RULES_RECORDS)
         .query_row([iccid.as_slice()], |r| r.get(0))
         .optional()?;
     let metadata_bytes = vendor_services.as_ref().map_or(0, Vec::len)
         + android_carrier_rules.as_ref().map_or(0, Vec::len);
     let client_storage = ara_client_registry.association_bytes()
         + ara.as_ref().map_or(0, |rules| rules.client_storage());
-    let isdp_aid: Vec<u8> = row.get("aid")?;
+    let isdp_aid: Vec<u8> = record.get("aid")?;
     if vesta_card::isdp_aid_slot(&isdp_aid).is_none() {
         return Err("invalid stored ISD-P AID".into());
     }
@@ -215,7 +197,11 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
             esim_port: port.unwrap_or(0),
             ara,
             ara_client_registry,
-            preloaded_test: row.get("preloaded_test")?,
+            preloaded_test: db.query_one(
+                profile_records::HAS_FACTORY_TEST_PROFILES,
+                [iccid],
+                |row| row.get(0),
+            )?,
             policy,
             owner,
             application_history,
@@ -233,7 +219,7 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
             size: (package_size
                 + metadata_bytes
                 + client_storage
-                + row.get::<_, usize>("key_allocation")?
+                + key_bytes
                 + image.file_tree().file_growth() as usize
                 + image.profile_memory_charge().nonvolatile as usize
                 + records.iter().map(Vec::len).sum::<usize>())
@@ -241,30 +227,27 @@ fn read_profile(db: &Connection, card: &Card, row: &Row<'_>) -> Result<CardProfi
             icon_type,
             icon,
             empty_notification_configuration: db
-                .prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM profile_empty_notification_config WHERE iccid=?)",
-                )?
+                .request(profile_records::HAS_PROFILE_EMPTY_NOTIFICATION_CONFIG)
                 .query_row([iccid.as_slice()], |row| row.get(0))?,
             subscriptions,
         },
         image,
         isdp_aid,
-        provider: row.get("provider")?,
-        name: row.get("name")?,
-        class: row.get("class")?,
-        nickname: row.get("nickname")?,
+        provider: record.get("provider")?,
+        name: record.get("name")?,
+        class,
+        nickname: record.get("nickname")?,
         enabled: port.is_some(),
     })
 }
 
-pub(super) fn save(db: &Connection, p: &CardProfile) -> Result<(), Error> {
+pub(super) fn save(db: &Store, p: &CardProfile) -> Result<(), Error> {
     let iccid = p.wire_iccid();
     for (aid, allocated) in p.image.changed_domain_key_allocations() {
         schema::execute_one(
             db,
-            "INSERT INTO domain_key_allocations(iccid,aid,bytes) VALUES(?,?,?)
-                     ON CONFLICT(iccid,aid) DO UPDATE SET bytes=excluded.bytes",
-            params![iccid, aid, allocated],
+            registry_records::SAVE_DOMAIN_KEY_ALLOCATIONS,
+            fields![iccid, aid, allocated],
         )?;
     }
     ara::save_registry(
@@ -280,49 +263,46 @@ pub(super) fn save(db: &Connection, p: &CardProfile) -> Result<(), Error> {
         if let Some(config) = &p.details.enterprise {
             enterprise::save(db, &iccid, config)?;
         } else {
-            schema::DeleteRows::prepare(db, "profile_enterprise_configuration WHERE iccid=?")?
-                .execute(params![iccid.as_slice()])?;
+            db.execute(
+                profile_records::REMOVE_PROFILE_ENTERPRISE_CONFIGURATION,
+                fields![iccid.as_slice()],
+            )?;
         }
     }
     registry::save(db, p)?;
     if let Some(history) = p.details.application_history.modified() {
-        schema::DeleteRows::prepare(db, "application_history WHERE iccid=?")?
-            .execute(params![iccid.as_slice()])?;
-        let mut insert =
-            db.prepare("INSERT INTO application_history(iccid,aid,position) VALUES(?,?,?)")?;
+        db.execute(
+            profile_records::REMOVE_APPLICATION_HISTORY,
+            fields![iccid.as_slice()],
+        )?;
+        let insert = db.request(profile_records::INSERT_APPLICATION_HISTORY);
         for (position, aid) in history.iter().enumerate() {
             insert
-                .execute(params![iccid.as_slice(), aid, position])
+                .execute(fields![iccid.as_slice(), aid, position])
                 .and_then(schema::expect_one)?;
         }
     }
     applets::save_applet_fields(db, &iccid, &p.image)?;
     files::save(db, p)?;
     let port = p.assigned_port();
-    let fields = params![p.nickname, port, iccid.as_slice()];
+    let fields = fields![p.nickname, port, iccid.as_slice()];
     let unchanged: bool = db
-        .prepare_cached("SELECT nickname=?1 AND esim_port IS ?2 FROM profiles WHERE iccid=?3")?
+        .request(profile_records::PROFILE_STATE_MATCHES)
         .query_row(fields, |row| row.get(0))?;
     if !unchanged {
-        schema::expect_one(db.execute(
-            "UPDATE profiles SET nickname=?1, esim_port=?2 WHERE iccid=?3",
-            fields,
-        )?)?;
+        schema::expect_one(db.execute(profile_records::SET_PROFILES_NICKNAME, fields)?)?;
     }
     Ok(())
 }
 
-pub(super) fn save_pins(db: &Connection, card: &Card) -> Result<(), Error> {
-    let mut matches_pin =
-        db.prepare_cached("SELECT EXISTS(SELECT 1 FROM pin_state WHERE iccid=?1 AND state=?2)")?;
-    let mut save_pin = db.prepare_cached(
-        "INSERT INTO pin_state VALUES(?,?) ON CONFLICT(iccid) DO UPDATE SET state=excluded.state",
-    )?;
+pub(super) fn save_pins(db: &Store, card: &Card) -> Result<(), Error> {
+    let matches_pin = db.request(profile_records::HAS_PIN_STATE);
+    let save_pin = db.request(profile_records::SAVE_PIN_STATE);
     for profile in card.touched_profiles() {
         let iccid = profile.wire_iccid();
         let bytes = card.pin_state(iccid).ok_or("missing Profile PIN state")?;
         let state = zeroize::Zeroizing::new(bytes);
-        let fields = params![iccid.as_slice(), state.as_slice()];
+        let fields = fields![iccid.as_slice(), state.as_slice()];
         if !matches_pin.query_row(fields, |row| row.get::<_, bool>(0))? {
             schema::expect_one(save_pin.execute(fields)?)?;
         }

@@ -3,8 +3,9 @@ use vesta_profile::{install, ApduTransport, AppletSession};
 
 #[test]
 fn abort_in_service_clears_all_aliases_of_an_object_created_in_the_transaction() {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let output = Command::new("unzip")
         .arg("-p")
         .arg(archive)

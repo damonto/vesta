@@ -2,8 +2,9 @@ use std::process::Command;
 use vesta_profile::{install_with_entropy, restore_with_gp_records, ApduTransport, Error};
 
 fn base() -> Vec<u8> {
-    let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = std::path::Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let output = Command::new("unzip")
         .arg("-p")
         .arg(archive)

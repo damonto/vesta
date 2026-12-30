@@ -1,5 +1,10 @@
 use super::*;
 use crate::messaging::ussd_submit;
+use crate::storage::access::card as card_records;
+use crate::storage::access::messaging as message_records;
+use crate::storage::access::profiles as profile_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 const SUBMIT_REPORT: &str =
     "027100002412b0ff01965e654749974c6fc260237632f9a0b1972bb73f93b2be03462ade49ce82cf45";
@@ -18,14 +23,12 @@ fn sms_download_finishes_each_network_applications_group_after_restart() {
         host.power_on();
         applet_trace(&mut host, trace);
     }
-    let db = Connection::open(&path).unwrap();
-    let mut query = db
-        .prepare("SELECT aid,data FROM cat_sms_assembled ORDER BY aid")
-        .unwrap();
+    let db = Store::open(&path).unwrap();
+    let query = db.request(message_records::READ_CAT_SMS_ASSEMBLED);
     let rows: Vec<(Vec<u8>, Vec<u8>)> = query
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()
-        .collect::<rusqlite::Result<_>>()
+        .collect::<crate::storage::Result<_>>()
         .unwrap();
     assert_eq!(
         rows,
@@ -35,7 +38,7 @@ fn sms_download_finishes_each_network_applications_group_after_restart() {
             (hex("a0000000871004ff49ff058a"), b"Bb".to_vec()),
         ]
     );
-    drop(query);
+
     drop(db);
     std::fs::remove_file(path).unwrap();
 }
@@ -78,11 +81,7 @@ fn formatted_sms_rolls_back_snapshot_counter_and_completing_segment() {
     assert_eq!(host.transmit(&hex("80420000")), hex("9000"));
     assert_eq!(host.transmit(&two), hex("9000"));
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_snapshot BEFORE INSERT ON applet_fields
-        BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "applet_fields"));
     assert_eq!(host.transmit(&one), hex("6581"));
     drop(host);
     let mut host = open_ota_terminal(&path, None);
@@ -125,11 +124,7 @@ fn formatted_broadcast_restores_parts_counter_and_callback_on_write_failure() {
     let second = page(2, &packet[82..]);
     assert_eq!(host.transmit(&second), hex("9000"));
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_snapshot BEFORE INSERT ON applet_fields
-         BEGIN SELECT RAISE(ABORT, 'injected snapshot write failure'); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "applet_fields"));
     assert_eq!(host.transmit(&first), hex("6581"));
     drop(host);
 
@@ -138,12 +133,9 @@ fn formatted_broadcast_restores_parts_counter_and_callback_on_write_failure() {
     assert_eq!(host.transmit(&read), hex("00000000000000009000"));
     let counts = |host: &Host| -> (usize, u64) {
         host.db
-            .query_row(
-                "SELECT (SELECT count(*) FROM cat_cb_parts),
-                    (SELECT coalesce(max(value),0) FROM scp80_counters)",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row(message_records::READ_CAT_CB_PARTS_BY_ALL, [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap()
     };
     assert_eq!(counts(&host), (1, 0));
@@ -168,8 +160,8 @@ fn ussd_submit_resumes_at_the_first_unacknowledged_part_after_restart() {
     ust[8] |= 0x20;
     host.db
         .execute(
-            "INSERT INTO profile_files SELECT iccid,?,0x6f38,? FROM profiles",
-            params![parent, ust],
+            profile_records::INSERT_PROFILE_FILES_BY_ALL,
+            fields![parent, ust],
         )
         .unwrap();
     drop(host);
@@ -210,8 +202,8 @@ fn ussd_submit_resumes_at_the_first_unacknowledged_part_after_restart() {
 #[ignore = "requires the controlled OTA-RFM order from prepare-lab.py"]
 fn reported_cdma_access_gates_ussd_after_suspension_and_naa_switch() {
     let path = ota_rfm_database("ussd-cdma-access");
-    let db = Connection::open(&path).unwrap();
-    db.execute("INSERT INTO factory_umpc VALUES(1,x'1e0a020000')", [])
+    let db = Store::open(&path).unwrap();
+    db.execute(card_records::INSERT_FACTORY_UMPC_BY_ALL, [])
         .unwrap();
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -303,7 +295,7 @@ fn cdma_sms_download_keeps_each_csim_and_bearer_separate_across_restart() {
         applet_trace(&mut host, trace);
         let rows: usize = host
             .db
-            .query_row("SELECT count(*) FROM cat_cdma_sms", [], |row| row.get(0))
+            .query_row(message_records::COUNT_CAT_CDMA_SMS, [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 4);
     }
@@ -314,11 +306,7 @@ fn cdma_sms_download_keeps_each_csim_and_bearer_separate_across_restart() {
         "80c200002bd12982028381c82300080f010800321a0a92216a0800031102300203008480000210070601040303201420",
     );
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER ignore_cdma_delivery BEFORE UPDATE ON cat_cdma_sms
-                           BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Update, "cat_cdma_sms"));
     assert_eq!(host.transmit(&attempt), hex("6581"));
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
@@ -326,7 +314,7 @@ fn cdma_sms_download_keeps_each_csim_and_bearer_separate_across_restart() {
     let previous: Vec<u8> = host
         .db
         .query_row(
-            "SELECT tpdu FROM cat_cdma_sms WHERE aid=? AND envelope=209",
+            message_records::CAT_CDMA_SMS_TPDU,
             [hex("a0000003431002f310ffff890200008a")],
             |row| row.get(0),
         )
@@ -337,10 +325,12 @@ fn cdma_sms_download_keeps_each_csim_and_bearer_separate_across_restart() {
     );
     applet_trace(&mut host, "00A4040C10A0000003431002F310FFFF890200008A 9000");
     assert_eq!(host.transmit(&attempt), hex("9000"));
-    host.db.execute("DELETE FROM profiles", []).unwrap();
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
     let remaining: usize = host
         .db
-        .query_row("SELECT count(*) FROM cat_cdma_sms", [], |row| row.get(0))
+        .query_row(message_records::COUNT_CAT_CDMA_SMS, [], |row| row.get(0))
         .unwrap();
     assert_eq!(remaining, 0);
     drop(host);
@@ -391,11 +381,7 @@ fn protected_ussd_orders_parts_across_reopen_and_retires_a_bad_packet() {
     assert_eq!(host.transmit(&envelope(&[5, 9, 2, 2], &wrong)), hex("9000"));
     assert_eq!(host.transmit(&head), hex("6982"));
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER discard_part BEFORE INSERT ON scp80_ussd_parts
-                           BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "scp80_ussd_parts"));
     assert_eq!(host.transmit(&tail), hex("6581"));
     drop(host);
     let mut host = open();
@@ -408,11 +394,7 @@ fn protected_ussd_orders_parts_across_reopen_and_retires_a_bad_packet() {
     drop(host);
     let mut host = open();
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER retain_part BEFORE DELETE ON scp80_ussd_parts
-                           BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Delete, "scp80_ussd_parts"));
     assert_eq!(host.transmit(&head), hex("6581"));
     drop(host);
     let mut host = open();
@@ -438,7 +420,9 @@ fn protected_ussd_orders_parts_across_reopen_and_retires_a_bad_packet() {
     );
     let parts: usize = host
         .db
-        .query_row("SELECT count(*) FROM scp80_ussd_parts", [], |r| r.get(0))
+        .query_row(message_records::COUNT_SCP80_USSD_PARTS_BY_ALL, [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(parts, 0);
     drop(host);
@@ -518,8 +502,8 @@ fn check_ims_sms_submit(mode: Option<MepMode>) {
     ust[14] |= 1; // UST 113: URI support for SMS-PP download
     host.db
         .execute(
-            "INSERT INTO profile_files SELECT iccid,?,0x6f38,? FROM profiles",
-            rusqlite::params![parent, ust],
+            profile_records::INSERT_PROFILE_FILES_BY_ALL,
+            crate::storage::fields![parent, ust],
         )
         .unwrap();
     drop(host);
@@ -631,7 +615,8 @@ fn persisted_sms_submit_receipt_survives_reopen_until_terminal_response() {
     let fetch = hex("8012000000");
     let confirm = hex("801400000c810301130082028281830100");
     let mut host = open();
-    host.db.execute_batch("CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON scp80_sms_submit BEGIN SELECT RAISE(ABORT,'test'); END").unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Insert, "scp80_sms_submit"));
     assert_eq!(host.transmit(&envelopes[0]), hex("6581"));
     drop(host);
     let mut host = open();
@@ -753,8 +738,9 @@ fn oversized_delivery_report_commits_and_resumes_each_submitted_segment() {
 
 #[test]
 fn broadcast_receiver_keeps_one_page_per_usim_across_reopen_and_deletion() {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let fixture = std::process::Command::new("unzip")
         .arg("-p")
         .arg(archive)
@@ -765,7 +751,7 @@ fn broadcast_receiver_keeps_one_page_per_usim_across_reopen_and_deletion() {
     let other = with_iccid_suffix(&fixture.stdout, 0x58);
     let path = std::env::temp_dir().join(format!("vesta-cb-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     let test = vesta_card::isdp_aid(0x11).unwrap();
     insert_profile(&db, &fixture.stdout, 2, true, &vesta_card::FIRST_ISDP_AID);
     insert_profile(&db, &other, 0, false, &test);
@@ -792,13 +778,10 @@ fn broadcast_receiver_keeps_one_page_per_usim_across_reopen_and_deletion() {
 
     let mut host = Host::open(&path, None).unwrap();
     let pages = |host: &Host| -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
-        let mut stmt = host
-            .db
-            .prepare("SELECT iccid,aid,page FROM cat_cell_broadcast ORDER BY iccid")
-            .unwrap();
+        let stmt = host.db.request(message_records::READ_CAT_CELL_BROADCAST);
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap()
-            .collect::<rusqlite::Result<_>>()
+            .collect::<crate::storage::Result<_>>()
             .unwrap()
     };
     let usim = [0xa0, 0, 0, 0, 0x87, 0x10, 2, 0xff, 0x49, 0xff, 5, 0x89];
@@ -829,7 +812,7 @@ fn cell_broadcast_delivery_is_atomic_scoped_and_persistent() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-cell-broadcast-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 0, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -842,11 +825,7 @@ fn cell_broadcast_delivery_is_atomic_scoped_and_persistent() {
     apdu[13] = 0x40;
     assert_eq!(host.transmit(&apdu), [0x90, 0]);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER refuse_page BEFORE UPDATE ON cat_cell_broadcast
-         BEGIN SELECT RAISE(ABORT,'test failure'); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Update, "cat_cell_broadcast"));
     let delivered = apdu[13..].to_vec();
     apdu[13] = 0x41;
     assert_eq!(host.transmit(&apdu), [0x65, 0x81]);
@@ -855,7 +834,7 @@ fn cell_broadcast_delivery_is_atomic_scoped_and_persistent() {
     let host = Host::open(&path, None).unwrap();
     let (iccid, aid, page): ([u8; 10], Vec<u8>, Vec<u8>) = host
         .db
-        .query_row("SELECT iccid,aid,page FROM cat_cell_broadcast", [], |r| {
+        .query_row(message_records::READ_CAT_CELL_BROADCAST_BY_ALL, [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .unwrap();
@@ -866,11 +845,11 @@ fn cell_broadcast_delivery_is_atomic_scoped_and_persistent() {
     );
     assert_eq!(page, delivered);
     host.db
-        .execute("DELETE FROM profiles WHERE iccid=?", [iccid.as_slice()])
+        .execute(profile_records::REMOVE_PROFILES, [iccid.as_slice()])
         .unwrap();
     let count: usize = host
         .db
-        .query_row("SELECT count(*) FROM cat_cell_broadcast", [], |r| r.get(0))
+        .query_row(message_records::COUNT_CAT_CELL_BROADCAST, [], |r| r.get(0))
         .unwrap();
     assert_eq!(count, 0);
     drop(host);
@@ -883,7 +862,7 @@ fn sms_pp_delivery_commits_before_acknowledgement() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-sms-pp-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 0, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -897,28 +876,26 @@ fn sms_pp_delivery_commits_before_acknowledgement() {
     drop(host);
     *apdu.last_mut().unwrap() = 2;
     for trigger in [
-        "CREATE TEMP TRIGGER refuse_sms BEFORE UPDATE ON cat_sms_pp
-         BEGIN SELECT RAISE(ABORT,'test failure'); END",
-        "CREATE TEMP TRIGGER ignore_sms BEFORE UPDATE ON cat_sms_pp
-         BEGIN SELECT RAISE(IGNORE); END",
+        Fault::new(Write::Update, "cat_sms_pp"),
+        Fault::new(Write::Update, "cat_sms_pp"),
     ] {
         reject_sms_write(&path, trigger, &apdu);
     }
     let host = Host::open(&path, None).unwrap();
     let (iccid, message): ([u8; 10], Vec<u8>) = host
         .db
-        .query_row("SELECT iccid,envelope FROM cat_sms_pp", [], |row| {
+        .query_row(message_records::READ_CAT_SMS_PP, [], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap();
     assert_eq!(iccid, host.card.profiles()[0].wire_iccid());
     assert_eq!(message, delivered);
     host.db
-        .execute("DELETE FROM profiles WHERE iccid=?", [iccid.as_slice()])
+        .execute(profile_records::REMOVE_PROFILES, [iccid.as_slice()])
         .unwrap();
     let remaining: usize = host
         .db
-        .query_row("SELECT count(*) FROM cat_sms_pp", [], |r| r.get(0))
+        .query_row(message_records::COUNT_CAT_SMS_PP, [], |r| r.get(0))
         .unwrap();
     assert_eq!(remaining, 0);
     drop(host);
@@ -943,7 +920,7 @@ fn sms_reassembly_handles_packing_reference_width_and_final_write_failure() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-sms-concat-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 0, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -954,7 +931,7 @@ fn sms_reassembly_handles_packing_reference_width_and_final_write_failure() {
     assert_eq!(host.transmit(&language), [0x90, 0]);
     let stored: Vec<u8> = host
         .db
-        .query_row("SELECT envelope FROM cat_sms_pp", [], |row| row.get(0))
+        .query_row(message_records::CAT_SMS_PP_ENVELOPE, [], |row| row.get(0))
         .unwrap();
     assert_eq!(stored, language[7..]);
     // Port-addressed and unaddressed messages can have the same sender and
@@ -976,7 +953,7 @@ fn sms_reassembly_handles_packing_reference_width_and_final_write_failure() {
         assert_eq!(host.transmit(&command), [0x90, 0]);
         let stored: Vec<u8> = host
             .db
-            .query_row("SELECT envelope FROM cat_sms_pp", [], |r| r.get(0))
+            .query_row(message_records::CAT_SMS_PP_ENVELOPE, [], |r| r.get(0))
             .unwrap();
         assert_eq!(stored, command[7..]);
     }
@@ -990,34 +967,26 @@ fn sms_reassembly_handles_packing_reference_width_and_final_write_failure() {
     let omega = segment(0x1a, 9, &[6, 8, 4, 0, 7, 2, 1, 3, 0xa9]);
     let tau = segment(0x1a, 9, &[6, 8, 4, 0, 7, 2, 2, 3, 0xa4]);
     drop(host);
-    reject_sms_write(
-        &path,
-        "CREATE TEMP TRIGGER ignore_part BEFORE INSERT ON cat_sms_parts
-         BEGIN SELECT RAISE(IGNORE); END",
-        &b,
-    );
+    reject_sms_write(&path, Fault::new(Write::Insert, "cat_sms_parts"), &b);
     let mut host = Host::open(&path, None).unwrap();
     host.power_on();
     assert_eq!(host.transmit(&b), [0x90, 0]);
     assert_eq!(host.transmit(&omega), [0x90, 0]);
     assert_eq!(host.transmit(&tau), [0x90, 0]);
-    let read = |db: &Connection| -> Vec<u8> {
-        db.query_row("SELECT data FROM cat_sms_assembled", [], |r| r.get(0))
+    let read = |db: &Store| -> Vec<u8> {
+        db.query_row(message_records::CAT_SMS_ASSEMBLED_DATA, [], |r| r.get(0))
             .unwrap()
     };
     let wide = [3, 0xa9, 3, 0xa4];
     assert_eq!(read(&host.db), wide);
     drop(host);
     for trigger in [
-        "CREATE TEMP TRIGGER fail_final BEFORE UPDATE ON cat_sms_assembled
-         BEGIN SELECT RAISE(ABORT,'test failure'); END",
-        "CREATE TEMP TRIGGER ignore_final BEFORE UPDATE ON cat_sms_assembled
-         BEGIN SELECT RAISE(IGNORE); END",
-        "CREATE TEMP TRIGGER keep_part BEFORE DELETE ON cat_sms_parts
-         BEGIN SELECT RAISE(IGNORE); END",
+        Fault::new(Write::Update, "cat_sms_assembled"),
+        Fault::new(Write::Update, "cat_sms_assembled"),
+        Fault::new(Write::Delete, "cat_sms_parts"),
     ] {
         reject_sms_write(&path, trigger, &a);
-        let db = Connection::open(&path).unwrap();
+        let db = Store::open(&path).unwrap();
         assert_eq!(read(&db), wide);
     }
     let mut host = Host::open(&path, None).unwrap();
@@ -1029,18 +998,18 @@ fn sms_reassembly_handles_packing_reference_width_and_final_write_failure() {
         assert_eq!(read(&host.db), expected);
         let (header, sender): (Vec<u8>, Vec<u8>) = host
             .db
-            .query_row(
-                "SELECT user_header,sender FROM cat_sms_assembled",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row(message_records::READ_CAT_SMS_ASSEMBLED_BY_ALL, [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         assert_eq!(header, [5, 4, 0x15, port, 0x15, 0x80]);
         assert_eq!(sender, [2, 0x91, 0x21]);
     }
     let count: usize = host
         .db
-        .query_row("SELECT count(*) FROM cat_sms_parts", [], |r| r.get(0))
+        .query_row(message_records::COUNT_CAT_SMS_PARTS_BY_ALL, [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(count, 0);
     drop(host);
@@ -1056,7 +1025,7 @@ fn unformatted_cell_broadcast_resumes_delivery_to_all_subscribers() {
     let path =
         std::env::temp_dir().join(format!("vesta-broadcast-event-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let reopen = || {
@@ -1268,7 +1237,8 @@ fn check_secured_push(mode: Option<MepMode>) {
         respond(&mut host, 5, &hex("830100"));
     }
     fetch(&mut host, 0x40);
-    host.db.execute_batch("CREATE TEMP TRIGGER reject_push BEFORE INSERT ON scp80_sms_submit BEGIN SELECT RAISE(ABORT,'test'); END").unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Insert, "scp80_sms_submit"));
     assert_eq!(
         respond(&mut host, 0x40, &hex("830100b8028300b50103b9020080")),
         hex("6581")

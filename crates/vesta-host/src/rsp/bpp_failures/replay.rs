@@ -1,5 +1,7 @@
 //! Verify installation receipts, persistence and activation in a private database.
 use super::*;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::access::registry as registry_records;
 
 #[test]
 #[ignore = "run via vesta-testkit/tools/replay_profiles.py with private inputs"]
@@ -77,8 +79,8 @@ fn replay() {
         let reopened = Host::open(&path, Some((&lab.join("identity"), ADDRESS))).unwrap();
         assert!(reopened.card.profiles().is_empty());
         for query in [
-            "SELECT count(*) FROM profiles",
-            "SELECT count(*) FROM applet_fields",
+            profile_records::COUNT_PROFILES,
+            registry_records::COUNT_APPLET_FIELDS,
         ] {
             assert_eq!(
                 reopened
@@ -123,15 +125,10 @@ fn replay() {
     assert_eq!(p.class, class);
     assert!(p.details.dp_proprietary_data.as_deref().unwrap_or_default() == dp);
     assert_eq!(inventory(&p.image), counts);
+    crate::storage::schema::check_format(&host.db).unwrap();
     assert_eq!(
         host.db
-            .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
-            .unwrap(),
-        "ok"
-    );
-    assert_eq!(
-        host.db
-            .query_row("SELECT count(*) FROM applet_fields", [], |r| r
+            .query_row(registry_records::COUNT_APPLET_FIELDS, [], |r| r
                 .get::<_, usize>(0))
             .unwrap(),
         counts.2

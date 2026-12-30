@@ -2,16 +2,15 @@
 use super::{applications, STORE};
 use crate::cli::{parse_hex_octets, parse_iccid};
 use crate::runtime::Host;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::{fields, OptionalRecord, Store};
 use crate::{der::Result, Error};
-use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
-pub(crate) fn binding(db: &Connection, iccid: &[u8; 10]) -> Result<Option<Vec<u8>>> {
-    db.query_row(
-        "SELECT aid FROM sim_aka_binding WHERE iccid=?",
-        [iccid],
-        |row| row.get(0),
-    )
+pub(crate) fn binding(db: &Store, iccid: &[u8; 10]) -> Result<Option<Vec<u8>>> {
+    db.query_row(credential_records::SIM_AKA_BINDING_AID, [iccid], |row| {
+        row.get(0)
+    })
     .optional()
     .map_err(|_| STORE)
 }
@@ -20,7 +19,7 @@ pub(crate) fn bind(db: &Path, digits: &str, target: &str) -> std::result::Result
     let iccid = parse_iccid(digits)?;
     let aid = parse_hex_octets(target)?;
     // Host::open holds the exclusive card lock across verification and commit.
-    let mut host = Host::open(db, None)?;
+    let host = Host::open(db, None)?;
     let profile = host
         .card
         .profiles()
@@ -49,8 +48,8 @@ pub(crate) fn bind(db: &Path, digits: &str, target: &str) -> std::result::Result
     }
     let tx = host.db.transaction()?;
     let inserted = tx.execute(
-        "INSERT INTO sim_aka_binding(iccid,aid) VALUES(?,?) ON CONFLICT(iccid) DO NOTHING",
-        params![iccid, aid],
+        credential_records::SAVE_SIM_AKA_BINDING,
+        fields![iccid, aid],
     )?;
     if inserted == 0
         && binding(&tx, &iccid)

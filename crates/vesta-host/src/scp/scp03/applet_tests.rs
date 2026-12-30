@@ -1,4 +1,5 @@
 use super::{cmac, derive};
+use crate::storage::access::registry as registry_records;
 use crate::{restart_tests::database_with_upp, runtime::Host};
 use vesta_ccid::ReaderCard;
 
@@ -10,7 +11,6 @@ fn installed_applet_uses_associated_scp03_and_resets_its_session() {
             "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
             "TS48 V2 eSIM_GTP_SAIP2.1_NoBERTLV.rename2der",
         ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .unwrap();
     assert!(fixture.status.success());
@@ -194,7 +194,7 @@ fn ancestor_sms_delivers_a_chained_scp03_session_to_its_child() {
     assert!(send(&mut host, 7, 2, &get).ends_with(&[0x83, 1, 1]));
     let (sd, value): (Vec<u8>, u64) = host
         .db
-        .query_row("SELECT sd,value FROM scp80_counters", [], |r| {
+        .query_row(registry_records::READ_SCP80_COUNTERS, [], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .unwrap();

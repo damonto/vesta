@@ -30,6 +30,15 @@ enum Command {
     Init(Box<init::Init>),
     /// Serve a card over USB/IP, or on Linux over vpcd or Qualcomm Remote UIM.
     Serve(serve::Serve),
+    #[cfg(feature = "fixture-tools")]
+    /// Inspect or seed a stopped interoperability fixture.
+    CardFixture {
+        path: PathBuf,
+        #[command(subcommand)]
+        action: crate::storage::fixture_tools::Action,
+    },
+    /// Read the storage format family of an existing card.
+    DatabaseFormat { path: PathBuf },
     /// Print the ICCID of an unprotected profile package.
     Inspect {
         #[arg(value_name = "UNPROTECTED_PROFILE.der")]
@@ -122,6 +131,12 @@ pub(crate) fn run() -> Result<(), Error> {
         Command::Credentials(command) => command.run(),
         Command::Ara(command) => command.run(),
         Command::ReleaseSignature(action) => action.run(),
+        #[cfg(feature = "fixture-tools")]
+        Command::CardFixture { path, action } => action.run(&path),
+        Command::DatabaseFormat { path } => {
+            println!("{}", crate::storage::Store::inspect_format(&path)?);
+            Ok(())
+        }
         Command::Inspect { path } => {
             let profile = profile_image(&zeroize::Zeroizing::new(std::fs::read(path)?))?;
             let iccid: String = profile.iccid.iter().map(|b| format!("{b:02X}")).collect();

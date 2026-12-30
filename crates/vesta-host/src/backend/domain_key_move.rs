@@ -1,8 +1,9 @@
 //! SCP03 PUT KEY version changes. The caller's APDU transaction covers both
 //! versions. Moving equal-width slots leaves the Profile allocation unchanged.
-use super::sql;
+use super::map_storage_error;
+use crate::storage::access::registry as registry_records;
 use crate::storage::schema::expect_one;
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::storage::{fields, OptionalRecord, Store};
 use vesta_card::{Result, Sw};
 use vesta_profile::security_domain::SecurityDomain;
 use zeroize::Zeroizing;
@@ -16,34 +17,28 @@ pub(super) struct Slots {
 
 impl Slots {
     pub(super) fn read(
-        db: &Connection,
+        db: &Store,
         iccid: &[u8; 10],
         domain: &SecurityDomain<'_>,
         version: u8,
         width: usize,
     ) -> Result<Self> {
         let initial = domain.scp03_key_slots(version).ok_or(Sw::DATA)?;
-        let id = params![iccid, domain.aid, version];
-        let managed = sql(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM scp03_managed_versions
-             WHERE iccid=? AND aid=? AND version=?)",
+        let id = fields![iccid, domain.aid, version];
+        let managed = map_storage_error(db.query_row(
+            registry_records::HAS_SCP03_MANAGED_VERSIONS,
             id,
             |row| row.get::<_, bool>(0),
         ))?;
-        let row = sql(db
-            .query_row(
-                "SELECT 7,keys FROM scp03_keysets WHERE iccid=?1 AND aid=?2 AND version=?3
-             UNION ALL
-             SELECT slots,keys FROM scp03_incomplete WHERE iccid=?1 AND aid=?2 AND version=?3",
-                id,
-                |row| {
-                    Ok((
-                        row.get::<_, u8>(0)?,
-                        Zeroizing::new(row.get::<_, Vec<u8>>(1)?),
-                    ))
-                },
-            )
-            .optional())?;
+        let row = map_storage_error(
+            db.query_row(registry_records::READ_SCP03_KEYSETS, id, |row| {
+                Ok((
+                    row.get::<_, u8>(0)?,
+                    Zeroizing::new(row.get::<_, Vec<u8>>(1)?),
+                ))
+            })
+            .optional(),
+        )?;
         let (stored_mask, mut keys) =
             row.unwrap_or_else(|| (0, Zeroizing::new(vec![0; 3 * width])));
         if keys.len() != 3 * width {
@@ -74,45 +69,45 @@ impl Slots {
         })
     }
 
-    fn save(&self, db: &Connection, iccid: &[u8; 10], aid: &[u8], version: u8) -> Result<()> {
-        let id = params![iccid, aid, version];
+    fn save(&self, db: &Store, iccid: &[u8; 10], aid: &[u8], version: u8) -> Result<()> {
+        let id = fields![iccid, aid, version];
         if self.stored_mask != 0 {
             let delete = if self.stored_mask == 7 {
-                "DELETE FROM scp03_keysets WHERE iccid=? AND aid=? AND version=?"
+                registry_records::REMOVE_SCP03_KEYSETS
             } else {
-                "DELETE FROM scp03_incomplete WHERE iccid=? AND aid=? AND version=?"
+                registry_records::REMOVE_SCP03_INCOMPLETE
             };
-            sql(db.execute(delete, id).and_then(expect_one))?;
+            map_storage_error(db.execute(delete, id).and_then(expect_one))?;
         }
         if self.mask == 7 {
-            sql(db
-                .execute(
-                    "INSERT INTO scp03_keysets(iccid,aid,version,keys) VALUES(?,?,?,?)",
-                    params![iccid, aid, version, self.keys.as_slice()],
+            map_storage_error(
+                db.execute(
+                    registry_records::INSERT_SCP03_KEYSETS,
+                    fields![iccid, aid, version, self.keys.as_slice()],
                 )
-                .and_then(expect_one))?;
+                .and_then(expect_one),
+            )?;
         } else if self.mask != 0 {
-            sql(db
-                .execute(
-                    "INSERT INTO scp03_incomplete(iccid,aid,version,slots,keys) VALUES(?,?,?,?,?)",
-                    params![iccid, aid, version, self.mask, self.keys.as_slice()],
+            map_storage_error(
+                db.execute(
+                    registry_records::INSERT_SCP03_INCOMPLETE,
+                    fields![iccid, aid, version, self.mask, self.keys.as_slice()],
                 )
-                .and_then(expect_one))?;
+                .and_then(expect_one),
+            )?;
         }
         if self.has_factory {
-            sql(db
-                .execute(
-                    "INSERT INTO scp03_managed_versions(iccid,aid,version) VALUES(?,?,?)",
-                    id,
-                )
-                .and_then(expect_one))?;
+            map_storage_error(
+                db.execute(registry_records::INSERT_SCP03_MANAGED_VERSIONS, id)
+                    .and_then(expect_one),
+            )?;
         }
         Ok(())
     }
 }
 
 pub(super) fn apply(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     domain: &SecurityDomain<'_>,
     [previous, version]: [u8; 2],

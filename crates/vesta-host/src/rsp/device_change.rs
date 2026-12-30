@@ -1,7 +1,7 @@
 //! SGP.22 §§5.7.26–29. Device Change and Profile Recovery on the old eUICC.
 use super::notifications::{clear_subscriptions, ordered_management_notification};
 use crate::{
-    backend::{sql, Backend},
+    backend::{map_storage_error, Backend},
     der::{uint, wrap},
     identity::{ephemeral, verify},
 };
@@ -75,7 +75,7 @@ impl Backend<'_> {
             |iccid, last_address| {
                 ordered_management_notification(self.db, self.identity, iccid, 16, last_address)
                     .map_err(|_| Sw(0x6581))?;
-                sql(clear_subscriptions(self.db, iccid))
+                map_storage_error(clear_subscriptions(self.db, iccid))
             },
         )?;
         if result.retry {
@@ -94,11 +94,13 @@ mod tests {
     };
     use crate::runtime::personalisation::personalise;
     use crate::runtime::Host;
+    use crate::storage::access::card as card_records;
+    use crate::storage::access::profiles as profile_records;
+    use crate::storage::{fields, Store};
     use crate::{
         der::{end, next},
         rsp::{Authenticated, Session},
     };
-    use rusqlite::{params, Connection};
     use vesta_ccid::ReaderCard;
     use vesta_rsp::provisioning::protocol_error;
 
@@ -117,15 +119,16 @@ mod tests {
             },
         )
         .unwrap();
-        let db = Connection::open(&path).unwrap();
-        db.execute("UPDATE profiles SET esim_port=0", []).unwrap();
+        let db = Store::open(&path).unwrap();
+        db.execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [0])
+            .unwrap();
         let iccid: [u8; 10] = db
-            .query_row("SELECT iccid FROM profiles", [], |r| r.get(0))
+            .query_row(profile_records::PROFILES_ICCID, [], |r| r.get(0))
             .unwrap();
         for address in ["a.dc.test", "b.dc.test"] {
             db.execute(
-                "INSERT INTO subscriptions VALUES(?,16,?)",
-                params![iccid, address],
+                profile_records::INSERT_SUBSCRIPTIONS_BY_ALL,
+                fields![iccid, address],
             )
             .unwrap();
         }
@@ -279,12 +282,9 @@ mod tests {
         assert!(host.card.profiles()[0].enabled);
         assert_eq!(
             host.db
-                .query_row(
-                    "SELECT (SELECT COUNT(*) FROM subscriptions WHERE iccid=?),
-                    (SELECT COUNT(*) FROM notifications)",
-                    [iccid],
-                    |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?)),
-                )
+                .query_row(profile_records::READ_SUBSCRIPTIONS_BY_ALL, [iccid], |row| {
+                    Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?))
+                },)
                 .unwrap(),
             (2, 0)
         );
@@ -301,11 +301,10 @@ mod tests {
         assert!(host.card.profiles().is_empty());
         let notifications = host
             .db
-            .prepare("SELECT result FROM notifications ORDER BY seq")
-            .unwrap()
+            .request(card_records::NOTIFICATIONS_RESULT_BY_ALL)
             .query_map([], |r| r.get::<_, Vec<u8>>(0))
             .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
+            .collect::<crate::storage::Result<Vec<_>>>()
             .unwrap();
         assert_eq!(notifications.len(), 2);
         let identity_dir = lab.join("identity");

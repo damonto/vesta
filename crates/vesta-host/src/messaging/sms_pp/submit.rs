@@ -1,31 +1,18 @@
 //! Proactive SMS-SUBMIT proof of receipt (TS 31.115 §§4.4–4.5).
-use crate::{backend::sql, der::wrap};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::storage::access::messaging as message_records;
+use crate::storage::{fields, OptionalRecord, Store};
+use crate::{backend::map_storage_error, der::wrap};
 use vesta_card::{Result, SmsAddress, SmsSubmitRoute, Sw, IMS_DUMMY_ADDRESS};
 
 // 16-bit concatenation IE (6 octets) plus UDHL. The first message also
 // contains the two-octet RPI. The incoming packet includes its three-octet UDH.
 pub(crate) use vesta_scp::scp80::SMS_LIMIT as PACKET_LIMIT;
 
-pub(super) const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS scp80_sms_submit(
-        iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
-        command BLOB NOT NULL CHECK(length(command) BETWEEN 1 AND 255)) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS scp80_sms_submit_parts(
-        iccid BLOB NOT NULL REFERENCES scp80_sms_submit(iccid) ON DELETE CASCADE,
-        seq INTEGER NOT NULL CHECK(seq BETWEEN 2 AND 255),
-        command BLOB NOT NULL CHECK(length(command) BETWEEN 1 AND 255),
-        PRIMARY KEY(iccid,seq)) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS scp80_sms_refs(
-        iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
-        ref INTEGER NOT NULL CHECK(ref BETWEEN 0 AND 65535)) WITHOUT ROWID;";
-
-pub(super) fn ensure_slot(db: &Connection, iccid: &[u8; 10]) -> Result<()> {
-    let pending: bool = sql(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM scp80_sms_submit WHERE iccid=?)",
-        [iccid],
-        |r| r.get(0),
-    ))?;
+pub(super) fn ensure_slot(db: &Store, iccid: &[u8; 10]) -> Result<()> {
+    let pending: bool =
+        map_storage_error(
+            db.query_row(message_records::HAS_SCP80_SMS_SUBMIT, [iccid], |r| r.get(0)),
+        )?;
     if pending {
         Err(Sw(0x9300))
     } else {
@@ -33,33 +20,32 @@ pub(super) fn ensure_slot(db: &Connection, iccid: &[u8; 10]) -> Result<()> {
     }
 }
 
-pub(crate) fn pending(db: &Connection, iccid: &[u8; 10]) -> Result<Option<Vec<u8>>> {
-    let mut select = sql(db.prepare_cached("SELECT command FROM scp80_sms_submit WHERE iccid=?"))?;
-    sql(select.query_row([iccid], |row| row.get(0)).optional())
+pub(crate) fn pending(db: &Store, iccid: &[u8; 10]) -> Result<Option<Vec<u8>>> {
+    let select = db.request(message_records::SCP80_SMS_SUBMIT_COMMAND);
+    map_storage_error(select.query_row([iccid], |row| row.get(0)).optional())
 }
 
-pub(crate) fn complete(db: &Connection, iccid: &[u8; 10], performed: bool) -> Result<()> {
+pub(crate) fn complete(db: &Store, iccid: &[u8; 10], performed: bool) -> Result<()> {
     if performed {
-        let next: Option<(u8, Vec<u8>)> = sql(db
-            .query_row(
-                "SELECT seq,command FROM scp80_sms_submit_parts WHERE iccid=? ORDER BY seq LIMIT 1",
-                [iccid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional())?;
+        let next: Option<(u8, Vec<u8>)> = map_storage_error(
+            db.query_row(message_records::READ_SCP80_SMS_SUBMIT_PARTS, [iccid], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional(),
+        )?;
         if let Some((seq, command)) = next {
-            sql(db.execute(
-                "UPDATE scp80_sms_submit SET command=? WHERE iccid=?",
-                params![command, iccid],
+            map_storage_error(db.execute(
+                message_records::SET_SCP80_SMS_SUBMIT_COMMAND,
+                fields![command, iccid],
             ))?;
-            sql(db.execute(
-                "DELETE FROM scp80_sms_submit_parts WHERE iccid=? AND seq=?",
-                params![iccid, seq],
+            map_storage_error(db.execute(
+                message_records::REMOVE_SCP80_SMS_SUBMIT_PARTS,
+                fields![iccid, seq],
             ))?;
             return Ok(());
         }
     }
-    sql(db.execute("DELETE FROM scp80_sms_submit WHERE iccid=?", [iccid]))?;
+    map_storage_error(db.execute(message_records::REMOVE_SCP80_SMS_SUBMIT, [iccid]))?;
     Ok(())
 }
 
@@ -116,16 +102,16 @@ pub(super) fn packet_limit(ud_limit: usize, response_header_len: usize) -> usize
 }
 
 pub(crate) fn queue(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     route: SmsSubmitRoute<'_>,
     ud_limit: usize,
     packet: &[u8],
 ) -> Result<()> {
     let head = |ud: &[u8]| {
-        sql(db.execute(
-            "INSERT INTO scp80_sms_submit VALUES(?,?)",
-            params![iccid, proactive(route, ud)],
+        map_storage_error(db.execute(
+            message_records::INSERT_SCP80_SMS_SUBMIT,
+            fields![iccid, proactive(route, ud)],
         ))
     };
     if packet.len() <= ud_limit {
@@ -139,24 +125,22 @@ pub(crate) fn queue(
             return Err(Sw::LENGTH);
         }
         let payload = ud_limit - 7;
-        let reference: u16 = sql(db.query_row(
-            "INSERT INTO scp80_sms_refs VALUES(?,0)
-            ON CONFLICT(iccid) DO UPDATE SET ref=(ref+1)%65536 RETURNING ref",
-            [iccid],
-            |r| r.get(0),
-        ))?;
+        let reference: u16 =
+            map_storage_error(
+                db.query_row(message_records::SAVE_SCP80_SMS_REFS, [iccid], |r| r.get(0)),
+            )?;
         let [hi, lo] = reference.to_be_bytes();
         let (first, rest) = data.split_at(payload - 2);
         let total = u8::try_from(1 + rest.len().div_ceil(payload)).map_err(|_| Sw(0x6581))?;
         let mut first_ud = vec![8, 8, 4, hi, lo, total, 1, 0x71, 0];
         first_ud.extend_from_slice(first);
         head(&first_ud)?;
-        let mut insert = sql(db.prepare("INSERT INTO scp80_sms_submit_parts VALUES(?,?,?)"))?;
+        let insert = db.request(message_records::INSERT_SCP80_SMS_SUBMIT_PARTS);
         for (i, part) in rest.chunks(payload).enumerate() {
             let seq = (i + 2) as u8;
             let mut ud = vec![6, 8, 4, hi, lo, total, seq];
             ud.extend_from_slice(part);
-            sql(insert.execute(params![iccid, seq, proactive(route, &ud)]))?;
+            map_storage_error(insert.execute(fields![iccid, seq, proactive(route, &ud)]))?;
         }
     }
     Ok(())
@@ -165,6 +149,7 @@ pub(crate) fn queue(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::access::messaging as message_records;
 
     #[test]
     fn fetch_capacity_tracks_ber_lengths_for_both_uri_objects() {
@@ -199,12 +184,9 @@ mod tests {
         assert!(proactive(route, &vec![0; n + 1]).len() > 255);
         assert_eq!(packet_limit(29, 18), 29);
         assert_eq!(packet_limit(30, 18), 1 + 23 * 255);
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE profiles(iccid BLOB PRIMARY KEY)")
-            .unwrap();
-        db.execute_batch(SCHEMA).unwrap();
-        db.execute("INSERT INTO profiles VALUES(?)", [[1; 10]])
-            .unwrap();
+        let db = Store::in_memory().unwrap();
+
+        db.seed_profile(&[1; 10], &[1; 10]);
         let mut packet = vec![0x5a; n + 1];
         packet[..6].copy_from_slice(&[2, 0x71, 0, 0, (n - 4) as u8, 18]);
         queue(&db, &[1; 10], route, n, &packet).unwrap();
@@ -233,17 +215,14 @@ mod tests {
 
     #[test]
     fn all_255_parts_fit_and_a_failed_part_cancels_only_its_profile() {
-        let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE profiles(iccid BLOB PRIMARY KEY)")
-            .unwrap();
-        db.execute_batch(SCHEMA).unwrap();
+        let db = Store::in_memory().unwrap();
+
         let tx = db.transaction().unwrap();
         let mut packet = vec![0xab; PACKET_LIMIT];
         packet[..3].copy_from_slice(&[2, 0x71, 0]);
         packet[5] = 18;
         for iccid in [[1; 10], [2; 10]] {
-            tx.execute("INSERT INTO profiles VALUES(?)", [iccid])
-                .unwrap();
+            tx.seed_profile(&iccid, &iccid);
             queue(
                 &tx,
                 &iccid,
@@ -257,7 +236,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 tx.query_row(
-                    "SELECT count(*) FROM scp80_sms_submit_parts WHERE iccid=?",
+                    message_records::COUNT_SCP80_SMS_SUBMIT_PARTS,
                     [iccid],
                     |r| r.get::<_, u16>(0)
                 )
@@ -270,9 +249,12 @@ mod tests {
         assert_eq!(ensure_slot(&tx, &[1; 10]), Ok(()));
         assert_eq!(ensure_slot(&tx, &[2; 10]), Err(Sw(0x9300)));
         assert_eq!(
-            tx.query_row("SELECT count(*) FROM scp80_sms_submit_parts", [], |r| r
-                .get::<_, u16>(0))
-                .unwrap(),
+            tx.query_row(
+                message_records::COUNT_SCP80_SMS_SUBMIT_PARTS_BY_ALL,
+                [],
+                |r| r.get::<_, u16>(0)
+            )
+            .unwrap(),
             254
         );
         assert_eq!(pending(&tx, &[1; 10]).unwrap(), None);

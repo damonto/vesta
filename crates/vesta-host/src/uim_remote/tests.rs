@@ -1,5 +1,6 @@
-//! Drive the native QMUX stream as a proxy/modem peer, using a real SQLite card.
+//! Drive the native QMUX stream as a proxy/modem peer, using a real redb card.
 use super::*;
+use crate::storage::access::card as card_records;
 use crate::{cli::parse_hex_octets, runtime::personalisation};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -218,7 +219,7 @@ fn check_inventory(package: Option<&std::path::Path>, compat_enabled: bool) {
     let notification = crate::der::wrap(0x30, &payload);
     host.db
         .execute(
-            "INSERT INTO notifications VALUES(21,16,x'bf2f00',?)",
+            card_records::INSERT_NOTIFICATIONS_BY_ALL_CHECK_INVENTORY,
             [&notification],
         )
         .unwrap();
@@ -483,7 +484,7 @@ fn check_refresh(performed: bool) {
     let path = dir.path().join("card.db");
     personalisation::init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let package = include_bytes!("../../../vesta-testkit/fixtures/rsp/sgp23-operational1.der");
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = crate::storage::Store::open(&path).unwrap();
     crate::restart_tests::insert_profile(&db, package, 2, false, &vesta_card::FIRST_ISDP_AID);
     drop(db);
 

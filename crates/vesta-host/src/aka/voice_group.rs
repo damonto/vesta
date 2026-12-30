@@ -2,8 +2,9 @@
 use super::{applications, count_authentication, STORE};
 use crate::cli::{parse_hex_octets, parse_iccid};
 use crate::runtime::Host;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::{fields, OptionalRecord, Store};
 use crate::{der::Result, Error};
-use rusqlite::{params, Connection, OptionalExtension};
 use std::{fs::File, io::Read, path::Path};
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
@@ -89,7 +90,7 @@ fn select_group(groups: &[[u8; 4]], reference: u32) -> Result<[u8; 4]> {
 }
 
 pub(super) fn authenticate(
-    db: &Connection,
+    db: &Store,
     profile: &CardProfile,
     aid: &[u8],
     command: &[u8],
@@ -109,11 +110,15 @@ pub(super) fn authenticate(
     };
     let group = select_group(service.groups(profile, aid)?, reference)?;
     let iccid = profile.wire_iccid();
-    let key = db.query_row(
-        "SELECT key FROM usim_group_cmac WHERE iccid=? AND aid=? AND list_fid=? AND group_id=? AND slot=?",
-        params![iccid, aid, service.file(), group, slot],
-        |r| Ok(Zeroizing::new(r.get::<_, [u8; 16]>(0)?)),
-    ).optional().map_err(|_| STORE)?.ok_or(MISSING)?;
+    let key = db
+        .query_row(
+            credential_records::USIM_GROUP_CMAC_KEY,
+            fields![iccid, aid, service.file(), group, slot],
+            |r| Ok(Zeroizing::new(r.get::<_, [u8; 16]>(0)?)),
+        )
+        .optional()
+        .map_err(|_| STORE)?
+        .ok_or(MISSING)?;
     let (_, limit) = applications(&profile.image).map_err(|_| Sw::DATA)?;
     count_authentication(db, &iccid, limit)?;
     let vstk = Zeroizing::new(crate::scp::scp03::cmac(key.as_slice(), random)?);
@@ -152,7 +157,7 @@ pub(crate) fn provision(
         let hi = pair.get(1).map_or(15, |b| b - b'0');
         *byte = (hi << 4) | (pair[0] - b'0');
     }
-    let mut host = Host::open(db, None)?;
+    let host = Host::open(db, None)?;
     let profile = host
         .card
         .profiles()
@@ -175,13 +180,15 @@ pub(crate) fn provision(
             return Err("expected one 16-byte master group key".into());
         }
         tx.execute(
-            "INSERT INTO usim_group_cmac(iccid,aid,list_fid,group_id,slot,key) VALUES(?,?,?,?,?,?)
-            ON CONFLICT(iccid,aid,list_fid,group_id,slot) DO UPDATE SET key=excluded.key",
-            params![iccid, aid, service.file(), encoded, slot, key.as_slice()],
+            credential_records::SAVE_USIM_GROUP_CMAC,
+            fields![iccid, aid, service.file(), encoded, slot, key.as_slice()],
         )?;
     } else {
-        if tx.execute("DELETE FROM usim_group_cmac WHERE iccid=? AND aid=? AND list_fid=? AND group_id=? AND slot=?",
-            params![iccid, aid, service.file(), encoded, slot])? == 0 {
+        if tx.execute(
+            credential_records::REMOVE_USIM_GROUP_CMAC,
+            fields![iccid, aid, service.file(), encoded, slot],
+        )? == 0
+        {
             return Err("group key slot is empty".into());
         }
     }

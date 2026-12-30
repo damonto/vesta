@@ -1,17 +1,19 @@
 //! GP Amendment F §§7.5, 7.6 and 7.9. A list replacement invalidates every
 //! outstanding PSO in this SD, including on another logical channel.
 use super::{Certificate, Result, Scp11Domain, Sw};
-use crate::{backend::sql, storage::schema::execute_one};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::storage::access::registry as registry_records;
+use crate::storage::{fields, OptionalRecord, Store};
+use crate::{backend::map_storage_error, storage::schema::execute_one};
 
-fn generation(db: &Connection, domain: &Scp11Domain<'_>) -> Result<i64> {
-    Ok(sql(db
-        .query_row(
-            "SELECT generation FROM scp11_peers WHERE iccid=? AND aid=?",
-            params![domain.iccid, domain.sd.aid],
+fn generation(db: &Store, domain: &Scp11Domain<'_>) -> Result<i64> {
+    Ok(map_storage_error(
+        db.query_row(
+            registry_records::SCP11_PEERS_GENERATION,
+            fields![domain.iccid, domain.sd.aid],
             |row| row.get(0),
         )
-        .optional())?
+        .optional(),
+    )?
     .unwrap_or(0))
 }
 
@@ -20,17 +22,16 @@ fn context(generation: i64, certificate: &[u8]) -> Vec<u8> {
 }
 
 pub(super) fn present(
-    db: &Connection,
+    db: &Store,
     domain: &Scp11Domain<'_>,
     raw: &[u8],
     persist: bool,
 ) -> Result<Vec<u8>> {
     if persist {
-        sql(execute_one(
+        map_storage_error(execute_one(
             db,
-            "INSERT INTO scp11_peers(iccid,aid,certificate) VALUES(?,?,?)
-             ON CONFLICT(iccid,aid) DO UPDATE SET certificate=excluded.certificate",
-            params![domain.iccid, domain.sd.aid, raw],
+            registry_records::SAVE_SCP11_PEERS,
+            fields![domain.iccid, domain.sd.aid, raw],
         ))?;
         // With persistent storage, MUTUAL authenticates the latest published peer.
         return Ok(Vec::new());
@@ -39,7 +40,7 @@ pub(super) fn present(
 }
 
 pub(in crate::backend) fn checked_peer<'a>(
-    db: &Connection,
+    db: &Store,
     domain: &Scp11Domain<'_>,
     verified: &'a [u8],
 ) -> Result<Certificate<'a>> {
@@ -51,21 +52,23 @@ pub(in crate::backend) fn checked_peer<'a>(
 }
 
 pub(in crate::backend) fn persistent_peer(
-    db: &Connection,
+    db: &Store,
     domain: &Scp11Domain<'_>,
 ) -> Result<Option<Vec<u8>>> {
-    sql(db.query_row(
-        "SELECT generation,certificate FROM scp11_peers WHERE iccid=? AND aid=? AND certificate IS NOT NULL",
-        params![domain.iccid, domain.sd.aid],
-        |row| Ok(context(row.get(0)?, row.get_ref(1)?.as_blob()?)),
-    ).optional())
+    map_storage_error(
+        db.query_row(
+            registry_records::READ_SCP11_PEERS,
+            fields![domain.iccid, domain.sd.aid],
+            |row| Ok(context(row.get(0)?, row.get_ref(1)?.as_blob()?)),
+        )
+        .optional(),
+    )
 }
 
-pub(in crate::backend) fn invalidate(db: &Connection, iccid: &[u8; 10], aid: &[u8]) -> Result<()> {
-    sql(execute_one(
+pub(in crate::backend) fn invalidate(db: &Store, iccid: &[u8; 10], aid: &[u8]) -> Result<()> {
+    map_storage_error(execute_one(
         db,
-        "INSERT INTO scp11_peers(iccid,aid,generation) VALUES(?,?,1)
-         ON CONFLICT(iccid,aid) DO UPDATE SET generation=generation+1, certificate=NULL",
-        params![iccid, aid],
+        registry_records::SAVE_SCP11_PEERS_BY_ICCID_AID_GENERATION,
+        fields![iccid, aid],
     ))
 }

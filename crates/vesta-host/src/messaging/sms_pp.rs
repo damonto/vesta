@@ -1,38 +1,16 @@
 //! Native SMS-PP receiver for unformatted messages and concatenated messages.
+use crate::storage::access::messaging as message_records;
 mod counter;
 use vesta_card::sms_pp::{assembled_tpdu, Segment};
 mod push;
 pub(crate) mod submit;
-use crate::backend::sql;
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::backend::map_storage_error;
+use crate::storage::{fields, OptionalRecord, Store};
 
 use vesta_card::{Result, SmsPpDownload, Sw};
 
-pub(crate) const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS cat_sms_pp(
-        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL, envelope BLOB NOT NULL CHECK(length(envelope)<=255),
-        PRIMARY KEY(iccid,aid)) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS cat_sms_parts(
-        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL, sender BLOB NOT NULL, ref INTEGER NOT NULL,
-        seq INTEGER NOT NULL, total INTEGER NOT NULL, pid INTEGER NOT NULL, dcs INTEGER NOT NULL,
-        data BLOB NOT NULL, received INTEGER NOT NULL, secured INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY(iccid,aid,sender,ref,seq)) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS cat_sms_assembled(
-        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL, sender BLOB NOT NULL, pid INTEGER NOT NULL, dcs INTEGER NOT NULL,
-        data BLOB NOT NULL, user_header BLOB NOT NULL DEFAULT X'',
-        PRIMARY KEY(iccid,aid)) WITHOUT ROWID;";
-
-pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(SCHEMA)?;
-    db.execute_batch(submit::SCHEMA)?;
-    db.execute_batch(counter::SCHEMA)
-}
-
 pub(crate) fn secured(
-    db: &Connection,
+    db: &Store,
     backend: &mut dyn vesta_card::CardBackend,
     card: &mut vesta_card::Card,
     iccid: [u8; 10],
@@ -118,26 +96,23 @@ pub(crate) fn secured(
     if let Some(deciphered) = deciphered {
         let tpdu = zeroize::Zeroizing::new(assembled_tpdu(&message, &[0x70, 0], &deciphered)?);
         let list = zeroize::Zeroizing::new(message.envelope_with_tpdu(&tpdu)?);
-        sql(db.execute_batch("SAVEPOINT toolkit_sms"))?;
-        let accepted = accept_command(db, &iccid, domain.aid, minimum, &command, &verified);
-        let result = accepted.and_then(|status| {
-            if status != 0 {
-                return receipt(status, &[]);
-            }
-            let posted = card.deliver_verified_sms(tar, &message, &list)?;
-            if let Some(posted) = posted {
-                if !posted.success && !command.submit_receipt() {
-                    *acknowledgement = 0x6200;
+        let domain_aid = domain.aid.to_vec();
+        return map_storage_error(db.with_savepoint(
+            || {
+                let status = accept_command(db, &iccid, &domain_aid, minimum, &command, &verified)?;
+                if status != 0 {
+                    return receipt(status, &[]);
                 }
-                return receipt(0, &posted.data);
-            }
-            receipt(0, &[])
-        });
-        if matches!(result, Err(Sw(0x9300))) {
-            sql(db.execute_batch("ROLLBACK TO toolkit_sms"))?;
-        }
-        sql(db.execute_batch("RELEASE toolkit_sms"))?;
-        return result;
+                if let Some(posted) = card.deliver_verified_sms(tar, &message, &list)? {
+                    if !posted.success && !command.submit_receipt() {
+                        *acknowledgement = 0x6200;
+                    }
+                    return receipt(0, &posted.data);
+                }
+                receipt(0, &[])
+            },
+            |result| !matches!(result, Err(Sw(0x9300))),
+        ))?;
     }
     let status = accept_command(db, &iccid, domain.aid, minimum, &command, &verified)?;
     if status != 0 {
@@ -214,7 +189,7 @@ pub(crate) fn secured(
 
 /// Check the recipient's security policy and advance its shared incoming counter.
 pub(crate) fn accept_command(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     domain: &[u8],
     minimum: u8,
@@ -243,7 +218,7 @@ pub(crate) fn accept_command(
 
 /// For non-multiplexing PUSH only the opening application may receive packets.
 pub(crate) fn secured_cat_tp(
-    db: &Connection,
+    db: &Store,
     backend: &mut dyn vesta_card::CardBackend,
     card: &mut vesta_card::Card,
     iccid: [u8; 10],
@@ -301,7 +276,7 @@ pub(crate) fn secured_cat_tp(
 type ToolkitReceiver<'a> = &'a mut dyn FnMut(&[u8]) -> Result<()>;
 
 pub(crate) fn deliver(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     aid: &[u8],
     message: SmsPpDownload<'_>,
@@ -325,25 +300,16 @@ pub(crate) fn deliver(
         ref retained,
     } = segment;
     let dcs = message.coding_scheme;
-    let key = params![iccid, aid, sender, reference];
+    let key = fields![iccid, aid, sender, reference];
     // Keep a group's older parts while newer parts are still arriving. Only
     // new parts extend its lifetime, so duplicate retries stay idempotent.
-    sql(db.execute(
-        "DELETE FROM cat_sms_parts
-         WHERE iccid=?1 AND aid=?2 AND (sender,ref) IN (
-             SELECT sender,ref FROM cat_sms_parts WHERE iccid=?1 AND aid=?2
-             GROUP BY sender,ref HAVING max(received) < unixepoch()-86400
-         )",
-        params![iccid, aid],
-    ))?;
-    let existing: Option<(u8, u8, u8, usize)> = sql(db
-        .query_row(
-            "SELECT total,pid,dcs,count(*) FROM cat_sms_parts
-             WHERE iccid=?1 AND aid=?2 AND sender=?3 AND ref=?4 GROUP BY total,pid,dcs",
-            key,
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional())?;
+    map_storage_error(db.execute(message_records::REMOVE_CAT_SMS_PARTS, fields![iccid, aid]))?;
+    let existing: Option<(u8, u8, u8, usize)> = map_storage_error(
+        db.query_row(message_records::READ_CAT_SMS_PARTS, key, |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional(),
+    )?;
     let pid = message.protocol_identifier;
     let count = if let Some((stored_total, stored_pid, stored_dcs, count)) = existing {
         if (stored_total, stored_pid, stored_dcs) != (total, pid, dcs) {
@@ -351,10 +317,9 @@ pub(crate) fn deliver(
         }
         count
     } else {
-        let count: usize = sql(db.query_row(
-            "SELECT count(*) FROM (
-            SELECT 1 FROM cat_sms_parts WHERE iccid=? AND aid=? GROUP BY sender,ref)",
-            params![iccid, aid],
+        let count: usize = map_storage_error(db.query_row(
+            message_records::COUNT_CAT_SMS_PARTS,
+            fields![iccid, aid],
             |row| row.get(0),
         ))?;
         if count >= 8 {
@@ -362,25 +327,24 @@ pub(crate) fn deliver(
         }
         0
     };
-    let previous: Option<(Vec<u8>, bool)> = sql(db
-        .query_row(
-            "SELECT data,secured FROM cat_sms_parts
-             WHERE iccid=? AND aid=? AND sender=? AND ref=? AND seq=?",
-            params![iccid, aid, sender, reference, seq],
+    let previous: Option<(Vec<u8>, bool)> = map_storage_error(
+        db.query_row(
+            message_records::READ_CAT_SMS_PARTS_BY_SEQ_REF_SENDER_ICCID,
+            fields![iccid, aid, sender, reference, seq],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional())?;
+        .optional(),
+    )?;
     if let Some((previous, marked)) = previous {
         return (previous.as_slice() == part.as_ref() && marked == secured_first)
             .then_some(None)
             .ok_or(Sw::DATA);
     }
     if count + 1 < usize::from(total) {
-        sql(crate::storage::schema::execute_one(
+        map_storage_error(crate::storage::schema::execute_one(
             db,
-            "INSERT INTO cat_sms_parts(iccid,aid,sender,ref,seq,total,pid,dcs,data,secured,received)
-             VALUES(?,?,?,?,?,?,?,?,?,?,unixepoch())",
-            params![
+            message_records::INSERT_CAT_SMS_PARTS,
+            fields![
                 iccid,
                 aid,
                 sender,
@@ -397,17 +361,17 @@ pub(crate) fn deliver(
     }
     // Keep the completing segment out of durable storage until accepted. A
     // busy applet can decline and be retried with precisely the same segment.
-    let mut statement = sql(db.prepare(
-        "SELECT seq,data,secured FROM cat_sms_parts
-         WHERE iccid=?1 AND aid=?2 AND sender=?3 AND ref=?4 ORDER BY seq",
-    ))?;
-    let mut rows = sql(statement.query(key))?;
+    let statement = db.request(message_records::READ_CAT_SMS_PARTS_BY_REF_SENDER_ICCID_AID);
+    let mut rows = map_storage_error(statement.query(key))?;
     let (data, secured) = segment.assemble(|number| {
-        let row = sql(rows.next())?.ok_or(Sw::DATA)?;
-        if sql(row.get::<_, u8>(0))? != number {
+        let row = rows.next().ok_or(Sw::DATA)?;
+        if map_storage_error(row.get::<_, u8>(0))? != number {
             return Err(Sw::DATA);
         }
-        Ok((sql(row.get(1))?, sql(row.get(2))?))
+        Ok((
+            map_storage_error(row.get(1))?,
+            map_storage_error(row.get(2))?,
+        ))
     })?;
     if secured {
         // The receiver retires the group after dispatch, keeping prior segments
@@ -418,12 +382,10 @@ pub(crate) fn deliver(
         let tpdu = assembled_tpdu(&message, retained, &data)?;
         deliver(&message.envelope_with_tpdu(&tpdu)?)?;
     } else if !message.from_record {
-        sql(crate::storage::schema::execute_one(
+        map_storage_error(crate::storage::schema::execute_one(
             db,
-            "INSERT INTO cat_sms_assembled(iccid,aid,sender,pid,dcs,data,user_header) VALUES(?,?,?,?,?,?,?)
-             ON CONFLICT(iccid,aid) DO UPDATE SET sender=excluded.sender,pid=excluded.pid,
-             dcs=excluded.dcs,data=excluded.data,user_header=excluded.user_header",
-            params![iccid, aid, sender, pid, dcs, data, retained],
+            message_records::SAVE_CAT_SMS_ASSEMBLED,
+            fields![iccid, aid, sender, pid, dcs, data, retained],
         ))?;
     }
     retire_parts(db, key, total)?;
@@ -433,7 +395,7 @@ pub(crate) fn deliver(
 /// Retire a completed secured group only after the addressed recipient can
 /// consume its last segment. Single-packet downloads have no group to retire.
 pub(crate) fn finish_group(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     aid: &[u8],
     message: SmsPpDownload<'_>,
@@ -444,14 +406,14 @@ pub(crate) fn finish_group(
         total,
         ..
     } = Segment::parse(&message)?.ok_or(Sw::DATA)?;
-    retire_parts(db, params![iccid, aid, sender, reference], total)
+    retire_parts(db, fields![iccid, aid, sender, reference], total)
 }
 
-fn retire_parts(db: &Connection, key: impl rusqlite::Params, total: u8) -> Result<()> {
+fn retire_parts(db: &Store, key: impl crate::storage::Arguments, total: u8) -> Result<()> {
     // The completing segment is held in memory. All preceding parts must be
     // retired in the same APDU transaction as delivery to the recipient.
-    let changed = sql(db.execute(
-        "DELETE FROM cat_sms_parts WHERE iccid=?1 AND aid=?2 AND sender=?3 AND ref=?4",
+    let changed = map_storage_error(db.execute(
+        message_records::REMOVE_CAT_SMS_PARTS_BY_REF_SENDER_ICCID_AID,
         key,
     ))?;
     if changed + 1 == usize::from(total) {
@@ -461,21 +423,21 @@ fn retire_parts(db: &Connection, key: impl rusqlite::Params, total: u8) -> Resul
     }
 }
 
-fn store_single(db: &Connection, iccid: &[u8; 10], aid: &[u8], envelope: &[u8]) -> Result<()> {
-    sql(crate::storage::schema::execute_one(
+fn store_single(db: &Store, iccid: &[u8; 10], aid: &[u8], envelope: &[u8]) -> Result<()> {
+    map_storage_error(crate::storage::schema::execute_one(
         db,
-        "INSERT INTO cat_sms_pp(iccid,aid,envelope) VALUES(?1,?2,?3)
-         ON CONFLICT(iccid,aid) DO UPDATE SET envelope=excluded.envelope",
-        params![iccid, aid, envelope],
+        message_records::SAVE_CAT_SMS_PP,
+        fields![iccid, aid, envelope],
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::access::messaging as message_records;
 
     fn send_segment(
-        db: &Connection,
+        db: &Store,
         aid: &[u8],
         seq: u8,
         receive: ToolkitReceiver<'_>,
@@ -504,13 +466,10 @@ mod tests {
 
     #[test]
     fn toolkit_retries_final_segment_with_the_last_arriving_envelope() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE profiles(iccid BLOB PRIMARY KEY)")
-            .unwrap();
-        db.execute_batch(SCHEMA).unwrap();
+        let db = Store::in_memory().unwrap();
+
         let iccid = [0; 10];
-        db.execute("INSERT INTO profiles VALUES(?)", [&iccid])
-            .unwrap();
+        db.seed_profile(&iccid, &iccid);
         let send = |seq, receive: ToolkitReceiver<'_>| send_segment(&db, &[1], seq, receive);
         send(2, &mut |_| panic!("incomplete group")).unwrap();
         send(2, &mut |_| panic!("duplicate")).unwrap();
@@ -538,7 +497,9 @@ mod tests {
         })
         .unwrap();
         let count: usize = db
-            .query_row("SELECT count(*) FROM cat_sms_parts", [], |r| r.get(0))
+            .query_row(message_records::COUNT_CAT_SMS_PARTS_BY_ALL, [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(count, 0);
     }
@@ -547,11 +508,9 @@ mod tests {
     fn native_sim_groups_resume_after_reopen_with_the_original_port_mode() {
         let path = std::env::temp_dir().join(format!("vesta-native-sms-{}.db", std::process::id()));
         for broadcast in [false, true] {
-            let db = Connection::open(&path).unwrap();
-            db.execute_batch("CREATE TABLE profiles(iccid BLOB PRIMARY KEY); INSERT INTO profiles VALUES(zeroblob(10));").unwrap();
-            db.execute_batch(SCHEMA).unwrap();
-            db.execute_batch(crate::messaging::cell_broadcast::SCHEMA)
-                .unwrap();
+            let db = Store::create(&path).unwrap();
+            db.seed_profile(&[0; 10], &[0; 10]);
+
             let mut page = [0; 88];
             page[5] = 0x12;
             page[6..].fill(1);
@@ -564,7 +523,7 @@ mod tests {
                 send_segment(&db, &[], 1, &mut |_| panic!("incomplete group")).unwrap();
             }
             drop(db);
-            let db = Connection::open(&path).unwrap();
+            let db = Store::open(&path).unwrap();
             let mut received = Vec::new();
             let mut receive = |data: &[u8]| {
                 received.extend_from_slice(data);
@@ -587,13 +546,10 @@ mod tests {
 
     #[test]
     fn toolkit_retains_port_header_and_repacks_7bit_text_after_fill_bits() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE profiles(iccid BLOB PRIMARY KEY)")
-            .unwrap();
-        db.execute_batch(SCHEMA).unwrap();
+        let db = Store::in_memory().unwrap();
+
         let iccid = [0; 10];
-        db.execute("INSERT INTO profiles VALUES(?)", [&iccid])
-            .unwrap();
+        db.seed_profile(&iccid, &iccid);
         let receive = |user_data: &[u8], toolkit: ToolkitReceiver<'_>| {
             let mut tpdu = vec![0x40, 2, 0x91, 0x21, 0x7f, 0xf2, 0, 0, 0, 0, 0, 0, 0, 13];
             tpdu.extend_from_slice(user_data);
@@ -634,13 +590,10 @@ mod tests {
 
     #[test]
     fn expiry_uses_the_newest_part_in_each_group() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE profiles(iccid BLOB PRIMARY KEY)")
-            .unwrap();
-        db.execute_batch(SCHEMA).unwrap();
+        let db = Store::in_memory().unwrap();
+
         let iccid = [0; 10];
-        db.execute("INSERT INTO profiles VALUES(?)", [&iccid])
-            .unwrap();
+        db.seed_profile(&iccid, &iccid);
         let send = |reference, total, sequence, byte| {
             let data = [5, 0, 3, reference, total, sequence, byte];
             deliver(
@@ -665,19 +618,18 @@ mod tests {
         send(1, 3, 1, b'A');
         send(2, 2, 1, b'X');
         send(1, 3, 2, b'B');
-        db.execute(
-            "UPDATE cat_sms_parts SET received=unixepoch()-86401 WHERE seq=1",
-            [],
-        )
-        .unwrap();
+        db.execute(message_records::SET_CAT_SMS_PARTS_RECEIVED, [])
+            .unwrap();
         send(1, 3, 3, b'C');
         let data: Vec<u8> = db
-            .query_row("SELECT data FROM cat_sms_assembled", [], |row| row.get(0))
+            .query_row(message_records::CAT_SMS_ASSEMBLED_DATA, [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(data, b"ABC");
         send(2, 2, 2, b'Y');
         let remaining: Vec<u8> = db
-            .query_row("SELECT data FROM cat_sms_parts", [], |row| row.get(0))
+            .query_row(message_records::CAT_SMS_PARTS_DATA, [], |row| row.get(0))
             .unwrap();
         assert_eq!(remaining, b"Y");
     }

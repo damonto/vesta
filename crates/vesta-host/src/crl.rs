@@ -1,11 +1,12 @@
 //! SGP.22 §§4.6 and 5.7.13, CRL stapling and the shared lower time reference.
 use crate::crypto::certificate::X509;
 use crate::der::next;
+use crate::storage::access::card as card_records;
+use crate::storage::Store;
 use pkcs8::{
     der::{Decode, Encode},
     AssociatedOid,
 };
-use rusqlite::Connection;
 pub(crate) use vesta_rsp::crl::cert_points;
 use vesta_rsp::crl::*;
 use x509_cert::{
@@ -13,10 +14,6 @@ use x509_cert::{
     ext::pkix::{BasicConstraints, CrlDistributionPoints, KeyUsage},
     time::Time,
 };
-
-pub const CLOCK_SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS rsp_clock(slot INTEGER PRIMARY KEY CHECK(slot=1), lower_time INTEGER NOT NULL);
-    INSERT OR IGNORE INTO rsp_clock VALUES(1,unixepoch());";
 
 fn seconds(time: Time) -> Check<i64> {
     time.to_unix_duration()
@@ -139,17 +136,17 @@ fn verify_path(issuers: &[&X509], leaf: &X509, mut list: &[u8]) -> Check<Checked
 /// Keep the monotonic lower time reference even on a protocol-level time or
 /// revocation refusal. Storage errors instead abort the host transaction.
 pub fn check(
-    db: &Connection,
+    db: &Store,
     issuers: &[&X509],
     cert: &X509,
     list: &[u8],
-) -> rusqlite::Result<Option<u32>> {
+) -> crate::storage::Result<Option<u32>> {
     let verified = match verify_path(issuers, cert, list) {
         Ok(v) => v,
         Err(e) => return Ok(Some(e as u32)),
     };
     let lower: i64 = db.query_row(
-        "UPDATE rsp_clock SET lower_time=max(lower_time,?1) WHERE slot=1 RETURNING lower_time",
+        card_records::SET_RSP_CLOCK_LOWER_TIME,
         [verified.latest],
         |r| r.get(0),
     )?;
@@ -159,6 +156,7 @@ pub fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::access::card as card_records;
 
     macro_rules! fixture {
         ($file:literal) => {
@@ -171,13 +169,13 @@ mod tests {
         let issuer = X509::from_der(fixture!("ci.der")).unwrap();
         let dp = X509::from_der(fixture!("dp.der")).unwrap();
         let path = std::env::temp_dir().join(format!("vesta-crl-{}.db", std::process::id()));
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch(CLOCK_SCHEMA).unwrap();
-        db.execute("UPDATE rsp_clock SET lower_time=1735689600", [])
+        let db = Store::create(&path).unwrap();
+        db.execute(card_records::INSERT_RSP_CLOCK, []).unwrap();
+        db.execute(card_records::SET_RSP_CLOCK_LOWER_TIME_BY_ALL, [])
             .unwrap();
-        let verify_list = |db: &Connection, list: &[u8]| check(db, &[&issuer], &dp, list).unwrap();
-        let clock = |db: &Connection| {
-            db.query_row("SELECT lower_time FROM rsp_clock WHERE slot=1", [], |r| {
+        let verify_list = |db: &Store, list: &[u8]| check(db, &[&issuer], &dp, list).unwrap();
+        let clock = |db: &Store| {
+            db.query_row(card_records::RSP_CLOCK_LOWER_TIME, [], |r| {
                 r.get::<_, i64>(0)
             })
             .unwrap()
@@ -206,8 +204,7 @@ mod tests {
         }
         assert_eq!(clock(&db), 1798761600);
         drop(db);
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch(CLOCK_SCHEMA).unwrap();
+        let db = Store::open(&path).unwrap();
         assert_eq!(clock(&db), 1798761600);
         assert_eq!(verify_list(&db, good), None);
         assert_eq!(clock(&db), 1798761600);

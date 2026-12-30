@@ -1,4 +1,7 @@
 use super::*;
+use crate::storage::access::profiles as profile_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 #[test]
 #[ignore = "set VESTA_TS48_DER to the unpacked GSMA TS.48 v2.0 fixture"]
@@ -25,7 +28,7 @@ fn pin_counters_and_replacement_survive_restart_but_verification_expires() {
     let imsi = [0, 0xb0, 0, 0, 9];
     let value = [8, 9, 16, 16, 16, 50, 84, 6, 54, 0x90, 0];
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -97,7 +100,8 @@ fn pin_counters_and_replacement_survive_restart_but_verification_expires() {
     host.power_on();
     select(&mut host, &usim);
     assert_eq!(host.transmit(&cmd(0x2c, 0x81, &[])), [0x63, 0xc0]); // Both applications reference PUK 0x81.
-    host.db.execute_batch("CREATE TRIGGER fail_pin_update BEFORE UPDATE ON pin_state BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+    host.db
+        .fail_write_across_reopen(Fault::new(Write::Update, "pin_state"));
     assert_eq!(host.transmit(&cmd(0x20, 0x81, &old)), [0x65, 0x81]);
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
@@ -110,8 +114,9 @@ fn pin_counters_and_replacement_survive_restart_but_verification_expires() {
 
 #[test]
 fn ber_tlv_completed_writes_survive_reopen_and_interrupted_objects_disappear() {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let fixture = std::process::Command::new("unzip")
         .arg("-p")
         .arg(archive)
@@ -121,7 +126,7 @@ fn ber_tlv_completed_writes_survive_reopen_and_interrupted_objects_disappear() {
     assert!(fixture.status.success());
     let path = std::env::temp_dir().join(format!("vesta-ber-reopen-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     let mut package = fixture.stdout;
     let end = package.split_off(package.len() - 9);
     package.extend(include_bytes!(
@@ -183,11 +188,7 @@ fn ber_tlv_completed_writes_survive_reopen_and_interrupted_objects_disappear() {
     assert_eq!(host.transmit(&hex("8147000001")), [0x83, 0x90, 0]);
     // Losing the durable marker must not acknowledge a partial SET DATA.
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER skip_marker BEFORE INSERT ON cat_file_updates
-             BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "cat_file_updates"));
     assert_eq!(host.transmit(&partial), [0x65, 0x81]);
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
@@ -196,11 +197,7 @@ fn ber_tlv_completed_writes_survive_reopen_and_interrupted_objects_disappear() {
     assert_eq!(host.transmit(&adm), [0x90, 0]);
     assert_eq!(host.transmit(&partial), [0x63, 0xf1]);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER keep_marker BEFORE DELETE ON cat_file_updates
-             BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Delete, "cat_file_updates"));
     // Object 84 and the callback count must roll back with the skipped removal.
     assert_eq!(host.transmit(&hex("80db008003840143")), [0x65, 0x81]);
     drop(host);
@@ -224,20 +221,16 @@ fn reopen_checks_resize_metadata_before_accepting_changed_record_counts() {
     let resized = vec![0xff; dir.data.len() + width];
     let path = std::env::temp_dir().join(format!("vesta-ef-size-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
-    insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
+    let open_fixture = || Store::open(&path).unwrap();
+    insert_profile(&open_fixture(), &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(Host::open(&path, None).unwrap());
-    db.execute(
-        "INSERT INTO profile_files SELECT iccid,x'',0x2f00,? FROM profiles",
-        [&resized],
-    )
-    .unwrap();
+    open_fixture()
+        .execute(profile_records::INSERT_PROFILE_FILES, [&resized])
+        .unwrap();
     assert!(Host::open(&path, None).is_err());
-    db.execute(
-        "INSERT INTO profile_file_sizes SELECT iccid,x'',0x2f00,? FROM profiles",
-        [resized.len()],
-    )
-    .unwrap();
+    open_fixture()
+        .execute(profile_records::INSERT_PROFILE_FILE_SIZES, [resized.len()])
+        .unwrap();
     let host = Host::open(&path, None).unwrap();
     assert_eq!(
         host.card.profiles()[0].image.content(&[], 0x2f00),
@@ -252,16 +245,14 @@ fn reopen_checks_resize_metadata_before_accepting_changed_record_counts() {
         PROFILE_CAPACITY as usize - upp.len() - width
     );
     drop(host);
-    db.execute("UPDATE profile_file_sizes SET size=size-1", [])
+    open_fixture()
+        .execute(profile_records::SET_PROFILE_FILE_SIZES_SIZE, [])
         .unwrap();
     assert!(Host::open(&path, None).is_err());
-    db.execute(
-        "UPDATE profile_files SET content=substr(content,1,length(content)-1)",
-        [],
-    )
-    .unwrap();
+    open_fixture()
+        .execute(profile_records::SET_PROFILE_FILES_CONTENT, [])
+        .unwrap();
     assert!(Host::open(&path, None).is_err());
-    drop(db);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -296,7 +287,7 @@ fn partial_adf_selection_uses_channel_cursor_and_persistent_last_activation() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-occurrences-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     fn select(host: &mut Host, channel: u8, occurrence: u8) -> Vec<u8> {
@@ -339,11 +330,7 @@ fn partial_adf_selection_uses_channel_cursor_and_persistent_last_activation() {
     assert_eq!(select(&mut host, 0, 1), [0x90, 0]);
     assert_eq!(host.transmit(&status), second);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER skip_history BEFORE INSERT ON application_history
-             WHEN NEW.position=1 BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "application_history").field("position", 1));
     assert_eq!(select(&mut host, 0, 0), [0x65, 0x81]);
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
@@ -366,7 +353,7 @@ fn restart_preserves_created_ef_and_reusing_its_fid_discards_old_overlays() {
     let path =
         std::env::temp_dir().join(format!("vesta-create-ef-{}-{run}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let reopen = || {
@@ -453,7 +440,7 @@ fn terminal_file_administration_checks_access_and_persists_recursive_deletion() 
         .unwrap();
     let path = std::env::temp_dir().join(format!("vesta-terminal-admin-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let reopen = || {
@@ -506,11 +493,7 @@ fn terminal_file_administration_checks_access_and_persists_recursive_deletion() 
     assert_eq!(host.transmit(&[1, 0xb0, 0, 0, 4]), [1, 2, 3, 4, 0x90, 0]);
     assert_eq!(host.transmit(&select_parent), [0x90, 0]);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER keep_contents BEFORE DELETE ON profile_files
-         WHEN OLD.fid=0x4f71 BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Delete, "profile_files").field("fid", 0x4f71));
     assert_eq!(host.transmit(&[0, 0xe4, 0, 0, 2, 0x5f, 0x70]), [0x65, 0x81]);
     drop(host);
     let mut host = reopen();
@@ -570,7 +553,7 @@ fn terminal_resize_respects_sharing_and_persists_the_new_size() {
     let path =
         std::env::temp_dir().join(format!("vesta-terminal-resize-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let reopen = || {
@@ -610,11 +593,7 @@ fn terminal_resize_respects_sharing_and_persists_the_new_size() {
     assert_eq!(host.transmit(&next_record), [4, 5, 6, 7, 0x90, 0]);
     assert_eq!(resize(&mut host, 0x33, 5), [0x6a, 0x80]);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER skip_size BEFORE INSERT ON profile_file_sizes
-         BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "profile_file_sizes"));
     assert_eq!(resize(&mut host, 0x33, 4), [0x65, 0x81]);
     drop(host);
     let mut host = reopen();
@@ -666,7 +645,7 @@ fn terminal_adf_deletion_recreation_and_recovery() {
         std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-ADF-LIFECYCLE.der")).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-terminal-adf-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     let isdp = vesta_card::FIRST_ISDP_AID;
     insert_profile(&db, &upp, 2, true, &isdp);
     drop(db);
@@ -719,11 +698,7 @@ fn terminal_adf_deletion_recreation_and_recovery() {
     assert_eq!(host.transmit(&admin), hex("9000"));
     assert_eq!(host.transmit(&select_mf), hex("9000"));
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER retain_history BEFORE DELETE ON application_history
-             WHEN OLD.aid=x'f0' BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Delete, "application_history").field("aid", [240u8]));
     assert_eq!(host.transmit(&hex("00e40000027f40")), hex("6581"));
     drop(host);
     let mut host = reopen();
@@ -811,7 +786,7 @@ fn inline_file_rules_survive_reopen_and_require_fresh_adm() {
     let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-TERMINATION.der")).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-inline-rules-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let reopen = || {
@@ -879,7 +854,7 @@ fn termination_persists_and_blocks_using_old_selections() {
     let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-TERMINATION.der")).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-termination-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let reopen = || {
@@ -1034,11 +1009,7 @@ fn termination_persists_and_blocks_using_old_selections() {
         ],
     );
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_termination BEFORE UPDATE OF terminated ON card_ports WHEN NEW.terminated != OLD.terminated
-         BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Update, "card_ports").changed("terminated"));
     assert_eq!(host.transmit(&hex("00fe0000")), hex("6581"));
     drop(host);
 
@@ -1086,7 +1057,7 @@ fn ber_file_limits_reserve_space_across_channels_and_survive_reopen() {
         .unwrap();
     let path = std::env::temp_dir().join(format!("vesta-terminal-ber-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let reopen = || {
@@ -1210,7 +1181,7 @@ fn admin_view_ber_resize_restores_objects_on_abort_and_persists_on_commit() {
         std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-ADMIN-FILE-VIEW.der")).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-admin-ber-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -1263,7 +1234,7 @@ fn applet_delete_adf_respects_sessions_and_restores_views_on_abort() {
     let path =
         std::env::temp_dir().join(format!("vesta-applet-delete-adf-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let reopen = || {

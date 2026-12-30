@@ -1,34 +1,26 @@
 use super::*;
+use crate::storage::access::card as card_records;
+use crate::storage::access::fixtures as fixture_records;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::access::registry as registry_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 #[test]
-fn previous_database_format_is_rejected_without_checkpointing_the_wal() {
+fn legacy_sqlite_card_and_wal_survive_a_failed_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("card.db");
     let wal = dir.path().join("card.db-wal");
-    let previous = crate::storage::schema::VERSION - 1;
-    let db = Connection::open(&path).unwrap();
-    db.set_db_config(
-        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-        true,
-    )
-    .unwrap();
-    db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
-    db.pragma_update(None, "user_version", previous).unwrap();
-    drop(db);
-    let database_bytes = std::fs::read(&path).unwrap();
-    let wal_bytes = std::fs::read(&wal).unwrap();
-    let err = Host::open(&path, None).err().expect("old card must fail");
-    assert!(err
+    let header = b"SQLite format 3\0legacy card";
+    std::fs::write(&path, header).unwrap();
+    std::fs::write(&wal, b"legacy WAL").unwrap();
+    assert!(Host::open(&path, None)
+        .err()
+        .unwrap()
         .to_string()
-        .contains(&format!("unsupported card database version {previous}")));
-    assert!(
-        std::fs::read(path).unwrap() == database_bytes,
-        "rejected card changed"
-    );
-    assert!(
-        std::fs::read(wal).is_ok_and(|bytes| bytes == wal_bytes),
-        "rejected card's WAL changed"
-    );
+        .contains("SQLite"));
+    assert_eq!(std::fs::read(path).unwrap(), header);
+    assert_eq!(std::fs::read(wal).unwrap(), b"legacy WAL");
 }
 
 #[test]
@@ -107,9 +99,9 @@ fn factory_umpc_reserves_the_last_two_bytes_across_reopen() {
         },
     )
     .unwrap();
-    Connection::open(&path)
+    Store::open(&path)
         .unwrap()
-        .execute("UPDATE factory_umpc SET value=x'1e0a01ffff'", [])
+        .execute(card_records::SET_FACTORY_UMPC_VALUE, [])
         .unwrap();
     assert!(Host::open(&path, None).is_err());
     std::fs::remove_file(path).unwrap();
@@ -168,9 +160,10 @@ fn factory_umpc_combines_only_the_selected_ports_timeout() {
             },
         )
         .unwrap();
-        let db = Connection::open(&path).unwrap();
+        let db = Store::open(&path).unwrap();
         insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
-        db.execute("UPDATE profiles SET esim_port=1", []).unwrap();
+        db.execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [1])
+            .unwrap();
         drop(db);
         let mut host = open_ota_terminal(&path, None);
         assert_eq!(
@@ -369,12 +362,9 @@ fn factory_certification_data_survives_each_layout_and_validates_on_reopen() {
                 assert_eq!(reply, [signed_info.as_slice(), &[0x90, 0]].concat());
             }
         }
-        let db = Connection::open(&path).unwrap();
-        db.execute(
-            "UPDATE factory_certification SET discovery_url='unknown'",
-            [],
-        )
-        .unwrap();
+        let db = Store::open(&path).unwrap();
+        db.execute(card_records::SET_FACTORY_CERTIFICATION_DISCOVERY_URL, [])
+            .unwrap();
         drop(db);
         assert!(Host::open(&path, None).is_err());
         std::fs::remove_file(path).unwrap();
@@ -391,10 +381,11 @@ fn missing_factory_certification_is_checked_at_creation_and_reopen_by_edition() 
         assert!(result.unwrap_err().to_string().contains("DLOA"));
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
         init(&path, eid).unwrap();
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+        let db = Store::open(&path).unwrap();
+
         assert_eq!(
-            db.execute("DELETE FROM factory_certification", []).unwrap(),
+            db.execute(card_records::REMOVE_FACTORY_CERTIFICATION, [])
+                .unwrap(),
             1
         );
         drop(db);
@@ -585,16 +576,17 @@ fn factory_default_dp_and_ci_restore_after_clear_and_restart() {
         );
     };
     for (trigger, new_name) in [
-        ("BEFORE DELETE ON configured_dp BEGIN SELECT RAISE(IGNORE); END", ""),
-        ("BEFORE UPDATE ON configured_dp BEGIN SELECT RAISE(IGNORE); END", "user.example"),
-        ("AFTER DELETE ON configured_dp BEGIN INSERT INTO configured_dp VALUES(OLD.slot, OLD.address, OLD.allowed_ci); END", ""),
-        ("AFTER UPDATE OF address ON configured_dp BEGIN UPDATE configured_dp SET allowed_ci=OLD.allowed_ci WHERE slot=NEW.slot; END", "user.example"),
+        (Fault::new(Write::Delete, "configured_dp"), ""),
+        (Fault::new(Write::Update, "configured_dp"), "user.example"),
+        (Fault::new(Write::Delete, "configured_dp"), ""),
+        (
+            Fault::new(Write::Update, "configured_dp").changed("address"),
+            "user.example",
+        ),
     ] {
         let mut host = Host::open(&path, None).unwrap();
         open_isdr(&mut host);
-        host.db.execute_batch(&format!(
-            "CREATE TEMP TRIGGER fail_address_change {trigger}"
-        )).unwrap();
+        host.db.fail_write(trigger);
         assert_eq!(
             command(&mut host, 0xbf3f, &der::wrap(0x80, new_name.as_bytes())),
             hex("6581")
@@ -709,9 +701,9 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
     )
     .unwrap();
 
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     let saved_applets: u32 = db
-        .query_row("SELECT count(*) FROM applet_fields", [], |r| r.get(0))
+        .query_row(registry_records::COUNT_APPLET_FIELDS, [], |r| r.get(0))
         .unwrap();
     assert_eq!(saved_applets, 2);
     let operational = with_iccid_suffix(&package, 0x58);
@@ -780,7 +772,7 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
     assert_eq!(host.card.prior_operational_iccid(), None);
     let preloaded: usize = host
         .db
-        .query_row("SELECT count(*) FROM factory_test_profiles", [], |r| {
+        .query_row(profile_records::COUNT_FACTORY_TEST_PROFILES, [], |r| {
             r.get(0)
         })
         .unwrap();
@@ -791,8 +783,9 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
 
 #[test]
 fn environment_classes_are_platform_owned_across_install_and_reopen() {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let fixture = std::process::Command::new("unzip")
         .arg("-p")
         .arg(archive)
@@ -824,28 +817,29 @@ fn environment_classes_are_platform_owned_across_install_and_reopen() {
 
     let path = std::env::temp_dir().join(format!("vesta-env-classes-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
-    insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
+    let open_fixture = || Store::open(&path).unwrap();
+    insert_profile(&open_fixture(), &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(Host::open(&path, None).unwrap());
-    db.execute_batch(
-        "INSERT INTO profile_files SELECT iccid,x'',0x2f07,x'ff' FROM profiles;
-        INSERT INTO profile_file_status SELECT iccid,x'',0x2f07,0 FROM profiles;
-        INSERT INTO profile_files SELECT iccid,x'7f10',0x2f07,x'1213' FROM profiles;",
-    )
-    .unwrap();
+    open_fixture()
+        .execute(fixture_records::INSERT_PROFILE_FILES, [])
+        .unwrap();
+    open_fixture()
+        .execute(fixture_records::INSERT_PROFILE_FILE_STATUS, [])
+        .unwrap();
+    open_fixture()
+        .execute(fixture_records::INSERT_PROFILE_FILES_BY_ALL, [])
+        .unwrap();
     assert!(Host::open(&path, None).is_err());
-    db.execute(
-        "DELETE FROM profile_files WHERE parent=x'' AND fid=0x2f07",
-        [],
-    )
-    .unwrap();
+    open_fixture()
+        .execute(profile_records::REMOVE_PROFILE_FILES_BY_PARENT_FID, [])
+        .unwrap();
     assert!(Host::open(&path, None).is_err());
-    db.execute(
-        "DELETE FROM profile_file_status WHERE parent=x'' AND fid=0x2f07",
-        [],
-    )
-    .unwrap();
-    drop(db);
+    open_fixture()
+        .execute(
+            profile_records::REMOVE_PROFILE_FILE_STATUS_BY_PARENT_FID,
+            [],
+        )
+        .unwrap();
     let mut host = Host::open(&path, None).unwrap();
     host.power_on();
     assert_eq!(host.transmit(&[0, 0xa4, 0, 12, 2, 0x2f, 7]), [0x6a, 0x82]);

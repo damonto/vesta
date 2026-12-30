@@ -1,19 +1,13 @@
 //! Durable assembly of GSM Cell Broadcast pages for Toolkit and remote file management.
-use crate::backend::sql;
-use rusqlite::{params, Connection};
+use crate::backend::map_storage_error;
+use crate::storage::access::messaging as message_records;
+use crate::storage::{fields, Store};
 use vesta_card::{Result, Sw};
-
-pub(crate) const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS cat_cb_parts(
-        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL, header BLOB NOT NULL CHECK(length(header)=5),
-        seq INTEGER NOT NULL, total INTEGER NOT NULL, data BLOB NOT NULL CHECK(length(data)=82),
-        received INTEGER NOT NULL, PRIMARY KEY(iccid,aid,header,seq)) WITHOUT ROWID;";
 
 /// TS 31.115 §5.2 uses the SMS fixed-width CPL and CHL. The six CBS
 /// header octets and unused octets of the final page are outside the packet.
 pub(crate) fn secured(
-    db: &Connection,
+    db: &Store,
     backend: &mut dyn vesta_card::CardBackend,
     card: &mut vesta_card::Card,
     iccid: [u8; 10],
@@ -49,22 +43,24 @@ pub(crate) fn secured(
                 })?;
             // A busy receiver asks the terminal to retry the same page. Keep
             // the previous counter and multipart group until delivery succeeds.
-            sql(db.execute_batch("SAVEPOINT toolkit_broadcast"))?;
-            let delivered = crate::messaging::sms_pp::accept_command(
-                db, &iccid, domain.aid, minimum, &command, &verified,
-            )
-            .and_then(|status| {
-                if status == 0 {
-                    card.deliver_verified_broadcast(tar, &deciphered)
-                } else {
+            let domain_aid = domain.aid.to_vec();
+            return map_storage_error(db.with_savepoint(
+                || {
+                    let status = crate::messaging::sms_pp::accept_command(
+                        db,
+                        &iccid,
+                        &domain_aid,
+                        minimum,
+                        &command,
+                        &verified,
+                    )?;
+                    if status == 0 {
+                        card.deliver_verified_broadcast(tar, &deciphered)?;
+                    }
                     Ok(())
-                }
-            });
-            if delivered.is_err() {
-                sql(db.execute_batch("ROLLBACK TO toolkit_broadcast"))?;
-            }
-            sql(db.execute_batch("RELEASE toolkit_broadcast"))?;
-            return delivered;
+                },
+                Result::is_ok,
+            ))?;
         }
         let target = profile.ota_target(tar)?;
         let minimum = target.minimum_security_level;
@@ -110,7 +106,7 @@ pub(crate) fn secured(
 }
 
 pub(crate) fn receive(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     aid: &[u8],
     page: &[u8; 88],
@@ -120,27 +116,22 @@ pub(crate) fn receive(
     // Together with MID and DCS it distinguishes interleaved broadcasts.
     let header = &page[..5];
     let (seq, total) = (page[5] >> 4, page[5] & 15);
-    let key = params![iccid, aid, header];
-    sql(db.execute(
-        "DELETE FROM cat_cb_parts WHERE iccid=?1 AND aid=?2 AND header IN
-         (SELECT header FROM cat_cb_parts WHERE iccid=?1 AND aid=?2 GROUP BY header
-          HAVING max(received) < unixepoch()-86400)",
-        params![iccid, aid],
-    ))?;
-    let mut pages = sql(db.prepare(
-        "SELECT seq,total,data FROM cat_cb_parts
-         WHERE iccid=?1 AND aid=?2 AND header=?3 ORDER BY seq",
-    ))?;
-    let mut rows = sql(pages.query(key))?;
+    let key = fields![iccid, aid, header];
+    map_storage_error(db.execute(message_records::REMOVE_CAT_CB_PARTS, fields![iccid, aid]))?;
+    let pages = db.request(message_records::READ_CAT_CB_PARTS);
+    let rows = map_storage_error(pages.query(key))?;
     // A page number occupies four bits. Keep just the received bodies.
     let mut parts: [Option<Vec<u8>>; 15] = Default::default();
     let mut count = 0;
-    while let Some(row) = sql(rows.next())? {
-        let (n, t): (u8, u8) = (sql(row.get(0))?, sql(row.get(1))?);
+    for row in rows {
+        let (n, t): (u8, u8) = (
+            map_storage_error(row.get(0))?,
+            map_storage_error(row.get(1))?,
+        );
         if t != total || !(1..=t).contains(&n) {
             return Err(Sw::DATA);
         }
-        parts[usize::from(n - 1)] = Some(sql(row.get(2))?);
+        parts[usize::from(n - 1)] = Some(map_storage_error(row.get(2))?);
         count += 1;
     }
     let payload = &page[6..];
@@ -153,19 +144,18 @@ pub(crate) fn receive(
     }
     if count + 1 < total {
         if count == 0 {
-            let groups: usize = sql(db.query_row(
-                "SELECT count(DISTINCT header) FROM cat_cb_parts WHERE iccid=?1 AND aid=?2",
-                params![iccid, aid],
+            let groups: usize = map_storage_error(db.query_row(
+                message_records::COUNT_CAT_CB_PARTS,
+                fields![iccid, aid],
                 |r| r.get(0),
             ))?;
             if groups >= 8 {
                 return Err(Sw(0x6a84));
             }
         }
-        sql(db.execute(
-            "INSERT INTO cat_cb_parts(iccid,aid,header,seq,total,data,received)
-             VALUES(?1,?2,?3,?4,?5,?6,unixepoch())",
-            params![iccid, aid, header, seq, total, payload],
+        map_storage_error(db.execute(
+            message_records::INSERT_CAT_CB_PARTS,
+            fields![iccid, aid, header, seq, total, payload],
         ))?;
         return Ok(());
     }
@@ -177,8 +167,8 @@ pub(crate) fn receive(
         message.extend(part);
     }
     deliver(&message)?;
-    sql(db.execute(
-        "DELETE FROM cat_cb_parts WHERE iccid=?1 AND aid=?2 AND header=?3",
+    map_storage_error(db.execute(
+        message_records::REMOVE_CAT_CB_PARTS_BY_HEADER_ICCID_AID,
         key,
     ))?;
     Ok(())

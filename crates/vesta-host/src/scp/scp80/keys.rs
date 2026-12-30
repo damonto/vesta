@@ -1,36 +1,10 @@
 //! Persistent AES transport keys loaded through a security domain’s authenticated RAM interface.
-use crate::backend::sql;
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::backend::map_storage_error;
+use crate::storage::access::registry as registry_records;
+use crate::storage::{fields, OptionalRecord, Store};
 use vesta_card::{Result, Sw};
 use vesta_profile::security_domain::{Scp80Key, Scp80Keyset, SecurityDomain};
 use zeroize::Zeroizing;
-
-pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS scp80_keys(
-    iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-    aid BLOB NOT NULL CHECK(length(aid) BETWEEN 5 AND 16),
-    version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 15),
-    id INTEGER NOT NULL CHECK(id BETWEEN 1 AND 3),
-    key BLOB NOT NULL CHECK(length(key) IN (16,24,32)),
-    PRIMARY KEY(iccid,aid,version,id)) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS scp80_added_sets(
-    iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-    aid BLOB NOT NULL CHECK(length(aid) BETWEEN 5 AND 16),
-    version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 15),
-    mac_len INTEGER NOT NULL CHECK(mac_len IN (4,8)),
-    PRIMARY KEY(iccid,aid,version)) WITHOUT ROWID;
-    CREATE VIEW IF NOT EXISTS scp80_allocations AS
-        SELECT iccid, sum(length(key) + (id=2)) AS bytes FROM scp80_keys
-        JOIN scp80_added_sets USING (iccid,aid,version) GROUP BY iccid;
-    CREATE TABLE IF NOT EXISTS scp80_managed_factory_sets(
-        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL, version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 15),
-        prepaid INTEGER NOT NULL CHECK(prepaid BETWEEN 1 AND 97),
-        PRIMARY KEY(iccid,aid,version)) WITHOUT ROWID;
-    CREATE VIEW IF NOT EXISTS scp80_net_allocations AS
-        SELECT iccid,sum(bytes) AS bytes FROM (
-            SELECT iccid,bytes FROM scp80_allocations
-            UNION ALL SELECT iccid,-prepaid FROM scp80_managed_factory_sets
-        ) GROUP BY iccid";
 
 #[derive(Default)]
 pub(crate) struct TransportKeys {
@@ -39,26 +13,26 @@ pub(crate) struct TransportKeys {
 }
 
 impl TransportKeys {
-    pub fn load(db: &Connection, iccid: &[u8; 10], aid: &[u8], version: u8) -> Result<Self> {
-        let mut statement = sql(db.prepare_cached(
-            "SELECT id,key FROM scp80_keys WHERE iccid=? AND aid=? AND version=?",
-        ))?;
-        let mut rows = sql(statement.query(params![iccid, aid, version]))?;
+    pub fn load(db: &Store, iccid: &[u8; 10], aid: &[u8], version: u8) -> Result<Self> {
+        let statement = db.request(registry_records::READ_SCP80_KEYS_BY_VERSION_ICCID_AID);
+        let rows = map_storage_error(statement.query(fields![iccid, aid, version]))?;
         let mut result = Self::default();
-        while let Some(row) = sql(rows.next())? {
-            let id: u8 = sql(row.get(0))?;
+        for row in rows {
+            let id: u8 = map_storage_error(row.get(0))?;
             if !(1..=3).contains(&id) {
                 return Err(Sw(0x6581));
             }
-            result.slots[usize::from(id - 1)] = Some(Zeroizing::new(sql(row.get(1))?));
+            result.slots[usize::from(id - 1)] =
+                Some(Zeroizing::new(map_storage_error(row.get(1))?));
         }
-        result.added_mac_len = sql(db
-            .query_row(
-                "SELECT mac_len FROM scp80_added_sets WHERE iccid=? AND aid=? AND version=?",
-                params![iccid, aid, version],
+        result.added_mac_len = map_storage_error(
+            db.query_row(
+                registry_records::SCP80_ADDED_SETS_MAC_LEN,
+                fields![iccid, aid, version],
                 |r| r.get(0),
             )
-            .optional())?;
+            .optional(),
+        )?;
         Ok(result)
     }
 

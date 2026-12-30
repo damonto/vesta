@@ -11,8 +11,7 @@ const CSIM: &[u8] = &[
 const ICCID: &[u8] = &[0x98, 0, 0x10, 0x32, 0x54, 0x76, 0x98, 0x10, 0x32, 0x14];
 
 fn fixture(variant: &str) -> Vec<u8> {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v7.0.zip");
+    let archive = Path::new("fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v7.0.zip");
     let result = Command::new("unzip")
         .arg("-p")
         .arg(archive)

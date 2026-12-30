@@ -39,8 +39,9 @@ pub(super) fn domain_with_parameters(
 }
 
 pub(super) fn upp_with(extra: &[u8]) -> Vec<u8> {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let source = process::Command::new("unzip")
         .arg("-p")
         .arg(archive)

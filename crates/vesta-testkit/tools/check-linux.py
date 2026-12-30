@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Exercise a fresh Vesta database through Linux USB/IP, libccid, lpac and euicc-go."""
 import argparse
-from contextlib import closing, contextmanager, suppress
+from contextlib import contextmanager, suppress
 import fcntl
 import os
 from pathlib import Path
 import re
 import runpy
-import sqlite3
+import card_fixture
 import subprocess
 import sys
 import tempfile
@@ -83,10 +83,9 @@ def check_scp81_restart(args, db, identity_dir, server):
         for phase, protocol in [('interrupt', 'T=1'), ('resume', 'T=0'), ('idle', 'T=1')]:
             with mounted(args, db, identity_dir, server):
                 print(checks['client']([sys.executable, script, package, protocol, '17', phase, port]), end='')
-            with closing(sqlite3.connect(db)) as observer:
-                remaining = observer.execute('SELECT attempts FROM scp81_sessions').fetchall()
-                if remaining != ([(1,)] if phase == 'interrupt' else []):
-                    raise RuntimeError(f'unexpected SCP81 retry count after {phase}: {remaining!r}')
+            remaining = card_fixture.rows(args.vesta, db, 'scp81-attempts')
+            if remaining != ([(1,)] if phase == 'interrupt' else []):
+                raise RuntimeError(f'unexpected SCP81 retry count after {phase}: {remaining!r}')
         peer.result()
     print('Verified fresh TLS and empty HTTP resume at /result after Linux exporter restart', flush=True)
 
@@ -106,10 +105,12 @@ def imported_reader(controller, port):
 
 
 @contextmanager
-def mounted(args, db, identity, server):
+def mounted(args, db, identity, server, *, fault=None):
     command = [args.vesta, 'serve', db, '--listen-address', f'{HOST}:{args.port}',
                '--identity-dir', identity]
     command.extend(['--trusted-ci'] if server is None else ['--smdp-address', server])
+    if fault:
+        command.extend(['--fixture-write-fault', fault])
     if token := getattr(args, 'pkcs11', None):
         command.extend(['--pkcs11', *token])
     with mounted_exporter(args.port, command):
@@ -240,14 +241,13 @@ def check_factory_info():
             raise ValueError('unexpected TRE or EUM information in GetEUICCInfo')
 
 
-def check_isim_sms_state(db, phase):
+def check_isim_sms_state(vesta, db, phase):
     usim = bytes.fromhex('a0000000871002ff49ff0589')
     first = bytes.fromhex('a0000000871004ff49ff0589')
     second = bytes.fromhex('a0000000871004ff49ff058a')
-    with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)) as observer:
-        singles = dict(observer.execute('SELECT aid,envelope FROM cat_sms_pp'))
-        groups = dict(observer.execute('SELECT aid,data FROM cat_sms_assembled'))
-        parts = set(observer.execute('SELECT aid,ref,seq,total,data FROM cat_sms_parts'))
+    singles = dict(card_fixture.rows(vesta, db, 'sms'))
+    groups = {aid: data for aid, _, data in card_fixture.rows(vesta, db, 'sms-assembled')}
+    parts = set(card_fixture.rows(vesta, db, 'sms-parts'))
     prefix = bytes.fromhex('820283818b0f000291217ff66221910000000001')
     if singles != {usim: prefix + b'U', first: prefix + b'A\xb1\x08tel:+123', second: prefix + b'B'}:
         raise RuntimeError('stored D1 envelopes differ from the messages delivered to each AID')
@@ -582,20 +582,11 @@ def main():
             if order in ('controlled-combined-install', 'controlled-combined-delegated'):
                 mode = order.rsplit('-', 1)[1]
                 if phase == 'install':
-                    with closing(sqlite3.connect(db)) as observer:
-                        observer.execute("CREATE TRIGGER fail_combined BEFORE INSERT ON gp_records "
-                                         "WHEN substr(NEW.fields,1,1)=X'A2' "
-                                         "BEGIN SELECT RAISE(ABORT,'simulated second record failure'); END")
-                        observer.commit()
-                        try:
-                            with mounted(args, db, identity, server):
-                                run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
-                                    '--combined', mode, 'rollback')
-                            if observer.execute('SELECT count(*) FROM gp_records').fetchone() != (0,):
-                                raise RuntimeError('failed combined INSTALL persisted a registry entry')
-                        finally:
-                            observer.execute('DROP TRIGGER fail_combined')
-                            observer.commit()
+                    with mounted(args, db, identity, server, fault='combined-install'):
+                        run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
+                            '--combined', mode, 'rollback')
+                    if card_fixture.rows(args.vesta, db, 'journal'):
+                        raise RuntimeError('failed combined INSTALL persisted a registry entry')
                 elif phase == 'reopen':
                     with mounted(args, db, identity, server):
                         run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
@@ -605,55 +596,32 @@ def main():
                     run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
                         '--issuer-transfer' if order == 'controlled-issuer-transfer' else '--extradition', 'deleted')
             if order == 'controlled-delegated-tdes' and phase == 'install':
-                with closing(sqlite3.connect(db)) as observer:
-                    observer.execute("CREATE TRIGGER fail_confirmation BEFORE UPDATE ON domain_receipt_counters "
-                                     "BEGIN SELECT RAISE(ABORT, 'injected counter write failure'); END")
-                    observer.commit()
-                    try:
-                        with mounted(args, db, identity, server):
-                            run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
-                                '--delegated-signature', 'tdes', 'rollback')
-                        if observer.execute("SELECT value FROM domain_receipt_counters").fetchall() != [(2,)]:
-                            raise RuntimeError('failed DELETE advanced the receipt counter')
-                    finally:
-                        observer.execute('DROP TRIGGER fail_confirmation')
-                        observer.commit()
-                # The next cold reopen checks both objects and retries the same signed DELETE.
+                with mounted(args, db, identity, server, fault='receipt-counter'):
+                    run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
+                        '--delegated-signature', 'tdes', 'rollback')
+                if card_fixture.rows(args.vesta, db, 'receipt-counters') != [(2,)]:
+                    raise RuntimeError('failed DELETE advanced the receipt counter')
             if order == 'controlled-initial-ssd-keys' and phase == 'reopen':
-                with closing(sqlite3.connect(db)) as observer:
-                    def allocation():
-                        return observer.execute(
-                            'SELECT sum(bytes) FROM scp03_domain_allocations GROUP BY iccid'
-                        ).fetchall()
-                    if allocation() != [(120,)]:
-                        raise RuntimeError('incorrect NVM charge for two initial key sets')
-                    observer.execute(
-                        "CREATE TRIGGER fail_initial_lifecycle BEFORE INSERT ON gp_records "
-                        "WHEN NEW.fields=X'8306F056455354D7' "
-                        "BEGIN SELECT RAISE(ABORT, 'injected lifecycle write failure'); END")
-                    observer.commit()
-                    try:
-                        with mounted(args, db, identity, server):
-                            run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
-                                '--initial-key-retry', 'fault')
-                        count = observer.execute(
-                            "SELECT count(*) FROM scp03_keysets WHERE aid=X'F056455354D7'").fetchone()
-                        if count != (0,) or allocation() != [(120,)]:
-                            raise RuntimeError('initial key or allocation survived a failed journal write')
-                    finally:
-                        observer.execute('DROP TRIGGER fail_initial_lifecycle')
-                        observer.commit()
-                    with mounted(args, db, identity, server):
-                        run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
-                            '--initial-key-retry', 'retry')
-                    if allocation() != [(168,)]:
-                        raise RuntimeError('retried initial key set was not charged once')
+                def allocation():
+                    totals = {}
+                    for iccid, size in card_fixture.rows(args.vesta, db, 'domain-allocations'):
+                        totals[iccid] = totals.get(iccid, 0) + size
+                    return list(totals.values())
+                if allocation() != [120]:
+                    raise RuntimeError('incorrect NVM charge for two initial key sets')
+                with mounted(args, db, identity, server, fault='initial-key'):
+                    run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
+                        '--initial-key-retry', 'fault')
+                domains = card_fixture.rows(args.vesta, db, 'scp03-key-domains')
+                if (bytes.fromhex('F056455354D7'),) in domains or allocation() != [120]:
+                    raise RuntimeError('initial key or allocation survived a failed journal write')
+                with mounted(args, db, identity, server):
+                    run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
+                        '--initial-key-retry', 'retry')
+                if allocation() != [168]:
+                    raise RuntimeError('retried initial key set was not charged once')
             if order == 'controlled-domain-lock':
-                uri = f'{db.resolve().as_uri()}?mode=ro'
-                with closing(sqlite3.connect(uri, uri=True)) as observer:
-                    records = observer.execute(
-                        'SELECT fields FROM gp_records WHERE iccid IN '
-                        '(SELECT iccid FROM profiles WHERE esim_port IS NOT NULL)').fetchall()
+                records = card_fixture.rows(args.vesta, db, 'journal', active=True)
                 expected = []
                 if phase == 'install':
                     expected = [(bytes.fromhex('8406f056455354d1'),),
@@ -668,11 +636,8 @@ def main():
                         run(sys.executable, PCSC, sys.executable, TOOLS / 'check-security-domain.py',
                             '--lock-phase', 'deleted')
             if order == 'controlled-csim-sms':
-                uri = f'{db.resolve().as_uri()}?mode=ro'
-                with closing(sqlite3.connect(uri, uri=True)) as observer:
-                    rows = observer.execute(
-                        'SELECT lower(hex(aid)),envelope,lower(hex(tpdu)) FROM cat_cdma_sms '
-                        'WHERE iccid IN (SELECT iccid FROM profiles WHERE esim_port IS NOT NULL)').fetchall()
+                rows = [(aid.hex(), envelope, tpdu.hex()) for aid, envelope, tpdu in
+                        card_fixture.rows(args.vesta, db, 'cdma-sms', active=True)]
                 first = 'a0000003431002f310ffff89020000ff'
                 second = 'a0000003431002f310ffff890200008a'
                 expected = {
@@ -685,22 +650,17 @@ def main():
                     raise RuntimeError('persisted CATPT TPDUs differ from the four delivered packets')
                 print('Verified point-to-point and broadcast CATPT TPDUs for each CSIM', flush=True)
             if order == 'controlled-prose-upload':
-                with closing(sqlite3.connect(f'{db.resolve().as_uri()}?mode=ro', uri=True)) as observer:
-                    rows = observer.execute('SELECT transaction_id,length(data) FROM cat_prose_reports').fetchall()
-                    attempts, = observer.execute('SELECT count(*) FROM cat_prose_attempts').fetchone()
+                rows = [(number, len(data)) for number, data in card_fixture.rows(args.vesta, db, 'prose-reports')]
+                attempts = len(card_fixture.rows(args.vesta, db, 'prose-attempts'))
                 if rows != ([(None, 243)] if phase == 'install' else []) or attempts:
                     raise RuntimeError(f'unexpected persistent ProSe state after {phase}')
                 print(f'Verified {len(rows)} queued ProSe reports and {attempts} attempts after {phase}', flush=True)
             if order == 'controlled-isim-sms':
-                check_isim_sms_state(db, phase)
+                check_isim_sms_state(args.vesta, db, phase)
             if order == 'controlled-sms-pp':
-                uri = f'{db.resolve().as_uri()}?mode=ro'
-                with closing(sqlite3.connect(uri, uri=True)) as observer:
-                    rows = observer.execute(
-                        'SELECT aid,envelope FROM cat_sms_pp WHERE iccid IN '
-                        '(SELECT iccid FROM profiles WHERE esim_port IS NOT NULL)').fetchall()
-                    parts = observer.execute('SELECT ref,seq,data FROM cat_sms_parts ORDER BY ref,seq').fetchall()
-                    assembled = observer.execute('SELECT dcs,data FROM cat_sms_assembled').fetchall()
+                rows = card_fixture.rows(args.vesta, db, 'sms', active=True)
+                parts = sorted((ref, seq, data) for _, ref, seq, _, data in card_fixture.rows(args.vesta, db, 'sms-parts'))
+                assembled = [(dcs, data) for _, dcs, data in card_fixture.rows(args.vesta, db, 'sms-assembled')]
                 if phase == 'install':
                     if parts != [(7, 2, b'B'), (8, 2, b'D')] or assembled != [(0x1a, bytes.fromhex('03a903a4'))]:
                         raise RuntimeError('unexpected incomplete SMS-PP group')
@@ -712,25 +672,18 @@ def main():
                 if rows != [(bytes.fromhex('a0000000871002ff49ff0589'), expected)]:
                     raise RuntimeError('persisted SMS-PP differs from the delivered message')
             if order == 'controlled-mms-transfer':
-                uri = f'{db.resolve().as_uri()}?mode=ro'
-                with closing(sqlite3.connect(uri, uri=True)) as observer:
-                    rows = observer.execute(
-                        'SELECT submission,complete,data FROM cat_mms_transfers WHERE iccid IN '
-                        '(SELECT iccid FROM profiles WHERE esim_port IS NOT NULL) AND aid=? AND path=? AND identifier=? '
-                        'ORDER BY submission,complete',
-                        (bytes.fromhex('a0000000871002ff49ff0589'),
-                         bytes.fromhex('3f007f105f3b4f48'), bytes([1]))).fetchall()
+                rows = sorted((submission, complete, data) for aid, path, identifier, submission, complete, data in
+                              card_fixture.rows(args.vesta, db, 'mms-transfers', active=True)
+                              if aid.hex() == 'a0000000871002ff49ff0589' and path.hex() == '3f007f105f3b4f48'
+                              and identifier == bytes([1]))
                 expected = ([(0, 1, b'Retrieved'), (1, 0, b'A')] if phase == 'install'
                             else [(1, 0, b''), (1, 1, b'AB')])
                 if rows != expected:
                     raise RuntimeError('unexpected committed MMS transfer status after ' + phase)
             if order == 'controlled-mms':
-                uri = f'{db.resolve().as_uri()}?mode=ro'
-                with closing(sqlite3.connect(uri, uri=True)) as observer:
-                    rows = observer.execute(
-                        'SELECT complete,data FROM cat_mms_notifications WHERE iccid IN '
-                        '(SELECT iccid FROM profiles WHERE esim_port IS NOT NULL) AND aid=? ORDER BY complete',
-                        (bytes.fromhex('a0000000871002ff49ff0589'),)).fetchall()
+                rows = sorted((complete, data) for aid, complete, data in
+                              card_fixture.rows(args.vesta, db, 'mms-notifications', active=True)
+                              if aid.hex() == 'a0000000871002ff49ff0589')
                 message = checks['mms_notification'](b'm' * 245)
                 expected = ([(0, message[:224]), (1, checks['mms_notification'](b'one'))]
                             if phase == 'install' else [(1, message)])
@@ -738,11 +691,7 @@ def main():
                     raise RuntimeError('unexpected committed MMS notification after ' + phase)
             if order == 'controlled-cell-broadcast':
                 # Read the committed page independently after the host closes.
-                uri = f'{db.resolve().as_uri()}?mode=ro'
-                with closing(sqlite3.connect(uri, uri=True)) as observer:
-                    rows = observer.execute(
-                        'SELECT aid, page FROM cat_cell_broadcast WHERE iccid IN '
-                        '(SELECT iccid FROM profiles WHERE esim_port IS NOT NULL)').fetchall()
+                rows = card_fixture.rows(args.vesta, db, 'cell-broadcast', active=True)
                 serial = 1 if phase == 'install' else 2
                 expected = bytes([0, serial, 0x10, 0, 0x44, 0x11]) + bytes([0xac]) * 82
                 if rows != [(bytes.fromhex('a0000000871002ff49ff0589'), expected)]:

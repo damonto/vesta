@@ -1,27 +1,22 @@
 //! Account for durable allocations and the volatile memory of all instances.
+use crate::storage::access::registry as registry_records;
+use crate::storage::Store;
 use crate::Error;
-use rusqlite::Connection;
 use vesta_card::Card;
 
 pub(crate) const PROFILE_CAPACITY: u32 = 256 * 1024 * 1024;
 pub(crate) const RAM_CAPACITY: u32 = 64 * 1024 * 1024;
 
 // Charge the encoded UPP and the management records added after provisioning.
-pub(crate) fn free_profile_space(db: &Connection) -> rusqlite::Result<u32> {
+pub(crate) fn free_profile_space(db: &Store) -> crate::storage::Result<u32> {
     db.query_row(
-        "SELECT ? - (SELECT coalesce(sum(length(upp)), 0) FROM profiles)
-                         - (SELECT coalesce(sum(length(fields)), 0) FROM gp_records)
-                         - (SELECT coalesce(sum(length(data)), 0) FROM cat_prose_reports)
-                         - (SELECT coalesce(sum(bytes), 0) FROM scp03_domain_allocations)
-                         - (SELECT coalesce(sum(bytes), 0) FROM scp80_net_allocations)
-                         - (SELECT coalesce(sum(length(aid)+length(records)+1), 0) FROM ara_clients)
-                         - (SELECT coalesce(sum(length(domain)), 0) FROM ara_client_registry)",
+        registry_records::AVAILABLE_PROFILE_BYTES,
         [PROFILE_CAPACITY],
         |row| row.get(0),
     )
 }
 
-pub(crate) fn available_profile_space(db: &Connection, card: &Card) -> Result<u32, Error> {
+pub(crate) fn available_profile_space(db: &Store, card: &Card) -> Result<u32, Error> {
     card.profiles().iter().try_fold(
         free_profile_space(db)?
             .checked_sub(card.pending_content_reservation())

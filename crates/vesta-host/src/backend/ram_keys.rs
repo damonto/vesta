@@ -1,9 +1,10 @@
 //! ETSI TS 102 226 §8.2.1.5. AES key loading from authenticated RAM scripts.
-use super::{sql, Backend};
+use super::{map_storage_error, Backend};
 use crate::scp::scp03::unwrap_aes_component;
 use crate::scp::scp80::keys::TransportKeys;
+use crate::storage::access::registry as registry_records;
+use crate::storage::fields;
 use crate::storage::schema::expect_one;
-use rusqlite::params;
 use vesta_card::{Result, SecurityDomainBackend, Sw};
 use vesta_profile::security_domain::SecurityDomain;
 use zeroize::Zeroizing;
@@ -169,19 +170,20 @@ impl Backend<'_> {
         // configured length when adding KIc or DEK to a set that already has KID.
         self.set_transport_mac_len(iccid, domain.aid, version, mac_len)?;
         for (index, component) in components.iter().enumerate() {
-            sql(self
-                .db
-                .execute(
-                    "INSERT INTO scp80_keys(iccid,aid,version,id,key) VALUES(?,?,?,?,?)",
-                    params![
-                        iccid,
-                        domain.aid,
-                        version,
-                        first + index + 1,
-                        component.key.as_slice()
-                    ],
-                )
-                .and_then(expect_one))?;
+            map_storage_error(
+                self.db
+                    .execute(
+                        registry_records::INSERT_SCP80_KEYS,
+                        fields![
+                            iccid,
+                            domain.aid,
+                            version,
+                            first + index + 1,
+                            component.key.as_slice()
+                        ],
+                    )
+                    .and_then(expect_one),
+            )?;
         }
 
         Ok((response, charge))
@@ -239,46 +241,48 @@ impl Backend<'_> {
                 let target_initial = domain
                     .scp80_keyset(version)
                     .map_or(0, |set| set.initial_counter);
-                sql(self
-                    .db
-                    .execute(
-                        "INSERT INTO scp80_counters(iccid,sd,version,value)
-                     VALUES(?1,?2,?4,max(?6,coalesce((SELECT value FROM scp80_counters
-                         WHERE iccid=?1 AND sd=?2 AND version=?3),?5)))
-                     ON CONFLICT(iccid,sd,version) DO UPDATE SET value=max(value,excluded.value)",
-                        params![
-                            iccid,
-                            domain.aid,
-                            previous,
-                            version,
-                            initial,
-                            target_initial
-                        ],
-                    )
-                    .and_then(expect_one))?;
+                map_storage_error(
+                    self.db
+                        .execute(
+                            registry_records::SAVE_SCP80_COUNTERS,
+                            fields![
+                                iccid,
+                                domain.aid,
+                                previous,
+                                version,
+                                initial,
+                                target_initial
+                            ],
+                        )
+                        .and_then(expect_one),
+                )?;
             }
         }
         for (id, component) in components {
             let changed = if moving {
                 self.db.execute(
-                    "UPDATE scp80_keys SET version=?4,key=?5 WHERE iccid=?1 AND aid=?2 AND version=?3 AND id=?6",
-                    params![iccid,domain.aid,previous,version,component.key.as_slice(),id],
+                    registry_records::SET_SCP80_KEYS_VERSION,
+                    fields![
+                        iccid,
+                        domain.aid,
+                        previous,
+                        version,
+                        component.key.as_slice(),
+                        id
+                    ],
                 )
             } else {
                 self.db.execute(
-                    "INSERT INTO scp80_keys(iccid,aid,version,id,key) VALUES(?,?,?,?,?)
-                     ON CONFLICT(iccid,aid,version,id) DO UPDATE SET key=excluded.key",
-                    params![iccid, domain.aid, version, id, component.key.as_slice()],
+                    registry_records::SAVE_SCP80_KEYS,
+                    fields![iccid, domain.aid, version, id, component.key.as_slice()],
                 )
             };
-            sql(changed.and_then(expect_one))?;
+            map_storage_error(changed.and_then(expect_one))?;
         }
         if moving {
-            sql(self.db.execute(
-                "DELETE FROM scp80_added_sets WHERE iccid=?1 AND aid=?2 AND version=?3 AND NOT EXISTS
-                 (SELECT 1 FROM scp80_keys WHERE iccid=?1 AND aid=?2 AND version=?3)
-                 AND NOT EXISTS (SELECT 1 FROM scp80_managed_factory_sets WHERE iccid=?1 AND aid=?2 AND version=?3)",
-                params![iccid, domain.aid, previous],
+            map_storage_error(self.db.execute(
+                registry_records::REMOVE_SCP80_ADDED_SETS,
+                fields![iccid, domain.aid, previous],
             ))?;
         }
         Ok(response)
@@ -290,11 +294,14 @@ impl Backend<'_> {
         version: u8,
         mac_len: Option<usize>,
     ) -> Result<()> {
-        sql(self.db.execute(
-            "INSERT INTO scp80_added_sets(iccid,aid,version,mac_len) VALUES(?1,?2,?3,coalesce(?4,8))
-             ON CONFLICT(iccid,aid,version) DO UPDATE SET mac_len=coalesce(?4,mac_len)",
-            params![iccid,aid,version,mac_len],
-        ).and_then(expect_one))
+        map_storage_error(
+            self.db
+                .execute(
+                    registry_records::SAVE_SCP80_ADDED_SETS,
+                    fields![iccid, aid, version, mac_len],
+                )
+                .and_then(expect_one),
+        )
     }
 
     // On first move, make the complete current AES inventory authoritative,
@@ -321,23 +328,24 @@ impl Backend<'_> {
         ] {
             if let Some(key) = key {
                 prepaid += key.len();
-                sql(self
-                    .db
-                    .execute(
-                        "INSERT INTO scp80_keys(iccid,aid,version,id,key) VALUES(?,?,?,?,?)
-                     ON CONFLICT(iccid,aid,version,id) DO UPDATE SET key=excluded.key",
-                        params![iccid, domain.aid, version, id, key],
-                    )
-                    .and_then(expect_one))?;
+                map_storage_error(
+                    self.db
+                        .execute(
+                            registry_records::SAVE_SCP80_KEYS,
+                            fields![iccid, domain.aid, version, id, key],
+                        )
+                        .and_then(expect_one),
+                )?;
             }
         }
-        sql(self
-            .db
-            .execute(
-                "INSERT INTO scp80_managed_factory_sets(iccid,aid,version,prepaid) VALUES(?,?,?,?)",
-                params![iccid, domain.aid, version, prepaid],
-            )
-            .and_then(expect_one))?;
+        map_storage_error(
+            self.db
+                .execute(
+                    registry_records::INSERT_SCP80_MANAGED_FACTORY_SETS,
+                    fields![iccid, domain.aid, version, prepaid],
+                )
+                .and_then(expect_one),
+        )?;
         Ok(())
     }
 }
@@ -395,6 +403,10 @@ impl Component {
 #[cfg(test)]
 mod tests {
     use crate::runtime::Host;
+    use crate::storage::access::fixtures as fixture_records;
+    use crate::storage::access::profiles as profile_records;
+    use crate::storage::access::registry as registry_records;
+    use crate::storage::testing::{Fault, Write};
     use vesta_card::OtaOrigin;
     use vesta_ccid::ReaderCard;
     use vesta_scp::scp03::cbc;
@@ -473,19 +485,16 @@ mod tests {
         assert_eq!(host.card.free_nvm_bytes, initial);
         assert_eq!(
             host.db
-                .query_row("SELECT count(*) FROM domain_key_allocations", [], |row| row
-                    .get::<_, usize>(0))
+                .query_row(registry_records::COUNT_DOMAIN_KEY_ALLOCATIONS, [], |row| {
+                    row.get::<_, usize>(0)
+                })
                 .unwrap(),
             0
         );
 
         // The failed sync must roll back the newly created key and its allocation together.
         host.db
-            .execute_batch(
-                "CREATE TEMP TRIGGER fail_key_quota BEFORE INSERT ON domain_key_allocations
-            BEGIN SELECT RAISE(IGNORE); END",
-            )
-            .unwrap();
+            .fail_write(Fault::new(Write::Insert, "domain_key_allocations"));
         assert!(run(&mut host, &management).is_err());
         drop(host);
         let mut host = open(&path);
@@ -515,7 +524,7 @@ mod tests {
         assert_eq!(run(&mut host, &too_large).unwrap(), [1, 0x6a, 0x84]);
         let saved: u32 = host
             .db
-            .query_row("SELECT bytes FROM domain_key_allocations", [], |row| {
+            .query_row(registry_records::DOMAIN_KEY_ALLOCATIONS_BYTES, [], |row| {
                 row.get(0)
             })
             .unwrap();
@@ -534,7 +543,8 @@ mod tests {
         let dek = put(0x3c, &factory, 0x30, 3, &keys[2..]);
         let mut host = open(&path);
         let free = host.card.free_nvm_bytes;
-        host.db.execute_batch("CREATE TEMP TRIGGER interrupt_move BEFORE INSERT ON scp03_incomplete WHEN new.version=60 BEGIN SELECT RAISE(IGNORE); END").unwrap();
+        host.db
+            .fail_write(Fault::new(Write::Insert, "scp03_incomplete").field("version", 60));
         assert!(run(&mut host, &pair).is_err());
         drop(host);
         let mut host = open(&path);
@@ -569,19 +579,22 @@ mod tests {
             [1, 0x61, 10]
         );
         let free = host.card.free_nvm_bytes;
-        host.db.execute_batch("INSERT INTO scp80_counters SELECT iccid,aid,version,15 FROM scp80_added_sets WHERE version=2;
-            CREATE TEMP TRIGGER interrupted BEFORE UPDATE ON scp80_keys WHEN new.version=4 AND new.id=2 BEGIN SELECT RAISE(IGNORE); END").unwrap();
+        host.db
+            .execute(fixture_records::INSERT_SCP80_COUNTERS, [])
+            .unwrap();
+        host.db.fail_write(
+            Fault::new(Write::Update, "scp80_keys")
+                .field("version", 4)
+                .field("id", 2),
+        );
         let move_pair = put(4, old[2], 2, 0x81, &new[..2]);
         assert!(run(&mut host, &move_pair).is_err());
         drop(host);
         let mut host = open(&path);
         assert_eq!(
             host.db
-                .query_row(
-                    "SELECT count(*) FROM scp80_added_sets WHERE version=4",
-                    [],
-                    |r| r.get::<_, u8>(0)
-                )
+                .query_row(registry_records::COUNT_SCP80_ADDED_SETS, [], |r| r
+                    .get::<_, u8>(0))
                 .unwrap(),
             0
         );
@@ -596,7 +609,7 @@ mod tests {
         assert_eq!(
             host.db
                 .query_row(
-                    "SELECT count(*) FROM scp80_added_sets WHERE version=2",
+                    registry_records::COUNT_SCP80_ADDED_SETS_BY_VERSION,
                     [],
                     |r| r.get::<_, u8>(0)
                 )
@@ -605,11 +618,8 @@ mod tests {
         );
         assert_eq!(
             host.db
-                .query_row(
-                    "SELECT value FROM scp80_counters WHERE version=4",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
+                .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_VERSION, [], |r| r
+                    .get::<_, u64>(0))
                 .unwrap(),
             15
         );
@@ -626,16 +636,22 @@ mod tests {
         let free = host.card.free_nvm_bytes;
         let factory: Vec<_> = (48..64).collect();
         let replacement = [&[0x41; 16][..], &[0x42; 16], &[0x43; 16]];
-        host.db.execute_batch("INSERT INTO scp80_counters SELECT iccid,x'f056455354d0',4,19 FROM profiles;
-            CREATE TEMP TRIGGER ignored_counter BEFORE UPDATE ON scp80_counters BEGIN SELECT RAISE(IGNORE); END").unwrap();
+        host.db
+            .execute(fixture_records::INSERT_SCP80_COUNTERS_BY_ALL, [])
+            .unwrap();
+        host.db
+            .fail_write(Fault::new(Write::Update, "scp80_counters"));
         let pair = put(4, &factory, 1, 0x81, &replacement[..2]);
         assert!(run(&mut host, &pair).is_err());
         drop(host);
         let mut host = open(&path);
         assert_eq!(
             host.db
-                .query_row("SELECT count(*) FROM scp80_managed_factory_sets", [], |r| r
-                    .get::<_, usize>(0))
+                .query_row(
+                    registry_records::COUNT_SCP80_MANAGED_FACTORY_SETS,
+                    [],
+                    |r| r.get::<_, usize>(0)
+                )
                 .unwrap(),
             0
         );
@@ -652,11 +668,8 @@ mod tests {
         assert_eq!(host.card.free_nvm_bytes, free);
         assert_eq!(
             host.db
-                .query_row(
-                    "SELECT value FROM scp80_counters WHERE version=4",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
+                .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_VERSION, [], |r| r
+                    .get::<_, u64>(0))
                 .unwrap(),
             19
         );
@@ -680,7 +693,8 @@ mod tests {
         assert_eq!(run(&mut host, &command).unwrap(), [1, 0x6a, 0x84]);
         assert_eq!(host.card.active_profile().unwrap().details.size, size);
         host.card.free_nvm_bytes = free;
-        host.db.execute_batch("CREATE TEMP TRIGGER interrupted BEFORE INSERT ON scp80_keys WHEN new.id=2 BEGIN SELECT RAISE(ABORT,'interrupted'); END").unwrap();
+        host.db
+            .fail_write(Fault::new(Write::Insert, "scp80_keys").field("id", 2));
         assert!(run(&mut host, &command).is_err());
         drop(host);
         let mut host = open(&path);
@@ -759,7 +773,8 @@ mod tests {
         let mut host = open(&path);
         let rotated = [0xa6; 16];
         let replace = put(0x31, &installed, 0x31, 3, &[&rotated]);
-        host.db.execute_batch("CREATE TEMP TRIGGER interrupt_rotation BEFORE UPDATE ON scp03_incomplete BEGIN SELECT RAISE(ABORT,'interruption'); END").unwrap();
+        host.db
+            .fail_write(Fault::new(Write::Update, "scp03_incomplete"));
         assert!(run(&mut host, &replace).is_err());
         drop(host);
         let mut host = open(&path);
@@ -778,7 +793,8 @@ mod tests {
         let mut bad_check = add.clone();
         *bad_check.last_mut().unwrap() ^= 1;
         assert_eq!(run(&mut host, &bad_check).unwrap(), [1, 0x69, 0x82]);
-        host.db.execute_batch("CREATE TEMP TRIGGER interrupt_key BEFORE DELETE ON scp03_incomplete BEGIN SELECT RAISE(ABORT,'interruption'); END").unwrap();
+        host.db
+            .fail_write(Fault::new(Write::Delete, "scp03_incomplete"));
         assert!(run(&mut host, &add).is_err());
         drop(host);
         let mut host = open(&path);
@@ -799,9 +815,9 @@ mod tests {
     fn completing_a_provisioned_partial_set_preserves_the_rotated_dek() {
         let path =
             crate::restart_tests::ota_database("partial-factory-dek", "VESTA-RAM-KEY.der", None);
-        let db = rusqlite::Connection::open(&path).unwrap();
+        let db = crate::storage::Store::open(&path).unwrap();
         let mut upp: Vec<u8> = db
-            .query_row("SELECT upp FROM profiles", [], |r| r.get(0))
+            .query_row(profile_records::PROFILES_UPP, [], |r| r.get(0))
             .unwrap();
         // Move only the factory DEK's key-version TLV to 31, leaving ENC and MAC at 30.
         let selector = [0x82, 1, 3, 0x83, 1, 0x30];
@@ -814,7 +830,8 @@ mod tests {
             panic!("expected one factory SCP03 DEK")
         };
         upp[offset + 5] = 0x31;
-        db.execute("UPDATE profiles SET upp=?", [upp]).unwrap();
+        db.execute(profile_records::SET_PROFILES_UPP, [upp])
+            .unwrap();
         drop(db);
 
         let mut host = open(&path);
@@ -890,11 +907,14 @@ mod tests {
         assert_eq!(run(&mut host, &bad_mac_len).unwrap(), [1, 0x6a, 0x80]);
         let count = |host: &Host| {
             host.db
-                .query_row("SELECT count(*) FROM scp80_keys", [], |r| r.get::<_, u8>(0))
+                .query_row(registry_records::COUNT_SCP80_KEYS, [], |r| {
+                    r.get::<_, u8>(0)
+                })
                 .unwrap()
         };
         assert_eq!(count(&host), 0);
-        host.db.execute_batch("CREATE TEMP TRIGGER interrupt_rotation BEFORE INSERT ON scp80_keys WHEN new.id=2 BEGIN SELECT RAISE(ABORT,'interruption'); END").unwrap();
+        host.db
+            .fail_write(Fault::new(Write::Insert, "scp80_keys").field("id", 2));
         assert!(run(&mut host, &replace).is_err());
         drop(host);
         let mut host = open(&path);

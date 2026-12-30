@@ -7,6 +7,7 @@ use crate::crypto::{
 use crate::rsp::Authenticated;
 use crate::runtime::personalisation::personalise;
 use crate::runtime::Host;
+use crate::storage::access::profiles as profile_records;
 use std::{fs, path::PathBuf, process};
 use vesta_ccid::ReaderCard;
 
@@ -15,7 +16,7 @@ const SERVER: &str = "localhost";
 const CHILD_DB: &str = "VESTA_TEST_RPM_POWER_LOSS_DB";
 
 // Use the production handler inside its normal APDU transaction. Exit after
-// it produces a complete RPR and modifies the second command's SQLite row,
+// it produces a complete RPR and modifies the second command's redb row,
 // but before the outer transaction can commit or run Rust destructors.
 #[test]
 #[ignore = "requires a prepared SGP.26 lab in VESTA_TEST_LAB"]
@@ -40,7 +41,7 @@ fn power_loss_exposes_only_the_signed_interruption() {
             file_control: Default::default(),
             port: 0,
             db: &host.db,
-            transaction: Some(host.db.unchecked_transaction().unwrap()),
+            transaction: Some(host.db.transaction().unwrap()),
             eid,
             info2: host.card.info2(),
             transport: Default::default(),
@@ -57,7 +58,8 @@ fn power_loss_exposes_only_the_signed_interruption() {
         assert_eq!(host.card.profiles()[0].name.as_deref(), Some("second"));
         assert_eq!(
             host.db
-                .query_row("SELECT name FROM profiles", [], |r| r.get::<_, String>(0))
+                .query_row(profile_records::PROFILES_NAME, [], |r| r
+                    .get::<_, String>(0))
                 .unwrap(),
             "second"
         );
@@ -87,8 +89,8 @@ fn power_loss_exposes_only_the_signed_interruption() {
     let config = [wrap(0xa0, &manager), wrap(0x83, &[42, 1])].concat();
     host.db
         .execute(
-            "INSERT INTO profile_rpm_configuration VALUES(?,?)",
-            params![iccid, config],
+            profile_records::INSERT_PROFILE_RPM_CONFIGURATION,
+            fields![iccid, config],
         )
         .unwrap();
     let update = |name| {

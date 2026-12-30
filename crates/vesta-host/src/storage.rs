@@ -1,5 +1,22 @@
 //! Synchronize incremental changes inside the caller's transaction.
+use crate::storage::access::card as card_records;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::access::registry as registry_records;
+pub(crate) mod access;
 mod applets;
+mod database;
+pub(crate) mod fields;
+#[cfg(feature = "fixture-tools")]
+pub(crate) mod fixture_tools;
+mod layout;
+mod operations;
+pub(crate) mod packages;
+mod records;
+#[cfg(test)]
+pub(crate) mod testing;
+pub(crate) use database::{Result, Store, Transaction};
+pub(crate) use fields::{fields, Arguments, OptionalRecord, Row};
+pub(crate) use operations::Operation;
 mod files;
 pub(crate) mod ports;
 pub(crate) mod profiles;
@@ -10,7 +27,6 @@ pub(crate) mod schema;
 pub(crate) mod suspension;
 
 use crate::{identity::Identity, rsp, Error};
-use rusqlite::{params, Connection};
 use vesta_card::Card;
 
 #[cfg(test)]
@@ -19,7 +35,7 @@ pub(crate) use ports::enabled_profiles;
 
 pub(crate) fn sync(
     card: &Card,
-    db: &Connection,
+    db: &Store,
     previously_enabled: &[(u8, [u8; 10], u8)],
     identity: Option<&Identity>,
 ) -> Result<(), Error> {
@@ -37,41 +53,34 @@ pub(crate) fn sync(
         if !card.rpm_events().contains(&(*id, 2)) {
             rsp::management_notification(db, identity, id, 16)?;
         }
-        schema::expect_one(db.execute("DELETE FROM profiles WHERE iccid=?", [id.as_slice()])?)?;
+        schema::expect_one(db.execute(profile_records::REMOVE_PROFILES, [id.as_slice()])?)?;
     }
     Ok(())
 }
 
-fn save_card_state(card: &Card, db: &Connection) -> Result<(), Error> {
+fn save_card_state(card: &Card, db: &Store) -> Result<(), Error> {
     let history = card.cold_atr_history();
     let unchanged = db
-        .prepare_cached("SELECT cold_atr_history IS ?1 FROM card")?
+        .request(card_records::ATR_HISTORY_MATCHES)
         .query_one([history.as_ref()], |row| row.get::<_, bool>(0))?;
     if !unchanged {
         schema::execute_one(
             db,
-            "UPDATE card SET cold_atr_history=?1",
+            card_records::SET_CARD_COLD_ATR_HISTORY,
             [history.as_ref()],
         )?;
     }
     let desired_dp = card.addresses.default_dp();
-    let dp_fields = params![desired_dp, card.addresses.allowed_ci()];
+    let dp_fields = fields![desired_dp, card.addresses.allowed_ci()];
     let matches_dp = || {
-        db.prepare_cached(
-            "SELECT (SELECT address FROM configured_dp WHERE slot=1) IS ?1
-                    AND (SELECT allowed_ci FROM configured_dp WHERE slot=1) IS ?2",
-        )?
-        .query_row(dp_fields, |row| row.get::<_, bool>(0))
+        db.request(card_records::CONFIGURED_DP_MATCHES)
+            .query_row(dp_fields, |row| row.get::<_, bool>(0))
     };
     if !matches_dp()? {
         if desired_dp.is_some() {
-            schema::execute_one(
-                    db,
-                    "INSERT INTO configured_dp VALUES(1,?1,?2) ON CONFLICT(slot) DO UPDATE SET address=?1,allowed_ci=?2",
-                    dp_fields,
-                )?;
+            schema::execute_one(db, card_records::SAVE_CONFIGURED_DP, dp_fields)?;
         } else {
-            schema::execute_one(db, "DELETE FROM configured_dp WHERE slot=1", [])?;
+            schema::execute_one(db, card_records::REMOVE_CONFIGURED_DP, [])?;
         }
         if !matches_dp()? {
             return Err(
@@ -82,14 +91,13 @@ fn save_card_state(card: &Card, db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-fn save_pending_content(card: &Card, db: &Connection) -> rusqlite::Result<()> {
+fn save_pending_content(card: &Card, db: &Store) -> crate::storage::Result<()> {
     if card.pending_content_modified() {
-        schema::DeleteRows::prepare(db, "scp11_pending_content")?.execute(&[])?;
-        let mut insert =
-            db.prepare("INSERT INTO scp11_pending_content(position,iccid,aid) VALUES(?,?,?)")?;
+        db.execute(registry_records::REMOVE_SCP11_PENDING_CONTENT, [])?;
+        let insert = db.request(registry_records::INSERT_SCP11_PENDING_CONTENT);
         for (position, (iccid, aid)) in card.pending_content().enumerate() {
             insert
-                .execute(params![position, iccid, aid])
+                .execute(fields![position, iccid, aid])
                 .and_then(schema::expect_one)?;
         }
     }

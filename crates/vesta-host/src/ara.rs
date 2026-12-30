@@ -2,63 +2,21 @@
 use super::{der, storage::schema::expect_one, Error};
 use crate::cli::parse_iccid;
 use crate::runtime::Host;
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::storage::access::registry as registry_records;
+use crate::storage::{fields, OptionalRecord, Store};
 use std::{io::Read, path::Path};
 use vesta_profile::ara::{validate_records, CardPolicy, RuleSet};
 
-pub const KEY_SCHEMA: &str = "CREATE TABLE ara_keys(
-    iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
-    keyset BLOB NOT NULL CHECK(length(keyset) IN (48,72,96))
-    ) WITHOUT ROWID;";
-
-pub fn init(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE card_ara_policy(
-        slot INTEGER PRIMARY KEY CHECK(slot=1),
-        records BLOB NOT NULL CHECK(length(records)<=65535),
-        refresh BLOB NOT NULL CHECK(length(refresh)=8)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS ara_policy(
-        iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
-        records BLOB NOT NULL, refresh BLOB NOT NULL CHECK(length(refresh)=8)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS ara_absent_masters(
-        iccid BLOB PRIMARY KEY REFERENCES ara_policy(iccid) ON DELETE CASCADE
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS ara_clients(
-        iccid BLOB NOT NULL REFERENCES ara_policy(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL CHECK(length(aid) BETWEEN 5 AND 16),
-        records BLOB NOT NULL CHECK(length(records)<=65535),
-        registered INTEGER NOT NULL DEFAULT 0 CHECK(registered IN (0,1)),
-        PRIMARY KEY(iccid,aid)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS ara_client_registry(
-        iccid BLOB NOT NULL, aid BLOB NOT NULL,
-        domain BLOB CHECK(length(domain) BETWEEN 5 AND 16),
-        locked INTEGER NOT NULL CHECK(locked IN (0,1)),
-        PRIMARY KEY(iccid,aid),
-        FOREIGN KEY(iccid,aid) REFERENCES ara_clients(iccid,aid) ON DELETE CASCADE
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS ara_client_keys(
-        iccid BLOB NOT NULL, aid BLOB NOT NULL,
-        keyset BLOB NOT NULL CHECK(length(keyset) IN (48,72,96)),
-        PRIMARY KEY(iccid,aid),
-        FOREIGN KEY(iccid,aid) REFERENCES ara_clients(iccid,aid) ON DELETE CASCADE
-    ) WITHOUT ROWID",
-    )
-}
-
 pub fn load_registry(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     rules: Option<&RuleSet>,
     image: &vesta_profile::InstalledProfile,
 ) -> Result<vesta_card::AraClientRegistry, Error> {
     let mut registry = vesta_card::AraClientRegistry::default();
-    let mut query =
-        db.prepare("SELECT aid,domain,locked FROM ara_client_registry WHERE iccid=?")?;
-    let mut rows = query.query([iccid])?;
-    while let Some(row) = rows.next()? {
+    let query = db.request(registry_records::READ_ARA_CLIENT_REGISTRY);
+    let rows = query.query([iccid])?;
+    for row in rows {
         let aid: Vec<u8> = row.get(0)?;
         let owner: Option<Vec<u8>> = row.get(1)?;
         if !rules.is_some_and(|r| r.has_client(&aid))
@@ -74,17 +32,17 @@ pub fn load_registry(
 }
 
 pub fn save_registry(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     registry: &vesta_card::AraClientRegistry,
     policy: Option<&RuleSet>,
-) -> rusqlite::Result<()> {
+) -> crate::storage::Result<()> {
     let mut changes = registry.changed_entries().peekable();
     if changes.peek().is_some() {
         if let Some(rules) = policy.filter(|rules| rules.has_master()) {
             expect_one(db.execute(
-                "UPDATE ara_policy SET refresh=? WHERE iccid=?",
-                params![rules.refresh, iccid],
+                registry_records::SET_ARA_POLICY_REFRESH,
+                fields![rules.refresh, iccid],
             )?)?;
         }
     }
@@ -92,35 +50,34 @@ pub fn save_registry(
         let owner = registry.owner(aid);
         if locked || owner.is_some() {
             expect_one(db.execute(
-                "INSERT INTO ara_client_registry(iccid,aid,domain,locked) VALUES(?,?,?,?)
-                 ON CONFLICT(iccid,aid) DO UPDATE SET domain=excluded.domain,locked=excluded.locked",
-                params![iccid, aid, owner, locked],
+                registry_records::SAVE_ARA_CLIENT_REGISTRY,
+                fields![iccid, aid, owner, locked],
             )?)?;
         } else {
             // Several changes in one APDU may leave the default association
             // absent already. An ignored deletion must still leave it absent.
             let changed = db.execute(
-                "DELETE FROM ara_client_registry WHERE iccid=? AND aid=?",
-                params![iccid, aid],
+                registry_records::REMOVE_ARA_CLIENT_REGISTRY,
+                fields![iccid, aid],
             )?;
             if changed == 0
                 && db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM ara_client_registry WHERE iccid=? AND aid=?)",
-                    params![iccid, aid],
+                    registry_records::HAS_ARA_CLIENT_REGISTRY,
+                    fields![iccid, aid],
                     |row| row.get::<_, bool>(0),
                 )?
             {
-                return Err(rusqlite::Error::StatementChangedRows(0));
+                return Err("card record change failed".into());
             }
         }
     }
     Ok(())
 }
 
-pub fn load(db: &Connection, iccid: &[u8; 10]) -> Result<Option<RuleSet>, Error> {
+pub fn load(db: &Store, iccid: &[u8; 10]) -> Result<Option<RuleSet>, Error> {
     let policy: Option<(Vec<u8>, [u8; 8])> = db
         .query_row(
-            "SELECT records,refresh FROM ara_policy WHERE iccid=?",
+            registry_records::READ_ARA_POLICY,
             [iccid.as_slice()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -129,11 +86,10 @@ pub fn load(db: &Connection, iccid: &[u8; 10]) -> Result<Option<RuleSet>, Error>
         .map(|(records, refresh)| {
             let mut rules = aggregate(db, iccid, &records, refresh)
                 .map_err(|e| format!("invalid stored ARA policy: {e:?}"))?;
-            let absent: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM ara_absent_masters WHERE iccid=?)",
-                [iccid],
-                |row| row.get(0),
-            )?;
+            let absent: bool =
+                db.query_row(registry_records::HAS_ARA_ABSENT_MASTERS, [iccid], |row| {
+                    row.get(0)
+                })?;
             if absent {
                 if !records.is_empty() || rules.client_aids().next().is_some() {
                     return Err("removed ARA-M still owns rules or registrations".into());
@@ -146,20 +102,13 @@ pub fn load(db: &Connection, iccid: &[u8; 10]) -> Result<Option<RuleSet>, Error>
 }
 
 // Read a bounded set of client policies for this Profile in stable AID order.
-fn aggregate(
-    db: &Connection,
-    id: &[u8; 10],
-    master: &[u8],
-    refresh: [u8; 8],
-) -> CardResult<RuleSet> {
+fn aggregate(db: &Store, id: &[u8; 10], master: &[u8], refresh: [u8; 8]) -> CardResult<RuleSet> {
     let storage = |_| Sw(0x6581);
-    let mut query = db
-        .prepare("SELECT aid,records,registered FROM ara_clients WHERE iccid=? ORDER BY aid")
-        .map_err(storage)?;
-    let mut rows = query.query([id]).map_err(storage)?;
+    let query = db.request(registry_records::READ_ARA_CLIENTS);
+    let rows = query.query([id]).map_err(storage)?;
     let mut clients = Vec::<(Vec<u8>, Vec<u8>, bool)>::new();
     let mut length = master.len();
-    while let Some(row) = rows.next().map_err(storage)? {
+    for row in rows {
         let records: Vec<u8> = row.get(1).map_err(storage)?;
         length += records.len();
         if length > 65535 || clients.len() >= 255 {
@@ -200,36 +149,27 @@ pub(super) fn refresh_tag(previous: Option<[u8; 8]>) -> Result<[u8; 8], getrando
 }
 
 pub(super) fn insert_policy(
-    db: &Connection,
+    db: &Store,
     id: &[u8; 10],
     policy: &RuleSet,
-) -> rusqlite::Result<()> {
+) -> crate::storage::Result<()> {
     expect_one(db.execute(
-        "INSERT INTO ara_policy(iccid,records,refresh) VALUES(?,?,?)",
-        params![id, policy.master(), policy.refresh],
+        registry_records::INSERT_ARA_POLICY,
+        fields![id, policy.master(), policy.refresh],
     )?)
 }
 
 /// GP deletion and the native registry journal are committed by the same APDU transaction.
-pub fn remove_master(db: &Connection, id: &[u8; 10]) -> rusqlite::Result<()> {
-    expect_one(db.execute(
-        "UPDATE ara_policy SET records=x'',refresh=zeroblob(8) WHERE iccid=?",
-        [id],
-    )?)?;
-    db.execute(
-        "UPDATE ara_clients SET registered=0 WHERE iccid=? AND registered=1",
-        [id],
-    )?;
-    db.execute("DELETE FROM ara_keys WHERE iccid=?", [id])?;
-    if db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ara_clients WHERE iccid=?1 AND registered=1)
-             OR EXISTS(SELECT 1 FROM ara_keys WHERE iccid=?1)",
-        [id],
-        |row| row.get::<_, bool>(0),
-    )? {
-        return Err(rusqlite::Error::StatementChangedRows(0));
+pub fn remove_master(db: &Store, id: &[u8; 10]) -> crate::storage::Result<()> {
+    expect_one(db.execute(registry_records::SET_ARA_POLICY_RECORDS, [id])?)?;
+    db.execute(registry_records::SET_ARA_CLIENTS_REGISTERED, [id])?;
+    db.execute(registry_records::REMOVE_ARA_KEYS, [id])?;
+    if db.query_row(registry_records::REMOVE_MASTER_ARA_CLIENTS, [id], |row| {
+        row.get::<_, bool>(0)
+    })? {
+        return Err("card record change failed".into());
     }
-    expect_one(db.execute("INSERT INTO ara_absent_masters VALUES(?)", [id])?)
+    expect_one(db.execute(registry_records::INSERT_ARA_ABSENT_MASTERS, [id])?)
 }
 
 fn read_policy(input: &Path) -> Result<Vec<u8>, Error> {
@@ -249,13 +189,11 @@ fn read_policy(input: &Path) -> Result<Vec<u8>, Error> {
     Ok(records.into())
 }
 
-pub(super) fn load_card(db: &Connection) -> Result<Option<CardPolicy>, Error> {
+pub(super) fn load_card(db: &Store) -> Result<Option<CardPolicy>, Error> {
     let policy: Option<(Vec<u8>, [u8; 8])> = db
-        .query_row(
-            "SELECT records,refresh FROM card_ara_policy WHERE slot=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .query_row(registry_records::READ_CARD_ARA_POLICY, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .optional()?;
     policy
         .map(|(records, refresh)| {
@@ -267,7 +205,7 @@ pub(super) fn load_card(db: &Connection) -> Result<Option<CardPolicy>, Error> {
 
 pub(super) fn provision_card(db: &Path, input: Option<&Path>) -> Result<(), Error> {
     let records = input.map(read_policy).transpose()?;
-    let mut host = Host::open(db, None)?;
+    let host = Host::open(db, None)?;
     let old = host.card.card_ara();
     if old.map(CardPolicy::records) == records.as_deref() {
         return Ok(());
@@ -276,12 +214,11 @@ pub(super) fn provision_card(db: &Path, input: Option<&Path>) -> Result<(), Erro
     if let Some(records) = records {
         let refresh = refresh_tag(old.map(|policy| policy.refresh))?;
         expect_one(tx.execute(
-            "INSERT INTO card_ara_policy(slot,records,refresh) VALUES(1,?,?)
-             ON CONFLICT(slot) DO UPDATE SET records=excluded.records,refresh=excluded.refresh",
-            params![records, refresh],
+            registry_records::SAVE_CARD_ARA_POLICY,
+            fields![records, refresh],
         )?)?;
     } else {
-        expect_one(tx.execute("DELETE FROM card_ara_policy WHERE slot=1", [])?)?;
+        expect_one(tx.execute(registry_records::REMOVE_CARD_ARA_POLICY, [])?)?;
     }
     tx.commit()?;
     Ok(())
@@ -290,7 +227,7 @@ pub(super) fn provision_card(db: &Path, input: Option<&Path>) -> Result<(), Erro
 pub fn provision(db: &Path, digits: &str, input: &Path) -> Result<(), Error> {
     let id = parse_iccid(digits)?;
     let records = read_policy(input)?;
-    let mut host = Host::open(db, None)?;
+    let host = Host::open(db, None)?;
     let profile = host
         .card
         .profiles()
@@ -320,10 +257,12 @@ pub fn provision(db: &Path, digits: &str, input: &Path) -> Result<(), Error> {
         let refresh = refresh_tag(old.map(|rules| rules.refresh))?;
         aggregate(&tx, &id, &records, refresh)
             .map_err(|e| format!("incompatible ARA policy: {e:?}"))?;
-        expect_one(tx.execute("INSERT INTO ara_policy VALUES(?,?,?) ON CONFLICT(iccid) DO UPDATE SET records=excluded.records, refresh=excluded.refresh",
-                   params![id.as_slice(),records,refresh.as_slice()])?)?;
+        expect_one(tx.execute(
+            registry_records::SAVE_ARA_POLICY,
+            fields![id.as_slice(), records, refresh.as_slice()],
+        )?)?;
         if old.is_some_and(|rules| !rules.has_master()) {
-            expect_one(tx.execute("DELETE FROM ara_absent_masters WHERE iccid=?", [id])?)?;
+            expect_one(tx.execute(registry_records::REMOVE_ARA_ABSENT_MASTERS, [id])?)?;
         }
         tx.commit()?;
     }
@@ -354,7 +293,7 @@ pub fn provision_client(
     let aid = client_aid(aid)?;
     let id = parse_iccid(digits)?;
     let records = read_policy(input)?;
-    let mut host = Host::open(db, None)?;
+    let host = Host::open(db, None)?;
     let profile = host
         .card
         .profiles()
@@ -396,12 +335,13 @@ pub fn provision_client(
         .filter(|owner| !existing && Some(*owner) != mno);
     let tx = host.db.transaction()?;
     tx.execute(
-        "INSERT OR IGNORE INTO ara_policy VALUES(?,?,?)",
-        params![id, master.master(), master.refresh],
+        registry_records::SAVE_ARA_POLICY_BY_ALL,
+        fields![id, master.master(), master.refresh],
     )?;
-    tx.execute("INSERT INTO ara_clients(iccid,aid,records) VALUES(?1,?2,?3)
-        ON CONFLICT(iccid,aid) DO UPDATE SET records=excluded.records WHERE records<>excluded.records",
-        params![id,aid,records])?;
+    tx.execute(
+        registry_records::SAVE_ARA_CLIENTS,
+        fields![id, aid, records],
+    )?;
     let updated = aggregate(&tx, &id, master.master(), master.refresh)
         .map_err(|e| format!("incompatible ARA-C policy: {e:?}"))?;
     if updated.provider_rules(&aid) != Some(records.as_slice()) {
@@ -409,8 +349,8 @@ pub fn provision_client(
     }
     if let Some(owner) = explicit_owner {
         expect_one(tx.execute(
-            "INSERT INTO ara_client_registry(iccid,aid,domain,locked) VALUES(?,?,?,0)",
-            params![id, aid, owner],
+            registry_records::INSERT_ARA_CLIENT_REGISTRY,
+            fields![id, aid, owner],
         )?)?;
     }
     if updated
@@ -423,8 +363,8 @@ pub fn provision_client(
     }
     if master.client(&aid).is_some_and(|old| old != records) {
         expect_one(tx.execute(
-            "UPDATE ara_policy SET refresh=? WHERE iccid=?",
-            params![refresh_tag(Some(master.refresh))?, id],
+            registry_records::SET_ARA_POLICY_REFRESH,
+            fields![refresh_tag(Some(master.refresh))?, id],
         )?)?;
     }
     tx.commit()?;
@@ -448,14 +388,13 @@ pub fn provision_keys(
     let host = Host::open(db, None)?;
     if let Some(aid) = aid {
         expect_one(host.db.execute(
-            "INSERT INTO ara_client_keys VALUES(?,?,?)
-             ON CONFLICT(iccid,aid) DO UPDATE SET keyset=excluded.keyset",
-            params![id.as_slice(), client_aid(aid)?, keys.as_slice()],
+            registry_records::SAVE_ARA_CLIENT_KEYS,
+            fields![id.as_slice(), client_aid(aid)?, keys.as_slice()],
         )?)?;
     } else {
         expect_one(host.db.execute(
-            "INSERT INTO ara_keys VALUES(?,?) ON CONFLICT(iccid) DO UPDATE SET keyset=excluded.keyset",
-            params![id.as_slice(), keys.as_slice()],
+            registry_records::SAVE_ARA_KEYS,
+            fields![id.as_slice(), keys.as_slice()],
         )?)?;
     }
     Ok(())
@@ -469,7 +408,7 @@ use vesta_card::ara_edit::edited;
 use vesta_card::{Result as CardResult, Sw};
 #[cfg(test)]
 pub fn update(
-    db: &Connection,
+    db: &Store,
     id: &[u8; 10],
     current: &RuleSet,
     command: &[u8],
@@ -478,7 +417,7 @@ pub fn update(
 }
 
 pub fn update_with_limit(
-    db: &Connection,
+    db: &Store,
     id: &[u8; 10],
     current: &RuleSet,
     command: &[u8],
@@ -508,8 +447,8 @@ pub fn update_with_limit(
         let tag = next_refresh()?;
         for aid in requested {
             db.execute(
-                "UPDATE ara_clients SET registered=1 WHERE iccid=? AND aid=? AND registered=0",
-                params![id, aid],
+                registry_records::SET_ARA_CLIENTS_REGISTERED_BY_REGISTERED_ICCID_AID,
+                fields![id, aid],
             )
             .and_then(expect_one)
             .map_err(|_| Sw(0x6581))?;
@@ -528,14 +467,18 @@ pub fn update_with_limit(
         }
         (aggregate(db, id, master.master(), refresh)?, status)
     };
-    db.execute("INSERT INTO ara_policy VALUES(?,?,?) ON CONFLICT(iccid) DO UPDATE SET records=excluded.records, refresh=excluded.refresh",
-        params![id,rules.master(),rules.refresh]).and_then(expect_one).map_err(|_| Sw(0x6581))?;
+    db.execute(
+        registry_records::SAVE_ARA_POLICY,
+        fields![id, rules.master(), rules.refresh],
+    )
+    .and_then(expect_one)
+    .map_err(|_| Sw(0x6581))?;
     Ok((rules, status))
 }
 
 /// The caller owns the APDU transaction, including rollback on storage failure.
 pub fn delete_client(
-    db: &Connection,
+    db: &Store,
     id: &[u8; 10],
     aid: &[u8],
     current: &RuleSet,
@@ -548,10 +491,7 @@ pub fn delete_client(
         current.refresh
     };
     let removed = db
-        .execute(
-            "DELETE FROM ara_clients WHERE iccid=? AND aid=?",
-            params![id, aid],
-        )
+        .execute(registry_records::REMOVE_ARA_CLIENTS, fields![id, aid])
         .map_err(storage)?;
     if removed != 1 {
         return Err(Sw(0x6581));
@@ -559,8 +499,8 @@ pub fn delete_client(
     if registered {
         let changed = db
             .execute(
-                "UPDATE ara_policy SET refresh=? WHERE iccid=?",
-                params![refresh, id],
+                registry_records::SET_ARA_POLICY_REFRESH,
+                fields![refresh, id],
             )
             .map_err(storage)?;
         if changed != 1 {
@@ -577,7 +517,7 @@ pub fn delete_client(
 }
 
 pub fn update_client(
-    db: &Connection,
+    db: &Store,
     id: &[u8; 10],
     aid: &[u8],
     current: &RuleSet,
@@ -598,14 +538,14 @@ pub fn update_client(
         .map_err(policy_error)?;
     let client_rows = db
         .execute(
-            "UPDATE ara_clients SET records=? WHERE iccid=? AND aid=?",
-            params![local.master(), id, aid],
+            registry_records::SET_ARA_CLIENTS_RECORDS,
+            fields![local.master(), id, aid],
         )
         .map_err(|_| Sw(0x6581))?;
     let policy_rows = db
         .execute(
-            "UPDATE ara_policy SET refresh=? WHERE iccid=?",
-            params![refresh, id],
+            registry_records::SET_ARA_POLICY_REFRESH,
+            fields![refresh, id],
         )
         .map_err(|_| Sw(0x6581))?;
     if client_rows != 1 || policy_rows != 1 {
@@ -615,23 +555,21 @@ pub fn update_client(
 }
 
 pub fn start(
-    db: &Connection,
+    db: &Store,
     id: &[u8; 10],
     aid: Option<&[u8]>,
     challenge: &[u8],
 ) -> CardResult<(vesta_card::AraSession, Vec<u8>)> {
     let keyset = if let Some(aid) = aid {
         db.query_row(
-            "SELECT keyset FROM ara_client_keys WHERE iccid=? AND aid=?",
-            params![id.as_slice(), aid],
+            registry_records::ARA_CLIENT_KEYS_KEYSET,
+            fields![id.as_slice(), aid],
             |row| row.get::<_, Vec<u8>>(0),
         )
     } else {
-        db.query_row(
-            "SELECT keyset FROM ara_keys WHERE iccid=?",
-            [id.as_slice()],
-            |row| row.get(0),
-        )
+        db.query_row(registry_records::ARA_KEYS_KEYSET, [id.as_slice()], |row| {
+            row.get(0)
+        })
     };
     let keys = zeroize::Zeroizing::new(
         keyset
@@ -657,24 +595,26 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::access::profiles as profile_records;
+    use crate::storage::access::registry as registry_records;
 
     #[test]
     fn ara_key_table_enforces_key_widths_and_profile_ownership() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE profiles(iccid BLOB PRIMARY KEY); INSERT INTO profiles VALUES(x'01')").unwrap();
-        db.execute_batch(KEY_SCHEMA).unwrap();
-        db.execute("INSERT INTO ara_keys VALUES(x'01',zeroblob(48))", [])
-            .unwrap();
+        let db = Store::in_memory().unwrap();
+        db.seed_profile(&[1; 10], &[1; 10]);
+
+        db.execute(registry_records::INSERT_ARA_KEYS, []).unwrap();
         for width in [72, 96] {
-            db.execute("UPDATE ara_keys SET keyset=zeroblob(?)", [width])
+            db.execute(registry_records::SET_ARA_KEYS_KEYSET, [width])
                 .unwrap();
         }
         assert!(db
-            .execute("UPDATE ara_keys SET keyset=zeroblob(49)", [])
+            .execute(registry_records::SET_ARA_KEYS_KEYSET_BY_ALL, [])
             .is_err());
-        db.execute("DELETE FROM profiles", []).unwrap();
+        db.execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+            .unwrap();
         assert_eq!(
-            db.query_row("SELECT count(*) FROM ara_keys", [], |r| r.get::<_, i64>(0))
+            db.query_row(registry_records::COUNT_ARA_KEYS, [], |r| r.get::<_, i64>(0))
                 .unwrap(),
             0
         );

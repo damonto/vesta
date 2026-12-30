@@ -9,8 +9,8 @@ mod scp11;
 mod scp11_cert;
 mod security_domain;
 
+use crate::storage::Store;
 use crate::{identity::Identity, rsp::Session, storage::suspension};
-use rusqlite::Connection;
 use vesta_card::{CardProfile, Result, Sw};
 
 pub(crate) struct Backend<'a> {
@@ -24,21 +24,21 @@ pub(crate) struct Backend<'a> {
     pub(crate) transport: vesta_card::ApduTransport,
     pub(crate) clock: Option<vesta_profile::CardClock>,
     pub(crate) eid: [u8; 16],
-    pub(crate) db: &'a Connection,
+    pub(crate) db: &'a Store,
     /// APDU transaction, rotated when a command needs a durable interruption record.
-    pub(crate) transaction: Option<rusqlite::Transaction<'a>>,
+    pub(crate) transaction: Option<crate::storage::Transaction<'a>>,
     pub(crate) installed: Option<(CardProfile, zeroize::Zeroizing<Vec<u8>>)>,
     pub(crate) storage_failed: bool,
     pub(crate) report_storage_changed: bool,
 }
 
 #[track_caller]
-pub(crate) fn sql<T>(v: rusqlite::Result<T>) -> Result<T> {
+pub(crate) fn map_storage_error<T>(v: crate::storage::Result<T>) -> Result<T> {
     match v {
         Ok(value) => Ok(value),
         Err(error) => {
             log::debug!(
-                "SQLite error at {}: {error}; SW=6581",
+                "Card storage error at {}: {error}; SW=6581",
                 std::panic::Location::caller()
             );
             Err(Sw(0x6581))

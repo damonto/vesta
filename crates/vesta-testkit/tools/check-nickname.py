@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Verify SGP.23-1 §4.2.26 with independently installed operational Profile 1."""
 import argparse
-from contextlib import closing
 from pathlib import Path
 import runpy
-import sqlite3
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,9 +64,7 @@ def main():
         for sequence in range(1, 10):
             source = args.enabled_card if 5 <= sequence <= 8 else args.disabled_card
             card = Path(work) / f'{sequence}.db'
-            uri = source.resolve(strict=True).as_uri() + '?mode=ro'
-            with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(card)) as dst:
-                src.backup(dst)
+            shutil.copy2(source, card)
 
             def client(phase):
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__,

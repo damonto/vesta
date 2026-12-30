@@ -1,4 +1,7 @@
 use super::*;
+use crate::storage::access::registry as registry_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 #[test]
 #[ignore = "requires the GP-DELEGATED order from prepare-lab.py"]
@@ -22,22 +25,13 @@ fn delegated_ram_receipt_and_registry_rollback_together() {
     let mut host = open();
     assert_eq!(counter(&mut host), hex("c20200009000"));
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_counter BEFORE INSERT ON domain_receipt_counters
-         BEGIN SELECT RAISE(ABORT,'simulated receipt counter failure'); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "domain_receipt_counters"));
     assert!(run(&mut host).is_err());
     drop(host);
 
     let mut host = open();
     assert_eq!(counter(&mut host), hex("c20200009000"));
-    host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_deletion BEFORE INSERT ON gp_records
-         BEGIN SELECT RAISE(ABORT,'simulated registry failure'); END",
-        )
-        .unwrap();
+    host.db.fail_write(Fault::new(Write::Insert, "gp_records"));
     assert!(run(&mut host).is_err());
     drop(host);
 
@@ -48,16 +42,16 @@ fn delegated_ram_receipt_and_registry_rollback_together() {
     let iccid = host.card.profiles()[0].wire_iccid();
     host.db
         .execute(
-            "INSERT INTO domain_receipt_counters VALUES(?,?,65535)",
-            params![iccid.as_slice(), authority],
+            registry_records::INSERT_DOMAIN_RECEIPT_COUNTERS,
+            fields![iccid.as_slice(), authority],
         )
         .unwrap();
     assert_eq!(run(&mut host).unwrap(), hex("016985"));
     assert_eq!(counter(&mut host), hex("c202ffff9000"));
     host.db
         .execute(
-            "DELETE FROM domain_receipt_counters WHERE iccid=? AND aid=?",
-            params![iccid.as_slice(), authority],
+            registry_records::REMOVE_DOMAIN_RECEIPT_COUNTERS,
+            fields![iccid.as_slice(), authority],
         )
         .unwrap();
     let received = run(&mut host).unwrap();

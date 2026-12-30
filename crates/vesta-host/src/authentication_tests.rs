@@ -1,4 +1,5 @@
 //! Common authentication with SGP.26 credentials and a version 3 ServerSigned1.
+use crate::storage::access::card as card_records;
 mod multiple_servers;
 mod replay_log;
 use super::*;
@@ -6,7 +7,7 @@ use crate::cli::parse_eid;
 use crate::identity::Identity;
 use crate::runtime::personalisation::init;
 use crate::runtime::Host;
-use rusqlite::Connection;
+use crate::storage::Store;
 use vesta_card::Card;
 use vesta_ccid::ReaderCard;
 
@@ -215,10 +216,10 @@ fn exercise_signed_session(
     .unwrap();
     let dp = PrivateKey::from_pem(&key).unwrap();
 
-    let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(crl::CLOCK_SCHEMA).unwrap();
+    let db = Store::in_memory().unwrap();
+    db.execute(card_records::INSERT_RSP_CLOCK, []).unwrap();
     // Fix the production lower bound independently of the build host.
-    db.execute("UPDATE rsp_clock SET lower_time=1735689600", [])
+    db.execute(card_records::SET_RSP_CLOCK_LOWER_TIME_BY_ALL, [])
         .unwrap();
     let (used, list, crl_error) = stapling.unwrap_or_default();
     let mut session = rsp::Session::default();

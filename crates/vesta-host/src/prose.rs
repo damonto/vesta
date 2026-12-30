@@ -1,27 +1,15 @@
 //! Persistent PC3ch report assembly (TS 31.111 §7.12, TS 24.334 §11.3).
+use crate::storage::access::messaging as message_records;
 mod upload;
-use crate::{backend::sql, storage::schema::expect_one};
+use crate::storage::{fields, OptionalRecord, Store};
+use crate::{backend::map_storage_error, storage::schema::expect_one};
 use roxmltree::{Document, ParsingOptions};
-use rusqlite::{params, Connection, OptionalExtension};
 pub(super) use upload::{confirm, next};
 use vesta_card::{Result, Sw};
 
 const NS: &str = "urn:3GPP:ns:ProSe:PC3ch:2014";
 const MAX_REPORT: usize = 65535;
 const MAX_REPORTS: usize = 256;
-pub(super) const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS cat_prose_reports(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-        aid BLOB NOT NULL, server BLOB NOT NULL,
-        transaction_id INTEGER CHECK(transaction_id BETWEEN 0 AND 255),
-        data BLOB NOT NULL CHECK(length(data) BETWEEN 1 AND 65535));
-    CREATE TABLE IF NOT EXISTS cat_prose_attempts(
-        report INTEGER PRIMARY KEY REFERENCES cat_prose_reports(id) ON DELETE CASCADE,
-        retry_after INTEGER NOT NULL);
-    CREATE UNIQUE INDEX IF NOT EXISTS cat_prose_partial ON cat_prose_reports(iccid,aid,server)
-        WHERE transaction_id IS NULL;
-    CREATE INDEX IF NOT EXISTS cat_prose_pending ON cat_prose_reports(iccid,aid,server,transaction_id);";
 
 fn transaction_id(data: &[u8]) -> Option<u8> {
     let xml = std::str::from_utf8(data).ok()?;
@@ -86,7 +74,7 @@ fn transaction_id(data: &[u8]) -> Option<u8> {
 /// Runs inside the APDU transaction. A malformed final fragment retires only the
 /// incomplete assembly, so that the terminal can restart transmission.
 pub(super) fn receive(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     aid: &[u8],
     server: &[u8],
@@ -94,27 +82,28 @@ pub(super) fn receive(
     last: bool,
     available: u32,
 ) -> Result<()> {
-    let owner = params![iccid, aid, server];
-    let partial = sql(db
-        .query_row(
-            "SELECT id, data FROM cat_prose_reports
-         WHERE iccid=? AND aid=? AND server=? AND transaction_id IS NULL",
+    let owner = fields![iccid, aid, server];
+    let partial = map_storage_error(
+        db.query_row(
+            message_records::READ_CAT_PROSE_REPORTS_BY_TRANSACTION_ID_SERVER_ICCID_AID,
             owner,
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
         )
-        .optional())?;
+        .optional(),
+    )?;
     let (row_id, mut data) = match partial {
         Some((id, data)) => (Some(id), data),
         None => (None, Vec::new()),
     };
     let discard_partial = || -> Result<()> {
         if let Some(id) = row_id {
-            sql(db
-                .execute(
-                    "DELETE FROM cat_prose_reports WHERE id=? AND transaction_id IS NULL",
+            map_storage_error(
+                db.execute(
+                    message_records::REMOVE_CAT_PROSE_REPORTS_BY_ID_TRANSACTION_ID,
                     [id],
                 )
-                .and_then(expect_one))?;
+                .and_then(expect_one),
+            )?;
         }
         Ok(())
     };
@@ -130,10 +119,9 @@ pub(super) fn receive(
             return Err(Sw::DATA);
         };
         // Recover a lost response when the terminal retransmits a complete report.
-        let already_stored: bool = sql(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM cat_prose_reports
-             WHERE iccid=? AND aid=? AND server=? AND transaction_id=? AND data=?)",
-            params![iccid, aid, server, id, data],
+        let already_stored: bool = map_storage_error(db.query_row(
+            message_records::HAS_CAT_PROSE_REPORTS,
+            fields![iccid, aid, server, id, data],
             |row| row.get(0),
         ))?;
         if already_stored {
@@ -145,26 +133,24 @@ pub(super) fn receive(
         return Err(Sw(0x6a84));
     }
     if let Some(id) = row_id {
-        sql(crate::storage::schema::execute_one(
+        map_storage_error(crate::storage::schema::execute_one(
             db,
-            "UPDATE cat_prose_reports SET transaction_id=?, data=?
-             WHERE id=? AND transaction_id IS NULL",
-            params![transaction, data, id],
+            message_records::SET_CAT_PROSE_REPORTS_TRANSACTION_ID,
+            fields![transaction, data, id],
         ))
     } else {
-        let count: usize = sql(db.query_row(
-            "SELECT count(*) FROM cat_prose_reports WHERE iccid=? AND aid=?",
-            params![iccid, aid],
+        let count: usize = map_storage_error(db.query_row(
+            message_records::COUNT_CAT_PROSE_REPORTS,
+            fields![iccid, aid],
             |r| r.get(0),
         ))?;
         if count >= MAX_REPORTS {
             return Err(Sw(0x6a84));
         }
-        sql(crate::storage::schema::execute_one(
+        map_storage_error(crate::storage::schema::execute_one(
             db,
-            "INSERT INTO cat_prose_reports(iccid,aid,server,transaction_id,data)
-             VALUES(?,?,?,?,?)",
-            params![iccid, aid, server, transaction, data],
+            message_records::INSERT_CAT_PROSE_REPORTS,
+            fields![iccid, aid, server, transaction, data],
         ))?;
         Ok(())
     }

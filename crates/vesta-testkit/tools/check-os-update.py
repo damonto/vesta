@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import runpy
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -33,8 +32,7 @@ def exercise(image, work):
     subprocess.run([*manager, 'init', public], check=True)
     db = work / 'card.db'
     subprocess.run(init_command(image, db, LINUX['EID']), check=True)
-    with sqlite3.connect(db) as card:
-        schema, = card.execute('PRAGMA user_version').fetchone()
+    family = subprocess.check_output([image, 'database-format', db], text=True).strip()
 
     package = work / 'package'
     package.mkdir()
@@ -45,7 +43,7 @@ def exercise(image, work):
 
     def sign(version):
         info = dict(product='vesta-linux', firmwareVersion=[0, 1, version], rspVersion='3.1.0',
-                    databaseFormat=schema, eum='Test EUM', serviceImpact='unavailableDuringRestart',
+                    databaseFormat=family, eum='Test EUM', serviceImpact='unavailableDuringRestart',
                     rebootRequired=True, sha256=digest)
         (package / 'release.json').write_text(json.dumps(info))
         manifest = (package / 'release.json').read_bytes()

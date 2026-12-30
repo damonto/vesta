@@ -1,4 +1,4 @@
-//! Shared fixtures for reopening the SQLite host across card commands and transaction boundaries.
+//! Shared fixtures for reopening the redb host across card commands and transaction boundaries.
 use super::*;
 use crate::cli::{parse_eid, parse_iccid};
 use crate::runtime::personalisation::{init, personalise, Personalisation};
@@ -6,7 +6,9 @@ use crate::runtime::{
     free_profile_space, platform_entropy, profile_image, wire_iccid, Host, PROFILE_CAPACITY,
     RAM_CAPACITY,
 };
-use rusqlite::{params, Connection};
+use crate::storage::access::card as card_records;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::{fields, Store};
 use std::path::Path;
 use vesta_card::lsi::MepMode;
 use vesta_card::{ApduTransport, Card, CardProfile, RulesAuthorisationTable, TreInfo};
@@ -83,10 +85,11 @@ pub(crate) fn database_with_upp(
         },
     )
     .unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, package, 2, true, &vesta_card::FIRST_ISDP_AID);
     if ports.is_some() {
-        db.execute("UPDATE profiles SET esim_port=1", []).unwrap();
+        db.execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [1])
+            .unwrap();
     }
     path
 }
@@ -137,23 +140,26 @@ fn open_ota_terminal(path: &Path, mode: Option<MepMode>) -> Host {
     host
 }
 
-pub(crate) fn insert_profile(
-    db: &Connection,
-    package: &[u8],
-    class: u8,
-    enabled: bool,
-    aid: &[u8],
-) {
+pub(crate) fn insert_profile(db: &Store, package: &[u8], class: u8, enabled: bool, aid: &[u8]) {
     let image = profile_image(package).unwrap();
     let iccid = wire_iccid(&image);
+    let tx = db.is_autocommit().then(|| db.transaction().unwrap());
+    crate::storage::packages::save_bytes(db, &iccid, package).unwrap();
     db.execute(
-        "INSERT INTO profiles(iccid,aid,provider,name,class,esim_port,upp) VALUES(?,?,'Vesta','TS.48',?,?,?)",
-        params![iccid.as_slice(), aid, class, enabled.then_some(0u8), package],
-    ).unwrap();
+        profile_records::INSERT_PROFILES_BY_ICCID_AID_PROVIDER_NAME_INSERT_PROFILE,
+        fields![
+            iccid.as_slice(),
+            aid,
+            class,
+            enabled.then_some(0u8),
+            package.len()
+        ],
+    )
+    .unwrap();
     let pins = Card::initial_pin_state(&image).unwrap();
     db.execute(
-        "INSERT INTO pin_state VALUES(?,?)",
-        params![iccid.as_slice(), pins.as_slice()],
+        profile_records::INSERT_PIN_STATE,
+        fields![iccid.as_slice(), pins.as_slice()],
     )
     .unwrap();
     if let Some(mut policy) = image.ara.clone() {
@@ -161,18 +167,21 @@ pub(crate) fn insert_profile(
         ara::insert_policy(db, &iccid, &policy).unwrap();
     }
     crate::storage::save_applet_fields(db, &iccid, &image).unwrap();
+    if let Some(tx) = tx {
+        tx.commit().unwrap();
+    }
 }
 
 // Model the signer selected during download for the Profiles seeded by a notification test.
-fn bind_download_signers(db: &Connection, (dir, server): (&Path, &str)) {
+fn bind_download_signers(db: &Store, (dir, server): (&Path, &str)) {
     let eid = db
-        .query_one("SELECT eid FROM card", [], |row| row.get(0))
+        .query_one(card_records::CARD_EID, [], |row| row.get(0))
         .unwrap();
     let identity = identity::Identity::load(dir, server.into(), &eid, None).unwrap();
     let signer = identity.signers.primary().id();
     db.execute(
-        "INSERT INTO profile_signers(iccid,ci,v3) SELECT iccid,?,? FROM profiles",
-        params![signer.ci, signer.v3],
+        profile_records::INSERT_PROFILE_SIGNERS_BY_ICCID_CI_V3,
+        fields![signer.ci, signer.v3],
     )
     .unwrap();
 }
@@ -240,9 +249,8 @@ fn switch(host: &mut Host, instruction: u16, aid: &[u8], refresh: bool) -> Vec<u
 }
 
 fn host_with_test_identity(path: &Path) -> Host {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/references/gsma/sgp26-test-identity");
-    Host::open(path, Some((&directory, "localhost:18443"))).unwrap()
+    let directory = Path::new("../../docs/references/gsma/sgp26-test-identity");
+    Host::open(path, Some((directory, "localhost:18443"))).unwrap()
 }
 
 fn command(host: &mut Host, tag: u16, fields: &[u8]) -> Vec<u8> {
@@ -270,10 +278,10 @@ fn chained_command(host: &mut Host, tag: u16, criteria: &[u8]) -> Vec<u8> {
 }
 
 // A storage failure retires the live card. Open a fresh host for each fault.
-fn reject_sms_write(path: &Path, trigger: &str, apdu: &[u8]) {
+fn reject_sms_write(path: &Path, trigger: crate::storage::testing::Fault, apdu: &[u8]) {
     let mut host = Host::open(path, None).unwrap();
     assert_eq!(host.power_on(), vesta_card::ATR);
-    host.db.execute_batch(trigger).unwrap();
+    host.db.fail_write(trigger);
     assert_eq!(host.transmit(apdu), [0x65, 0x81]);
 }
 

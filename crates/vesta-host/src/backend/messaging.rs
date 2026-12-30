@@ -1,6 +1,7 @@
-use super::{sql, Backend};
+use super::{map_storage_error, Backend};
+use crate::storage::access::messaging as message_records;
+use crate::storage::fields;
 use crate::storage::schema::expect_one;
-use rusqlite::params;
 use vesta_card::{Result, Sw};
 
 impl vesta_card::MessagingBackend for Backend<'_> {
@@ -128,12 +129,11 @@ impl vesta_card::MessagingBackend for Backend<'_> {
         let stored = self
             .db
             .execute(
-                "INSERT INTO cat_cdma_sms(iccid,aid,envelope,tpdu) VALUES(?1,?2,?3,?4)
-             ON CONFLICT(iccid,aid,envelope) DO UPDATE SET tpdu=excluded.tpdu",
-                params![iccid, aid, kind as u8, tpdu],
+                message_records::SAVE_CAT_CDMA_SMS,
+                fields![iccid, aid, kind as u8, tpdu],
             )
             .and_then(expect_one);
-        self.storage_result(sql(stored))?;
+        self.storage_result(map_storage_error(stored))?;
         Ok(vesta_profile::PostedEnvelope {
             success: true,
             data: Vec::new(),
@@ -250,10 +250,9 @@ impl vesta_card::MessagingBackend for Backend<'_> {
     ) -> Result<()> {
         // Bounded native receiver for simulation: retain the latest complete
         // page per USIM. Host::exchange commits delivery before returning 9000.
-        let result = sql(self.db.execute(
-            "INSERT INTO cat_cell_broadcast(iccid,aid,page) VALUES(?1,?2,?3)
-             ON CONFLICT(iccid,aid) DO UPDATE SET page=excluded.page",
-            params![iccid.as_slice(), aid, page.as_slice()],
+        let result = map_storage_error(self.db.execute(
+            message_records::SAVE_CAT_CELL_BROADCAST,
+            fields![iccid.as_slice(), aid, page.as_slice()],
         ));
         self.storage_result(result).map(|_| ())
     }

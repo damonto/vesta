@@ -2,22 +2,12 @@
 //! remaining session attempts in the same transaction as accepted card APDUs.
 use super::{query_id, Transport};
 use crate::der;
+use crate::storage::access::registry as registry_records;
 use crate::storage::schema;
 
-use rusqlite::{params, Connection};
+use crate::storage::{fields, Store};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use vesta_card::{Card, Result, Scp81Checkpoint, Sw};
-
-pub(crate) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS scp81_sessions(
-    port INTEGER NOT NULL, position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 8),
-    iccid BLOB NOT NULL REFERENCES profiles(iccid) ON DELETE CASCADE,
-    domain BLOB NOT NULL CHECK(length(domain) BETWEEN 5 AND 16),
-    tar BLOB NOT NULL CHECK(length(tar)=3),
-    attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 65535),
-    addresses BLOB NOT NULL, client BLOB NOT NULL,
-    parked INTEGER NOT NULL CHECK(parked IN (0,1)),
-    PRIMARY KEY(port,position)) WITHOUT ROWID";
 
 fn addresses(ips: &[IpAddr]) -> Vec<u8> {
     let mut encoded = Vec::new();
@@ -43,15 +33,16 @@ fn decode_addresses(mut data: &[u8]) -> Result<Vec<IpAddr>> {
     Ok(result)
 }
 
-pub(crate) fn clear(db: &Connection, port: u8) -> rusqlite::Result<()> {
-    schema::DeleteRows::prepare(db, "scp81_sessions WHERE port=?")?.execute(params![port])
+pub(crate) fn clear(db: &Store, port: u8) -> crate::storage::Result<()> {
+    db.execute(registry_records::REMOVE_SCP81_SESSIONS, fields![port])
+        .map(drop)
 }
 
 pub(crate) fn save(
-    db: &Connection,
+    db: &Store,
     card: &Card,
     previous: &[Scp81Checkpoint],
-) -> rusqlite::Result<()> {
+) -> crate::storage::Result<()> {
     let jobs = card.scp81_checkpoints();
     if previous == jobs {
         return Ok(());
@@ -61,8 +52,8 @@ pub(crate) fn save(
     for (i, job) in jobs.iter().enumerate() {
         schema::execute_one(
             db,
-            "INSERT INTO scp81_sessions VALUES(?,?,?,?,?,?,?,?,0)",
-            params![
+            registry_records::INSERT_SCP81_SESSIONS,
+            fields![
                 port,
                 i,
                 job.iccid,
@@ -77,29 +68,22 @@ pub(crate) fn save(
     Ok(())
 }
 
-pub(crate) fn park(db: &Connection, port: u8) -> rusqlite::Result<()> {
-    db.execute(
-        "UPDATE scp81_sessions SET parked=1 WHERE port=? AND parked=0",
-        [port],
-    )?;
-    let live: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM scp81_sessions WHERE port=? AND parked=0)",
-        [port],
-        |r| r.get(0),
-    )?;
+pub(crate) fn park(db: &Store, port: u8) -> crate::storage::Result<()> {
+    db.execute(registry_records::SET_SCP81_SESSIONS_PARKED, [port])?;
+    let live: bool = db.query_row(registry_records::HAS_SCP81_SESSIONS, [port], |r| r.get(0))?;
     if live {
-        return Err(rusqlite::Error::StatementChangedRows(0));
+        return Err("card record change failed".into());
     }
     Ok(())
 }
 
-pub(crate) fn restore(db: &Connection, card: &mut Card) -> Result<()> {
+pub(crate) fn restore(db: &Store, card: &mut Card) -> Result<()> {
     let store = |_| Sw(0x6581);
     let port = card.current_port();
-    let mut stmt = db.prepare("SELECT iccid,domain,tar,attempts,addresses,client FROM scp81_sessions WHERE port=? AND parked=1 ORDER BY position").map_err(store)?;
-    let mut rows = stmt.query([port]).map_err(store)?;
+    let stmt = db.request(registry_records::READ_SCP81_SESSIONS);
+    let rows = stmt.query([port]).map_err(store)?;
     let mut count = 0;
-    while let Some(row) = rows.next().map_err(store)? {
+    for row in rows {
         let address_blob: Vec<u8> = row.get(4).map_err(store)?;
         let job = Scp81Checkpoint {
             iccid: row.get(0).map_err(store)?,
@@ -115,12 +99,11 @@ pub(crate) fn restore(db: &Connection, card: &mut Card) -> Result<()> {
         }
         count += 1;
     }
-    drop(rows);
-    drop(stmt);
+
     if count != 0
         && db
             .execute(
-                "DELETE FROM scp81_sessions WHERE port=? AND parked=1",
+                registry_records::REMOVE_SCP81_SESSIONS_BY_PORT_PARKED,
                 [port],
             )
             .map_err(store)?

@@ -5,9 +5,10 @@ use super::{
 use crate::cli::{parse_hex_octets, parse_iccid};
 use crate::crypto::sha256;
 use crate::runtime::Host;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::{fields, OptionalRecord, Store};
 use crate::{aka::csim::installed_csim, Error};
 use crypto_bigint::{NonZero, U1024, U2048, U384};
-use rusqlite::{params, Connection, OptionalExtension};
 use sha1::{Digest, Sha1};
 use std::{fs::File, io::Read, path::Path};
 
@@ -19,7 +20,7 @@ pub(crate) fn provision_password(
 ) -> std::result::Result<(), Error> {
     let iccid = parse_iccid(digits)?;
     let aid = parse_hex_octets(aid)?;
-    let mut host = Host::open(db, None)?;
+    let host = Host::open(db, None)?;
     installed_csim(&host, &iccid, &aid)?;
     let mut password = Zeroizing::new(Vec::with_capacity(17));
     File::open(input)?.take(17).read_to_end(&mut password)?;
@@ -28,8 +29,8 @@ pub(crate) fn provision_password(
     }
     let tx = host.db.transaction()?;
     tx.query_row(
-        "INSERT INTO csim_otasp_password(iccid,aid,password) VALUES(?,?,?) RETURNING 1",
-        params![iccid, aid, password.as_slice()],
+        credential_records::INSERT_CSIM_OTASP_PASSWORD,
+        fields![iccid, aid, password.as_slice()],
         |_| Ok(()),
     )?;
     tx.commit()?;
@@ -37,15 +38,15 @@ pub(crate) fn provision_password(
 }
 
 pub(crate) fn start_enhanced(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     aid: &[u8],
     root: Root,
 ) -> Result<Box<dyn CsimRootKeyAgreement>> {
     let password = db
         .query_row(
-            "SELECT password FROM csim_otasp_password WHERE iccid=? AND aid=?",
-            params![iccid, aid],
+            credential_records::CSIM_OTASP_PASSWORD_PASSWORD,
+            fields![iccid, aid],
             |r| r.get::<_, [u8; 16]>(0).map(Zeroizing::new),
         )
         .optional()

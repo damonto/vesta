@@ -1,17 +1,18 @@
 use super::{Authenticated, PreparedDownload, Session};
 use crate::crypto::{certificate::X509, ec::PrivateKey};
+use crate::storage::access::profiles as profile_records;
+use crate::storage::Store;
 use crate::{
-    backend::{sql, Backend},
+    backend::{map_storage_error, Backend},
     identity::{crypto, ephemeral, verify, CardSigner, Identity, Server},
 };
-use rusqlite::Connection;
 use std::sync::Arc;
 use vesta_card::Result;
 use vesta_rsp::provisioning::protocol_error;
 
 struct LinuxAuth<'a> {
     id: &'a Identity,
-    db: &'a Connection,
+    db: &'a Store,
 }
 impl vesta_rsp::authentication::AuthenticationPlatform for LinuxAuth<'_> {
     type Server = Server;
@@ -34,7 +35,7 @@ impl vesta_rsp::authentication::AuthenticationPlatform for LinuxAuth<'_> {
         self.id.signers.select(legacy, v3).cloned()
     }
     fn check_crls(&self, peer: &Server, list: &[u8]) -> Result<Option<u32>> {
-        sql(crate::crl::check(
+        map_storage_error(crate::crl::check(
             self.db,
             &peer.issuers(),
             &peer.auth,
@@ -42,11 +43,10 @@ impl vesta_rsp::authentication::AuthenticationPlatform for LinuxAuth<'_> {
         ))
     }
     fn contains(&self, iccid: &[u8]) -> Result<bool> {
-        sql(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM profiles WHERE iccid=?)",
-            [iccid],
-            |row| row.get(0),
-        ))
+        map_storage_error(
+            self.db
+                .query_row(profile_records::HAS_PROFILES, [iccid], |row| row.get(0)),
+        )
     }
     fn sign(&self, signer: &Self::Signer, input: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
         let sig = signer.sign(input)?;

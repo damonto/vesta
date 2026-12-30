@@ -104,6 +104,7 @@ impl ServerChain {
 mod tests {
     use super::*;
     use crate::cli::parse_eid;
+    use crate::storage::access::card as card_records;
     use crate::{crl, identity::AuthenticationCertificateError};
     use std::fs;
 
@@ -139,9 +140,9 @@ mod tests {
         assert!(peer
             .binding_certificate(&peer.binding().unwrap().to_der().unwrap())
             .is_ok());
-        let db = rusqlite::Connection::open_in_memory().unwrap();
-        db.execute_batch(crl::CLOCK_SCHEMA).unwrap();
-        db.execute("UPDATE rsp_clock SET lower_time=0", []).unwrap();
+        let db = crate::storage::Store::in_memory().unwrap();
+        db.execute(card_records::INSERT_RSP_CLOCK, []).unwrap();
+        db.execute(card_records::CLEAR_CLOCK_FLOOR, []).unwrap();
         let crls = |names: &[&str]| {
             names
                 .iter()
@@ -152,7 +153,7 @@ mod tests {
             |names: &[&str]| crl::check(&db, &peer.issuers(), &peer.auth, &crls(names)).unwrap();
         assert_eq!(check(&["root", "ci-subca", "dp"]), None);
         let time: i64 = db
-            .query_row("SELECT lower_time FROM rsp_clock", [], |r| r.get(0))
+            .query_row(card_records::RSP_CLOCK_LOWER_TIME_BY_ALL, [], |r| r.get(0))
             .unwrap();
         assert_eq!(time, 1769904000); // CI SubCA, 2026-02-01; DP SubCA issued its CRL a month later.
         assert_eq!(check(&["root", "dp"]), Some(9));

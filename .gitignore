@@ -3,7 +3,7 @@
 __pycache__/
 *.pyc
 .tmp
-.vesta-repro
+.vesta-*
 
 # Unnecessary files
 docs/design/audits

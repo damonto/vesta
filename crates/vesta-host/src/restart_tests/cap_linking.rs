@@ -1,4 +1,7 @@
 use super::*;
+use crate::storage::access::registry as registry_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 const OBJECT_CALL_PACKAGES: [&[u8]; 3] = [
     include_bytes!(
@@ -328,11 +331,7 @@ fn mutable_library_array_rolls_back_failed_writes_and_reopens() {
     drop(host);
     let mut host = open();
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_array BEFORE INSERT ON package_static_fields
-         BEGIN SELECT RAISE(ABORT,'simulated storage failure'); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "package_static_fields"));
     assert_eq!(host.transmit(&hex("8040090102")), hex("6581"));
     drop(host);
     let mut host = open();
@@ -366,7 +365,7 @@ fn database_with_dynamic_packages(name: &str, packages: &[&[u8]]) -> std::path::
         enabled: true,
     })
     .unwrap();
-    let mut db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     let tx = db.transaction().unwrap();
     crate::storage::sync(&card, &tx, &crate::storage::enabled_profiles(&card), None).unwrap();
     tx.commit().unwrap();
@@ -644,7 +643,7 @@ fn dynamic_external_object_signatures_survive_journal_replay() {
     let mut host = open_ota_terminal(&path, None);
     let records: u32 = host
         .db
-        .query_row("SELECT count(*) FROM gp_records", [], |row| row.get(0))
+        .query_row(registry_records::COUNT_GP_RECORDS, [], |row| row.get(0))
         .unwrap();
     assert_eq!(records, 4);
     assert_eq!(host.transmit(&hex("00a4040c07f0564553c30101")), hex("9000"));
@@ -660,7 +659,7 @@ fn dynamic_external_static_library_call_survives_journal_replay() {
     let mut host = open_ota_terminal(&path, None);
     let records: u32 = host
         .db
-        .query_row("SELECT count(*) FROM gp_records", [], |row| row.get(0))
+        .query_row(registry_records::COUNT_GP_RECORDS, [], |row| row.get(0))
         .unwrap();
     assert_eq!(records, 4);
     assert_eq!(host.transmit(&hex("00a4040c07f0564553ec0101")), hex("9000"));
@@ -670,7 +669,7 @@ fn dynamic_external_static_library_call_survives_journal_replay() {
 }
 
 #[test]
-fn indirect_library_array_and_optional_inventory_survive_sqlite_reopen() {
+fn indirect_library_array_and_optional_inventory_survive_redb_reopen() {
     let base = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.5-v3.der");
     let (prefix, end) = base.split_at(base.len() - 10);
     let mut upp = prefix.to_vec();
@@ -773,7 +772,7 @@ fn library_typed_fields_preserve_optional_packages_on_reopen() {
 }
 
 #[test]
-fn imported_exception_and_platform_exception_dispatch_after_sqlite_reopen() {
+fn imported_exception_and_platform_exception_dispatch_after_redb_reopen() {
     let base = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.5-v3.der");
     let (prefix, end) = base.split_at(base.len() - 10);
     let mut upp = prefix.to_vec();
@@ -950,7 +949,7 @@ fn dynamic_toolkit_exception_survives_journal_replay() {
 }
 
 #[test]
-fn toolkit_exception_reasons_survive_sqlite_reopen() {
+fn toolkit_exception_reasons_survive_redb_reopen() {
     let base = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.5-v3.der");
     let (prefix, end) = base.split_at(base.len() - 10);
     let mut upp = prefix.to_vec();
@@ -1029,7 +1028,7 @@ fn short_group_swap_replays_without_an_int_declaration() {
 }
 
 #[test]
-fn shared_ordinary_object_survives_sqlite_reopen() {
+fn shared_ordinary_object_survives_redb_reopen() {
     let base = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.5-v3.der");
     let (prefix, end) = base.split_at(base.len() - 10);
     let mut upp = prefix.to_vec();
@@ -1144,7 +1143,7 @@ fn scalar_library_fields_reopen_with_and_without_a_client() {
             let words: Vec<u8> = host
                 .db
                 .query_row(
-                    "SELECT fields FROM package_static_fields WHERE aid=?",
+                    registry_records::PACKAGE_STATIC_FIELDS_FIELDS_BY_AID,
                     [&library],
                     |r| r.get(0),
                 )
@@ -1170,7 +1169,10 @@ fn scalar_library_fields_reopen_with_and_without_a_client() {
                 assert_eq!(host.transmit(&hex("8040000006")), hex("1237010303059000"));
             }
             host.db
-                .execute("DELETE FROM package_static_fields WHERE aid=?", [&library])
+                .execute(
+                    registry_records::REMOVE_PACKAGE_STATIC_FIELDS_BY_AID,
+                    [&library],
+                )
                 .unwrap();
             drop(host);
             assert!(Host::open(&path, None).is_err());

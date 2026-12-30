@@ -12,8 +12,11 @@ use std::{
 #[derive(Args)]
 #[command(group(ArgGroup::new("peer").requires("identity_dir").args(["smdp_address", "trusted_ci"])))]
 pub(super) struct Serve {
-    /// SQLite card database to open.
+    /// redb card database to open.
     db: PathBuf,
+    #[cfg(feature = "fixture-tools")]
+    #[arg(long, value_enum, hide = true)]
+    fixture_write_fault: Option<crate::storage::fixture_tools::WriteFault>,
     /// Bind the USB/IP reader (for example 127.0.0.1:3240).
     #[arg(long, value_name = "LOOPBACK:PORT", help_heading = "Reader")]
     #[cfg_attr(
@@ -119,6 +122,10 @@ impl Serve {
                 token,
             });
         let mut host = Host::open_configured(&self.db, identity, vesta_card::RSP_V3)?;
+        #[cfg(feature = "fixture-tools")]
+        {
+            host.db.fixture_fault = self.fixture_write_fault;
+        }
         host.card.managed_firmware = managed_firmware()?;
         if let Some(path) = &self.ecat_endpoint {
             ecat::bind(&mut host.card, path)?;

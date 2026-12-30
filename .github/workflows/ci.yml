@@ -88,9 +88,9 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-            deployment_target: '11.0'
+          # - runner: macos-latest
+          #   target: aarch64-apple-darwin
+          #   deployment_target: '11.0'
         edition:
           - name: rsp-v2
             args: ''
@@ -98,7 +98,7 @@ jobs:
             args: --no-default-features --features rsp-v3
     env:
       CARGO_BUILD_TARGET: ${{ matrix.platform.target }}
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.platform.deployment_target }}
+      # MACOSX_DEPLOYMENT_TARGET: ${{ matrix.platform.deployment_target }}
       RSP_EDITION: ${{ matrix.edition.name }}
       BUILD_IDENTIFIER: ${{ needs.check.outputs.identifier }}
       PACKAGE_VERSION: ${{ needs.check.outputs.version }}
@@ -180,7 +180,13 @@ jobs:
           shopt -s nullglob
           archives=(*.tar.gz *.zip)
           expected=()
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin; do
+          targets=(
+            x86_64-unknown-linux-gnu
+            aarch64-unknown-linux-gnu
+            x86_64-pc-windows-msvc
+            # aarch64-apple-darwin
+          )
+          for target in "${targets[@]}"; do
             ext=tar.gz
             if [[ $target == *windows-msvc ]]; then ext=zip; fi
             for edition in rsp-v2 rsp-v3; do

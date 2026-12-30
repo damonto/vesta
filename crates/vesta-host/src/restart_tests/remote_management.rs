@@ -1,4 +1,9 @@
 use super::*;
+use crate::storage::access::card as card_records;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::access::registry as registry_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 #[test]
 #[ignore = "requires the controlled RAM-only order from prepare-lab.py"]
@@ -23,7 +28,9 @@ fn ram_without_rfm_accepts_broadcast_and_sms_record_after_reopen() {
     assert_eq!(host.transmit(&broadcast), hex("9000"));
     let counter = |host: &Host| -> u64 {
         host.db
-            .query_row("SELECT value FROM scp80_counters", [], |r| r.get(0))
+            .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_ALL, [], |r| {
+                r.get(0)
+            })
             .unwrap()
     };
     assert_eq!(counter(&host), 4);
@@ -109,7 +116,9 @@ fn ram_early_sms_runs_the_tail_only_after_final_delivery() {
         assert_eq!(state(&host), Some(expected));
         let counter: u64 = host
             .db
-            .query_row("SELECT value FROM scp80_counters", [], |r| r.get(0))
+            .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_ALL, [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(counter, 4);
         drop(host);
@@ -181,7 +190,9 @@ fn direct_ram_tail_waits_for_receipt_delivery_across_t0_and_t1() {
         assert_eq!(state(&host), Some(if interrupted { 3 } else { 0x83 }));
         let counter: u64 = host
             .db
-            .query_row("SELECT value FROM scp80_counters", [], |r| r.get(0))
+            .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_ALL, [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(counter, 4);
         drop(host);
@@ -202,11 +213,7 @@ fn rfm_transfer_rolls_back_its_owner_and_ota_counter_on_interrupted_commit() {
     host.power_on();
     let before = host.card.free_nvm_bytes;
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER interrupt_rfm BEFORE INSERT ON gp_records
-        WHEN substr(NEW.fields,1,1)=x'aa' BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "gp_records").prefix("fields", &[170u8]));
     assert_eq!(host.transmit(&envelope), hex("6581"));
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
@@ -237,12 +244,7 @@ fn ram_lock_and_counter_roll_back_together_when_registry_write_fails() {
     ));
     let mut host = Host::open(&path, None).unwrap();
     host.power_on();
-    host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_registry BEFORE INSERT ON gp_records
-        BEGIN SELECT RAISE(ABORT,'simulated registry write failure'); END;",
-        )
-        .unwrap();
+    host.db.fail_write(Fault::new(Write::Insert, "gp_records"));
     assert_eq!(host.transmit(&envelope), hex("6581"));
     drop(host);
 
@@ -259,7 +261,7 @@ fn ram_lock_and_counter_roll_back_together_when_registry_write_fails() {
     assert_eq!(state(&host), Some(3));
     let counters: usize = host
         .db
-        .query_row("SELECT count(*) FROM scp80_counters", [], |r| r.get(0))
+        .query_row(registry_records::COUNT_SCP80_COUNTERS, [], |r| r.get(0))
         .unwrap();
     assert_eq!(counters, 0);
     let receipt = host.transmit(&envelope);
@@ -270,7 +272,9 @@ fn ram_lock_and_counter_roll_back_together_when_registry_write_fails() {
     assert_eq!(state(&host), Some(0x83));
     let counter: u64 = host
         .db
-        .query_row("SELECT value FROM scp80_counters", [], |r| r.get(0))
+        .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_ALL, [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(counter, 4);
     drop(host);
@@ -337,18 +341,13 @@ fn multipart_rfm_keeps_routing_across_reopen() {
     );
     assert_eq!(
         host.db
-            .query_row("SELECT value FROM scp80_counters", [], |r| r
+            .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_ALL, [], |r| r
                 .get::<_, u64>(0))
             .unwrap(),
         9
     );
     for table in ["cat_sms_parts", "cat_sms_assembled", "cat_sms_pp"] {
-        let count = host
-            .db
-            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
-                r.get::<_, u64>(0)
-            })
-            .unwrap();
+        let count = host.db.record_count(table);
         assert_eq!(count, 0, "{table}");
     }
     drop(host);
@@ -386,7 +385,7 @@ fn rfm_replay_state_preserves_mep_mode_and_profile_port() {
         assert_ne!(replay, receipt);
         assert_eq!(
             host.db
-                .query_row("SELECT value FROM scp80_counters", [], |r| r
+                .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_ALL, [], |r| r
                     .get::<_, u64>(0))
                 .unwrap(),
             4
@@ -408,11 +407,7 @@ fn rfm_counter_and_file_commit_together_after_reopen() {
     };
     let mut host = open();
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_write BEFORE INSERT ON profile_files
-        WHEN NEW.fid=0x2f71 BEGIN SELECT RAISE(ABORT,'test'); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "profile_files").field("fid", 0x2f71));
     assert_eq!(host.transmit(&request), hex("6581"));
     drop(host);
     let mut host = open();
@@ -425,7 +420,7 @@ fn rfm_counter_and_file_commit_together_after_reopen() {
     };
     let count = |host: &Host| {
         host.db
-            .query_row("SELECT count(*) FROM scp80_counters", [], |r| {
+            .query_row(registry_records::COUNT_SCP80_COUNTERS, [], |r| {
                 r.get::<_, u32>(0)
             })
             .unwrap()
@@ -459,12 +454,7 @@ fn rfm_pin_retry_and_replay_counter_commit_together() {
     let query = hex("0020000a");
     let mut host = open();
     assert_eq!(host.transmit(&query), hex("63ca"));
-    host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_pin BEFORE UPDATE ON pin_state
-         BEGIN SELECT RAISE(ABORT,'test'); END",
-        )
-        .unwrap();
+    host.db.fail_write(Fault::new(Write::Update, "pin_state"));
     assert_eq!(host.transmit(&request), hex("6581"));
     drop(host);
 
@@ -487,14 +477,15 @@ fn reopen_rejects_rfm_referencing_an_absent_adf() {
     let path = std::env::temp_dir().join(format!("vesta-rfm-absent-adf-{}.db", std::process::id()));
     let mut upp = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     // Make the RFM refer to an absent ADF without changing its DER framing.
     let link = hex("30188010a0000003431002f310ffff89020000ff");
     let offset = upp.windows(link.len()).position(|v| v == link).unwrap();
     upp[offset + 4] = 0xfe;
     assert!(profile_image(&upp).is_err());
-    db.execute("UPDATE profiles SET upp=?", [&upp]).unwrap();
+    db.execute(profile_records::SET_PROFILES_UPP, [&upp])
+        .unwrap();
     drop(db);
     assert!(Host::open(&path, None).is_err());
     std::fs::remove_file(path).unwrap();
@@ -502,8 +493,9 @@ fn reopen_rejects_rfm_referencing_an_absent_adf() {
 
 #[test]
 fn remote_file_watches_survive_reopen_before_any_ota_message() {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let fixture = std::process::Command::new("unzip")
         .arg("-p")
         .arg(archive)
@@ -519,7 +511,7 @@ fn remote_file_watches_survive_reopen_before_any_ota_message() {
     package.extend(end);
     let path = std::env::temp_dir().join(format!("vesta-remote-watch-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let open = || {
@@ -546,7 +538,7 @@ fn authenticated_sms_record_commits_only_supported_rfm_and_preserves_tpdu() {
     let package = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-OTA-RFM.der")).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-ota-record-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let open_sms = || {
@@ -580,7 +572,7 @@ fn authenticated_sms_record_commits_only_supported_rfm_and_preserves_tpdu() {
         );
         assert_eq!(
             host.db
-                .query_row("SELECT max(value) FROM scp80_counters", [], |row| row
+                .query_row(registry_records::MAX_SCP80_COUNTERS, [], |row| row
                     .get::<_, Option<u64>>(0))
                 .unwrap(),
             counter
@@ -611,11 +603,7 @@ fn authenticated_sms_record_commits_only_supported_rfm_and_preserves_tpdu() {
     let first_header = [7, 0, 3, 1, 2, 1, 0x70, 0];
     let previous = host.transmit(&hex("00b20104b0"));
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_sms_write BEFORE INSERT ON profile_files
-         WHEN NEW.fid=0x6f3c BEGIN SELECT RAISE(ABORT,'test'); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "profile_files").field("fid", 0x6f3c));
     assert_eq!(host.transmit(&update(&first_header, first)), hex("6581"));
     drop(host);
     let mut host = open_sms();
@@ -653,9 +641,7 @@ fn durable_rfm_ber_chain_survives_restart_and_rolls_back_with_the_packet_counter
     let get = hex("80cb0080018100");
     let mut host = open();
     // A skipped checkpoint write must roll back the packet counter too.
-    host.db.execute_batch(
-        "CREATE TEMP TRIGGER skip_start BEFORE INSERT ON rfm_chains BEGIN SELECT RAISE(IGNORE); END",
-    ).unwrap();
+    host.db.fail_write(Fault::new(Write::Insert, "rfm_chains"));
     assert_eq!(host.transmit(&first), hex("6581"));
     drop(host);
     let mut host = open();
@@ -665,9 +651,7 @@ fn durable_rfm_ber_chain_survives_restart_and_rolls_back_with_the_packet_counter
     let mut host = open();
     assert_eq!(host.transmit(&select), hex("9000"));
     assert_eq!(host.transmit(&get), hex("6985"));
-    host.db.execute_batch(
-        "CREATE TEMP TRIGGER reject_close BEFORE DELETE ON rfm_chains BEGIN SELECT RAISE(IGNORE); END",
-    ).unwrap();
+    host.db.fail_write(Fault::new(Write::Delete, "rfm_chains"));
     assert_eq!(host.transmit(&last), hex("6581"));
     drop(host);
 
@@ -680,8 +664,7 @@ fn durable_rfm_ber_chain_survives_restart_and_rolls_back_with_the_packet_counter
     let mut host = open();
     assert_eq!(
         host.db
-            .query_row("SELECT count(*) FROM rfm_chains", [], |r| r
-                .get::<_, usize>(0))
+            .query_row(card_records::COUNT_RFM_CHAINS, [], |r| r.get::<_, usize>(0))
             .unwrap(),
         0
     );
@@ -692,7 +675,7 @@ fn durable_rfm_ber_chain_survives_restart_and_rolls_back_with_the_packet_counter
 }
 
 #[test]
-fn es6_profile_names_survive_sqlite_rollback_and_reopen() {
+fn es6_profile_names_survive_redb_rollback_and_reopen() {
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.15-v2.der");
     let path = database_with_upp("es6-profile-names", upp, None);
     let open = || {
@@ -714,16 +697,10 @@ fn es6_profile_names_survive_sqlite_rollback_and_reopen() {
     let mut host = open();
     let original = query(&mut host);
     let empty = [0x91, 0, 0x92, 0];
-    host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_names AFTER UPDATE OF name ON profiles
-             BEGIN INSERT INTO subscriptions(iccid,event,address) VALUES(x'00',0,'test.example'); END;
-             PRAGMA defer_foreign_keys=ON;",
-        )
-        .unwrap();
+    host.db.fail_next_commit();
     let error = update(&mut host, &empty).unwrap_err();
     assert!(
-        error.to_string().contains("FOREIGN KEY constraint failed"),
+        error.to_string().contains("injected card commit failure"),
         "{error}"
     );
     drop(host);
@@ -765,11 +742,7 @@ fn ram_metadata_and_counter_commit_or_roll_back_together() {
     host.power_on();
     let original = host.card.profiles()[0].name.clone();
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_name BEFORE UPDATE OF name ON profiles
-        BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Update, "profiles").changed("name"));
     assert_eq!(host.transmit(&envelope), hex("6581"));
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
@@ -777,7 +750,7 @@ fn ram_metadata_and_counter_commit_or_roll_back_together() {
     assert_eq!(host.card.profiles()[0].name, original);
     let counter = |host: &Host| {
         host.db
-            .query_row("SELECT max(value) FROM scp80_counters", [], |r| {
+            .query_row(registry_records::MAX_SCP80_COUNTERS, [], |r| {
                 r.get::<_, Option<u64>>(0)
             })
             .unwrap()

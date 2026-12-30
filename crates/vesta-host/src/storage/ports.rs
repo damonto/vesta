@@ -1,15 +1,18 @@
-//! SQLite switch and termination markers, restored before the card is powered.
+//! redb switch and termination markers, restored before the card is powered.
 use super::{rpm_switch, schema};
+use crate::storage::access::card as card_records;
+use crate::storage::access::messaging as message_records;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::{fields, Store};
 use crate::{identity::Identity, rsp, scp::scp81, Error};
-use rusqlite::{params, Connection};
 use vesta_card::{lsi::MepMode, Card, PortState};
 
-pub(crate) fn layout(db: &Connection) -> Result<(u8, MepMode), Error> {
+pub(crate) fn layout(db: &Store) -> Result<(u8, MepMode), Error> {
     let (highest_port, count): (u8, u8) = db
-        .prepare_cached("SELECT max(port),count(*) FROM card_ports")?
+        .request(card_records::READ_CARD_PORTS)
         .query_one([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let mode = db
-        .prepare_cached("SELECT mep_mode FROM card")?
+        .request(card_records::CARD_MEP_MODE)
         .query_one([], |row| row.get::<_, Option<u8>>(0))?;
     let mode = match (mode, highest_port) {
         (None, 0) => MepMode::B,
@@ -24,12 +27,18 @@ pub(crate) fn layout(db: &Connection) -> Result<(u8, MepMode), Error> {
     Ok((highest_port, mode))
 }
 
-pub(crate) fn restore(db: &Connection, card: &mut Card, highest_port: u8) -> Result<(), Error> {
+pub(crate) fn restore(db: &Store, card: &mut Card, highest_port: u8) -> Result<(), Error> {
     for port in 0..=highest_port {
-        let (prior, target, enable, terminated) = db.prepare_cached("SELECT prior_operational,pending_iccid,pending_enable,terminated FROM card_ports WHERE port=?")?.query_row(
-            [port],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<i64>>(2)?, row.get::<_, i64>(3)?)),
-        )?;
+        let (prior, target, enable, terminated) = db
+            .request(card_records::READ_CARD_PORTS_BY_PORT)
+            .query_row([port], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })?;
         let pending = match (target, enable) {
             (None, None) => None,
             (Some(id), Some(0)) => Some((id, false)),
@@ -49,33 +58,26 @@ pub(crate) fn restore(db: &Connection, card: &mut Card, highest_port: u8) -> Res
     Ok(())
 }
 
-fn save(db: &Connection, port: PortState) -> rusqlite::Result<()> {
+fn save(db: &Store, port: PortState) -> crate::storage::Result<()> {
     let pending = port.pending_refresh;
     let pending_id = pending.as_ref().map(|(id, _)| id.as_slice());
     let action = pending.map(|(_, action)| action);
     let prior = port.prior_operational.as_ref().map(|id| id.as_slice());
-    let fields = params![prior, pending_id, action, port.terminated, port.number];
+    let fields = fields![prior, pending_id, action, port.terminated, port.number];
     let matches: bool = db
-        .prepare_cached(
-            "SELECT prior_operational IS ?1 AND pending_iccid IS ?2
-                    AND pending_enable IS ?3 AND terminated=?4 FROM card_ports WHERE port=?5",
-        )?
+        .request(card_records::SAVE_CARD_PORTS)
         .query_row(fields, |row| row.get(0))?;
     if !matches {
-        schema::execute_one(db,
-                "UPDATE card_ports SET prior_operational=?1,pending_iccid=?2,pending_enable=?3,terminated=?4 WHERE port=?5",
-                fields)?;
+        schema::execute_one(db, card_records::SET_CARD_PORTS_PRIOR_OPERATIONAL, fields)?;
     }
     Ok(())
 }
 
-pub(crate) fn restore_file_updates(db: &Connection, card: &mut Card) -> Result<(), Error> {
+pub(crate) fn restore_file_updates(db: &Store, card: &mut Card) -> Result<(), Error> {
     {
-        let mut query = db.prepare(
-            "SELECT port,channel,iccid,aid,path,tag FROM cat_file_updates ORDER BY port,channel",
-        )?;
-        let mut rows = query.query([])?;
-        while let Some(row) = rows.next()? {
+        let query = db.request(message_records::READ_CAT_FILE_UPDATES);
+        let rows = query.query([])?;
+        for row in rows {
             card.select_port(row.get(0)?)
                 .map_err(|_| "invalid port in pending file update")?;
             card.restore_file_update(vesta_card::PendingFileUpdate {
@@ -91,14 +93,14 @@ pub(crate) fn restore_file_updates(db: &Connection, card: &mut Card) -> Result<(
     Ok(())
 }
 
-pub(super) fn save_file_updates(db: &Connection, card: &Card) -> rusqlite::Result<()> {
+pub(super) fn save_file_updates(db: &Store, card: &Card) -> crate::storage::Result<()> {
     for (port, markers) in card.modified_file_updates() {
-        schema::DeleteRows::prepare(db, "cat_file_updates WHERE port=?")?.execute(params![port])?;
+        db.execute(message_records::REMOVE_CAT_FILE_UPDATES, fields![port])?;
         for marker in markers {
             schema::execute_one(
                 db,
-                "INSERT INTO cat_file_updates(port,channel,iccid,aid,path,tag) VALUES(?,?,?,?,?,?)",
-                params![
+                message_records::INSERT_CAT_FILE_UPDATES,
+                fields![
                     port,
                     marker.channel,
                     marker.iccid.as_slice(),
@@ -121,7 +123,7 @@ pub(crate) fn enabled_profiles(card: &Card) -> Vec<(u8, [u8; 10], u8)> {
 
 pub(super) fn sync(
     card: &Card,
-    db: &Connection,
+    db: &Store,
     previously_enabled: &[(u8, [u8; 10], u8)],
     identity: Option<&Identity>,
 ) -> Result<(), Error> {
@@ -142,10 +144,7 @@ pub(super) fn sync(
         }
         scp81::recovery::clear(db, port.number)?;
         // Release assignments before writing replacements in installation order.
-        db.execute(
-            "UPDATE profiles SET esim_port=NULL WHERE esim_port=?",
-            [port.number],
-        )?;
+        db.execute(profile_records::SET_PROFILES_ESIM_PORT, [port.number])?;
         if matches!(old, Some((_, _, 0))) || matches!(new, Some((_, _, 0))) {
             continue;
         }

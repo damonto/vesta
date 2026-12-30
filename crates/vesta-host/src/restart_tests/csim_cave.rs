@@ -1,5 +1,9 @@
-//! CSIM authentication and programming at the APDU and SQLite transaction boundaries.
+//! CSIM authentication and programming at the APDU and redb transaction boundaries.
 use super::*;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::access::profiles as profile_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 use vesta_card::{CsimBackend, CsimKeyAgreement, Sw};
 use zeroize::Zeroizing;
 
@@ -28,25 +32,20 @@ fn failed_bcmcs_promotion_keeps_updated_key_and_public_record() {
     let update = hex("80580100290180031234568101038304000000508208010203040506070855555555555555555555555555555555");
     let retrieve = hex("805800000f01800312345681010382040000001112");
     assert_eq!(host.transmit(&update), [0x90, 0]);
-    host.db.execute_batch("CREATE TEMP TRIGGER refuse_promotion BEFORE INSERT ON profile_files WHEN NEW.fid=0x6f63 BEGIN SELECT RAISE(ABORT,'BAK metadata'); END").unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Insert, "profile_files").field("fid", 0x6f63));
     assert_eq!(host.transmit(&retrieve), [0x65, 0x81]);
     drop(host);
     let mut host = open_card(&path);
     applet_trace(&mut host, "00a4000c026f63 9000\n00b201040b ffffffffffffffffffffff9000\n00a4000c026f64 9000\n00b201040b 03123456010304000000509000");
-    assert_eq!(
-        count(&host.db, "SELECT count(*) FROM csim_bak WHERE fid=0x6f63"),
-        0
-    );
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_BAK), 0);
     // Independent check-csim-bcmcs.py calculations for this BAK and SK_RAND.
     assert_eq!(
         host.transmit(&retrieve),
         hex("851031b7edca185144432ccb86cbf97717ca9000")
     );
     applet_trace(&mut host, "8058030017018003123456810103820400000011840600000000000112 851042894c2483b1c22580a8990baae43a349000\n805804000f01800312345681010386041234567806 8704e1bfe2b19000");
-    assert_eq!(
-        count(&host.db, "SELECT count(*) FROM csim_bak WHERE fid=0x6f63"),
-        1
-    );
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_BAK), 1);
     drop(host);
     std::fs::remove_file(path).unwrap();
 }
@@ -92,9 +91,7 @@ fn bcmcs_keys_follow_record_transactions_and_profile_deletion() {
     drop(host);
 
     let mut host = open_card(&path);
-    host.db.execute_batch(
-        "CREATE TEMP TRIGGER keep_bak BEFORE DELETE ON csim_bak BEGIN SELECT RAISE(IGNORE); END"
-    ).unwrap();
+    host.db.fail_write(Fault::new(Write::Delete, "csim_bak"));
     assert!(host
         .card_transaction(|_, rsp| {
             rsp.set_csim_bak(&iccid, &aid, 0x6f63, &metadata, Some(&[4; 16]))
@@ -152,14 +149,22 @@ fn bcmcs_keys_follow_record_transactions_and_profile_deletion() {
 00dc01040bffffffffffffffffffffff 9000
 00dc01040b0212340101040000002aff 9000",
     );
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_bak"), 0);
+    assert_eq!(
+        count(&host.db, credential_records::COUNT_CSIM_BAK_BY_ALL),
+        0
+    );
     host.card_transaction(|_, rsp| {
         rsp.set_csim_bak(&iccid, &aid, 0x6f63, &metadata, Some(&[5; 16]))
             .unwrap();
     })
     .unwrap();
-    host.db.execute("DELETE FROM profiles", []).unwrap();
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_bak"), 0);
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
+    assert_eq!(
+        count(&host.db, credential_records::COUNT_CSIM_BAK_BY_ALL),
+        0
+    );
     drop(host);
     std::fs::remove_file(path).unwrap();
 }
@@ -171,10 +176,17 @@ fn failed_confirm_keys_preserves_the_previous_uak_and_ef_pair() {
         "008800812123553cbe9637a89d218ae64dae47bf351055f328b43577b9b94a9ffac354dfafb300";
     const UMAC: &str = "805e0000040001020305";
     for (name, trigger) in [
-        ("uak", "BEFORE UPDATE ON csim_uak BEGIN SELECT RAISE(IGNORE); END"),
-        ("ef", "BEFORE INSERT ON profile_files WHEN NEW.fid=0x6f6b BEGIN SELECT RAISE(ABORT,'EF write'); END"),
+        ("uak", Fault::new(Write::Update, "csim_uak")),
+        (
+            "ef",
+            Fault::new(Write::Insert, "profile_files").field("fid", 0x6f6b),
+        ),
     ] {
-        let path = ota_database(&format!("csim-confirm-{name}"), "VESTA-CSIM-ACCESS.der", None);
+        let path = ota_database(
+            &format!("csim-confirm-{name}"),
+            "VESTA-CSIM-ACCESS.der",
+            None,
+        );
         let aid = "a0000003431002f310ffff89020000ff";
         let fields = path.with_extension("bin");
         std::fs::write(&fields, hex("414841475501c020869b8fef7a33bb12a0d02e63")).unwrap();
@@ -191,14 +203,17 @@ fn failed_confirm_keys_preserves_the_previous_uak_and_ef_pair() {
         assert_eq!(auth.len(), 44);
         assert!(auth.ends_with(&[0x90, 0]));
         assert_ne!(&auth[1..33], &previous[..32]);
-        host.db.execute_batch(&format!("CREATE TEMP TRIGGER fail_confirm {trigger}")).unwrap();
+        host.db.fail_write(trigger);
         assert_eq!(host.transmit(&hex("805c0000")), [0x65, 0x81]);
         drop(host);
 
         let mut host = open_card(&path);
         assert_eq!(host.transmit(&hex(UMAC)), hex("01909c1dca9000"));
-        applet_trace(&mut host, "805c0000 6985
-00a4000c026f6b 9000");
+        applet_trace(
+            &mut host,
+            "805c0000 6985
+00a4000c026f6b 9000",
+        );
         assert_eq!(host.transmit(&read), previous);
         drop(host);
         std::fs::remove_file(path).unwrap();
@@ -347,12 +362,12 @@ fn packet_secret_and_number_roll_back_together_on_skipped_writes() {
     };
     let first = "80560003090907222449982ee16102 09009000";
     for trigger in [
-        "CREATE TEMP TRIGGER skip_key BEFORE INSERT ON csim_packet_data BEGIN SELECT RAISE(IGNORE); END",
-        "CREATE TEMP TRIGGER skip_number BEFORE INSERT ON profile_files WHEN NEW.fid=0x6f44 BEGIN SELECT RAISE(IGNORE); END",
+        Fault::new(Write::Insert, "csim_packet_data"),
+        Fault::new(Write::Insert, "profile_files").field("fid", 0x6f44),
     ] {
         stage(&mut host, first);
         assert!(read(&host).is_none());
-        host.db.execute_batch(trigger).unwrap();
+        host.db.fail_write(trigger);
         assert_eq!(host.transmit(&hex("80cc000001")), hex("6581"));
         drop(host);
         host = open();
@@ -368,9 +383,8 @@ fn packet_secret_and_number_roll_back_together_on_skipped_writes() {
 
     let replace = "80560003070905221459b88702 09009000";
     stage(&mut host, replace);
-    host.db.execute_batch(
-        "CREATE TEMP TRIGGER skip_replace BEFORE UPDATE ON csim_packet_data BEGIN SELECT RAISE(IGNORE); END",
-    ).unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Update, "csim_packet_data"));
     assert_eq!(host.transmit(&hex("80cc000001")), hex("6581"));
     drop(host);
     let mut host = open();
@@ -391,7 +405,7 @@ fn challenge(host: &mut Host) {
     assert_eq!(response, hex("34a2b05f9000"));
 }
 
-fn count(db: &Connection, query: &str) -> u32 {
+fn count(db: &Store, query: crate::storage::Operation) -> u32 {
     db.query_row(query, [], |row| row.get(0)).unwrap()
 }
 
@@ -411,11 +425,7 @@ fn otapa_commits_nam_lock_and_directory_number_in_one_transaction() {
     let mut host = open_card(&path);
     applet_trace(&mut host, STAGE);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_mdn BEFORE INSERT ON profile_files
-                           WHEN NEW.fid=0x6f44 BEGIN SELECT RAISE(ABORT, 'interrupt OTAPA'); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "profile_files").field("fid", 0x6f44));
     assert_eq!(host.transmit(&hex("80cc000001")), [0x65, 0x81]);
     drop(host);
 
@@ -466,8 +476,8 @@ fn stage_parameters(host: &mut Host) {
     challenge(host);
     assert_eq!(host.transmit(&hex(DEFER)), [0x90, 0]);
     assert_eq!(host.transmit(&hex(CONFIRM)), [0x90, 0]);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_ssd"), 0);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_a_key"), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_SSD), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_A_KEY), 0);
 }
 
 fn factory_test_database(name: &str) -> std::path::PathBuf {
@@ -508,7 +518,7 @@ fn test_profile_checks_rotated_a_key_before_ssd_update_and_on_reopen() {
     challenge(&mut host);
     assert_eq!(host.transmit(&hex(DEFER)), hex("9834"));
     assert_eq!(host.transmit(&hex("80cc000001")), hex("009000"));
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_a_key"), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_A_KEY), 0);
 
     let allowed = 0xffff_ffffu64.to_be_bytes();
     start_key_exchange(&mut host, allowed);
@@ -524,25 +534,24 @@ fn test_profile_checks_rotated_a_key_before_ssd_update_and_on_reopen() {
     let host = open_card(&path);
     let saved: [u8; 8] = host
         .db
-        .query_row("SELECT a_key FROM csim_a_key", [], |r| r.get(0))
+        .query_row(credential_records::CSIM_A_KEY_A_KEY_BY_ALL, [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(saved, allowed);
     // Older hosts could commit a non-test A-key to an otherwise valid Test Profile.
     host.db
-        .execute("UPDATE csim_a_key SET a_key=?", [A_KEY])
+        .execute(credential_records::SET_CSIM_A_KEY_A_KEY, [A_KEY])
         .unwrap();
     drop(host);
     assert!(
         matches!(Host::open(&path, None), Err(e) if e.to_string().contains("invalid stored Test Profile network key"))
     );
-    let db = Connection::open(&path).unwrap();
-    db.execute("UPDATE csim_a_key SET a_key=?", [allowed])
+    let db = Store::open(&path).unwrap();
+    db.execute(credential_records::SET_CSIM_A_KEY_A_KEY, [allowed])
         .unwrap();
-    db.execute(
-        "INSERT INTO csim_root_key SELECT iccid,aid,? FROM csim_a_key",
-        [[0xa5; 16]],
-    )
-    .unwrap();
+    db.execute(credential_records::INSERT_CSIM_ROOT_KEY, [[0xa5; 16]])
+        .unwrap();
     drop(db);
     assert!(
         matches!(Host::open(&path, None), Err(e) if e.to_string().contains("invalid stored Test Profile network key"))
@@ -561,8 +570,8 @@ fn test_profile_checks_generated_and_preprovisioned_service_keys() {
     let allowed: [u8; 16] = core::array::from_fn(|i| i as u8);
     host.db
         .execute(
-            "INSERT INTO csim_root_key(iccid,owner_aid,root_key) VALUES(?,?,?)",
-            params![
+            credential_records::INSERT_CSIM_ROOT_KEY_BY_ICCID_OWNER_AID_ROOT_KEY,
+            fields![
                 iccid,
                 crate::aka::root_key_owner(profile, &aid).unwrap(),
                 allowed
@@ -570,23 +579,33 @@ fn test_profile_checks_generated_and_preprovisioned_service_keys() {
         )
         .unwrap();
     applet_trace(&mut host, "0020000a083535353535353535 9000\n00a4000c026f36 9000\n00d6000003010106 9000\n00a4000c026f35 9000\n00d600000100 9000\n8050000202e00001 019000\n80cc000001 009000");
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_service_key"), 0);
+    assert_eq!(
+        count(&host.db, credential_records::COUNT_CSIM_SERVICE_KEY),
+        0
+    );
     drop(host);
 
     // Reopening revalidates both independent factory keys and OTASP replacements.
     let invalid = [0xa5u8; 16];
     for (table, insert) in [
-        ("csim_wlan", "INSERT INTO csim_wlan(iccid,aid,k,opc,sqn) VALUES(?,?,?,zeroblob(16),zeroblob(6))"),
-        ("csim_service_key", "INSERT INTO csim_service_key(iccid,aid,service_key,service,wlan_sqn) VALUES(?,?,?,32,zeroblob(6))"),
-        ("csim_ehrpd", "INSERT INTO csim_ehrpd(iccid,aid,root_key) VALUES(?,?,?)"),
+        ("csim_wlan", credential_records::INSERT_CSIM_WLAN),
+        (
+            "csim_service_key",
+            credential_records::INSERT_CSIM_SERVICE_KEY_BY_ICCID_AID_SERVICE_KEY_SERVICE,
+        ),
+        ("csim_ehrpd", credential_records::INSERT_CSIM_EHRPD),
     ] {
-        let db = Connection::open(&path).unwrap();
-        db.execute(insert, params![iccid, aid, invalid]).unwrap();
+        let open_fixture = || Store::open(&path).unwrap();
+        open_fixture()
+            .execute(insert, fields![iccid, aid, invalid])
+            .unwrap();
         assert!(
             matches!(Host::open(&path, None), Err(e) if e.to_string().contains("invalid stored Test Profile network key"))
         );
-        db.execute(&format!("DELETE FROM {table}"), []).unwrap();
-        db.execute(insert, params![iccid, aid, allowed]).unwrap();
+        open_fixture().clear_records(table);
+        open_fixture()
+            .execute(insert, fields![iccid, aid, allowed])
+            .unwrap();
         drop(open_card(&path));
     }
     std::fs::remove_file(path).unwrap();
@@ -639,12 +658,20 @@ fn assigning_service_keys_preserves_port_layout() {
         bind("ims", "a0000000871004ff49ff0589").unwrap();
         let host = Host::open(&path, None).unwrap();
         assert_eq!(
-            count(&host.db, "SELECT esim_port FROM profiles"),
+            count(&host.db, profile_records::PROFILES_ESIM_PORT),
             u32::from(layout.is_some())
         );
-        assert_eq!(count(&host.db, "SELECT count(*) FROM csim_aka_binding"), 2);
-        host.db.execute("DELETE FROM profiles", []).unwrap();
-        assert_eq!(count(&host.db, "SELECT count(*) FROM csim_aka_binding"), 0);
+        assert_eq!(
+            count(&host.db, credential_records::COUNT_CSIM_AKA_BINDING),
+            2
+        );
+        host.db
+            .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+            .unwrap();
+        assert_eq!(
+            count(&host.db, credential_records::COUNT_CSIM_AKA_BINDING),
+            0
+        );
         drop(host);
         std::fs::remove_file(path).unwrap();
     }
@@ -653,13 +680,13 @@ fn assigning_service_keys_preserves_port_layout() {
 #[test]
 #[ignore = "requires the VESTA-CSIM-EHRPD order from prepare-lab.py"]
 fn ehrpd_and_service_roots_are_atomic_on_insert_and_replacement() {
-    use rusqlite::OptionalExtension;
+    use crate::storage::OptionalRecord;
 
     let path = ota_database("ehrpd-rollback", "VESTA-CSIM-EHRPD.der", None);
     let mut host = open_card(&path);
     let read_root = |host: &Host| {
         host.db
-            .query_row("SELECT root_key FROM csim_ehrpd", [], |r| {
+            .query_row(credential_records::CSIM_EHRPD_ROOT_KEY, [], |r| {
                 r.get::<_, [u8; 16]>(0)
             })
             .optional()
@@ -667,23 +694,21 @@ fn ehrpd_and_service_roots_are_atomic_on_insert_and_replacement() {
     };
     // IMS and WLAN are written before the eHRPD upsert in the same transaction.
     for (operation, request, prior_services) in [
-        ("INSERT", "8050000202800001 009000", 0),
-        ("UPDATE", "8050000202200001 009000", 1),
+        (Write::Insert, "8050000202800001 009000", 0),
+        (Write::Update, "8050000202200001 009000", 1),
     ] {
         let previous = read_root(&host);
         stage_3g_exchange_and_number(&mut host, 7);
         applet_trace(&mut host, request);
         applet_trace(&mut host, "0020000a083535353535353535 9000\n00a4000c026f36 9000\n00d600080100 9000\n80cc000001 6a81\n00d600080107 9000");
-        host.db.execute_batch(&format!(
-            "CREATE TEMP TRIGGER skip_ehrpd BEFORE {operation} ON csim_ehrpd BEGIN SELECT RAISE(IGNORE); END"
-        )).unwrap();
+        host.db.fail_write(Fault::new(operation, "csim_ehrpd"));
         applet_trace(&mut host, "80cc000001 6581");
         drop(host);
         host = open_card(&path);
         applet_trace(&mut host, "80cc000001 6985");
         assert!(read_root(&host) == previous);
         assert_eq!(
-            count(&host.db, "SELECT count(*) FROM csim_service_key"),
+            count(&host.db, credential_records::COUNT_CSIM_SERVICE_KEY),
             prior_services
         );
 
@@ -692,12 +717,14 @@ fn ehrpd_and_service_roots_are_atomic_on_insert_and_replacement() {
         applet_trace(&mut host, "80cc000001 009000");
         assert!(read_root(&host) == Some(*root));
         assert_eq!(
-            count(&host.db, "SELECT count(*) FROM csim_service_key"),
+            count(&host.db, credential_records::COUNT_CSIM_SERVICE_KEY),
             prior_services + 1
         );
-        assert_eq!(count(&host.db, "SELECT count(*) FROM csim_root_key"), 0);
+        assert_eq!(count(&host.db, credential_records::COUNT_CSIM_ROOT_KEY), 0);
     }
-    host.db.execute("DELETE FROM profiles", []).unwrap();
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
     assert!(read_root(&host).is_none());
     drop(host);
     std::fs::remove_file(path).unwrap();
@@ -724,11 +751,11 @@ fn enhanced_exchange_requires_its_own_personalized_password() {
     std::fs::write(&input, [0x12; 16]).unwrap();
     assert!(provision("a0000000871002ff49ff0589").is_err());
     assert!(provision("a0000003431002").is_err());
-    let db = Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TRIGGER skip_ms_pw BEFORE INSERT ON csim_otasp_password BEGIN SELECT RAISE(IGNORE); END").unwrap();
+    let db = Store::open(&path).unwrap();
+    db.fail_write_across_reopen(Fault::new(Write::Insert, "csim_otasp_password"));
     assert!(provision(AID).is_err());
-    db.execute_batch("DROP TRIGGER skip_ms_pw").unwrap();
-    assert_eq!(count(&db, "SELECT count(*) FROM csim_otasp_password"), 0);
+    db.clear_fault();
+    assert_eq!(count(&db, credential_records::COUNT_CSIM_OTASP_PASSWORD), 0);
     drop(db);
     provision(AID).unwrap();
     std::fs::write(&input, [0x34; 16]).unwrap();
@@ -736,7 +763,11 @@ fn enhanced_exchange_requires_its_own_personalized_password() {
     let mut host = open_card(&path);
     let stored: [u8; 16] = host
         .db
-        .query_row("SELECT password FROM csim_otasp_password", [], |r| r.get(0))
+        .query_row(
+            credential_records::CSIM_OTASP_PASSWORD_PASSWORD_BY_ALL,
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(stored == [0x12; 16]);
     let iccid = parse_iccid(ICCID).unwrap();
@@ -758,9 +789,11 @@ fn enhanced_exchange_requires_its_own_personalized_password() {
         &mut host,
         "8050000102010000 01009000\n8050000102010200 06009000",
     );
-    host.db.execute("DELETE FROM profiles", []).unwrap();
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
     assert_eq!(
-        count(&host.db, "SELECT count(*) FROM csim_otasp_password"),
+        count(&host.db, credential_records::COUNT_CSIM_OTASP_PASSWORD),
         0
     );
     drop(host);
@@ -780,8 +813,8 @@ fn root_key_rotation_and_nam_edits_commit_together_for_the_mapped_owner() {
     assert!(original_number.ends_with(&[0x90, 0]));
     assert_ne!(original_number, hex("0102003cab9000"));
     for trigger in [
-        "CREATE TEMP TRIGGER skip_root BEFORE INSERT ON csim_root_key BEGIN SELECT RAISE(IGNORE); END",
-        "CREATE TEMP TRIGGER skip_mdn BEFORE INSERT ON profile_files WHEN NEW.fid=0x6f44 BEGIN SELECT RAISE(ABORT, 'interrupt COMMIT'); END",
+        Fault::new(Write::Insert, "csim_root_key"),
+        Fault::new(Write::Insert, "profile_files").field("fid", 0x6f44),
     ] {
         stage_3g_exchange_and_number(&mut host, 4);
         // Removing revision 4 from EF.OTA after agreement must prevent publication.
@@ -789,11 +822,11 @@ fn root_key_rotation_and_nam_edits_commit_together_for_the_mapped_owner() {
             &mut host,
             "0020000a083535353535353535 9000\n00a4000c026f36 9000\n00d6000c0102 9000\n80cc000001 6a81\n00d6000c0104 9000",
         );
-        host.db.execute_batch(trigger).unwrap();
+        host.db.fail_write(trigger);
         assert_eq!(host.transmit(&hex("80cc000001")), [0x65, 0x81]);
         drop(host);
         host = open_card(&path);
-        assert_eq!(count(&host.db, "SELECT count(*) FROM csim_root_key"), 0);
+        assert_eq!(count(&host.db, credential_records::COUNT_CSIM_ROOT_KEY), 0);
         assert_eq!(host.transmit(&hex("80cc000001")), [0x69, 0x85]);
         applet_trace(&mut host, begin);
         assert_eq!(host.transmit(&number), original_number);
@@ -807,20 +840,23 @@ fn root_key_rotation_and_nam_edits_commit_together_for_the_mapped_owner() {
         "00a4000c026f35 9000\n00d600000100 9000\n80540000010100 0102003cab9000",
     );
     stage_3g_exchange_and_number(&mut host, 4);
-    host.db.execute_batch("CREATE TEMP TRIGGER skip_replace BEFORE UPDATE ON csim_root_key BEGIN SELECT RAISE(IGNORE); END").unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Update, "csim_root_key"));
     assert_eq!(host.transmit(&hex("80cc000001")), [0x65, 0x81]);
     drop(host);
     let host = open_card(&path);
     let (owner, key): (Vec<u8>, [u8; 16]) = host
         .db
-        .query_row("SELECT owner_aid,root_key FROM csim_root_key", [], |r| {
+        .query_row(credential_records::READ_CSIM_ROOT_KEY, [], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .unwrap();
     assert_eq!(owner, hex("a0000000871002ff49ff0589"));
     assert!(key == *committed);
-    host.db.execute("DELETE FROM profiles", []).unwrap();
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_root_key"), 0);
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_ROOT_KEY), 0);
     drop(host);
     std::fs::remove_file(path).unwrap();
 }
@@ -836,18 +872,18 @@ fn combined_exchange_rolls_back_root_when_the_a_key_write_is_skipped() {
         &mut host,
         "0020000a083535353535353535 9000\n00a4000c026f36 9000\n00d6000c0104 9000\n80cc000001 6a81\n00d6000c0103 9000",
     );
-    host.db.execute_batch("CREATE TEMP TRIGGER skip_a_key BEFORE INSERT ON csim_a_key BEGIN SELECT RAISE(IGNORE); END").unwrap();
+    host.db.fail_write(Fault::new(Write::Insert, "csim_a_key"));
     assert_eq!(host.transmit(&hex("80cc000001")), [0x65, 0x81]);
     drop(host);
     let mut host = open_card(&path);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_root_key"), 0);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_a_key"), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_ROOT_KEY), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_A_KEY), 0);
     stage_3g_exchange_and_number(&mut host, 3);
     assert_eq!(host.transmit(&hex("80cc000001")), [0, 0x90, 0]);
     drop(host);
     let host = open_card(&path);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_root_key"), 1);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_a_key"), 1);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_ROOT_KEY), 1);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_A_KEY), 1);
     drop(host);
     std::fs::remove_file(path).unwrap();
 }
@@ -868,13 +904,20 @@ fn service_keys_use_the_permanent_root_and_commit_as_one_set() {
     applet_trace(&mut host, REQUESTS);
     // Remove just the final feature/revision pair. The root exchange is still authorized.
     applet_trace(&mut host, "0020000a083535353535353535 9000\n00a4000c026f36 9000\n00d600000106 9000\n80cc000001 6a81\n00d600000107 9000");
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_service_key"), 0);
-    host.db.execute_batch("CREATE TEMP TRIGGER skip_wlan BEFORE INSERT ON csim_service_key WHEN NEW.service=32 BEGIN SELECT RAISE(IGNORE); END").unwrap();
+    assert_eq!(
+        count(&host.db, credential_records::COUNT_CSIM_SERVICE_KEY),
+        0
+    );
+    host.db
+        .fail_write(Fault::new(Write::Insert, "csim_service_key").field("service", 32));
     assert_eq!(host.transmit(&hex("80cc000001")), [0x65, 0x81]);
     drop(host);
     let mut host = open_card(&path);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_root_key"), 0);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_service_key"), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_ROOT_KEY), 0);
+    assert_eq!(
+        count(&host.db, credential_records::COUNT_CSIM_SERVICE_KEY),
+        0
+    );
     stage_3g_exchange_and_number(&mut host, 4);
     applet_trace(&mut host, REQUESTS);
     applet_trace(&mut host, "80cc000001 009000");
@@ -899,11 +942,18 @@ fn service_keys_use_the_permanent_root_and_commit_as_one_set() {
     // Check both first publication and an interrupted replacement with a different root.
     let check_committed = |host: &Host| {
         for (service, value) in expected {
-            let count: u32 = host.db.query_row(
-                "SELECT count(*) FROM csim_service_key WHERE aid=? AND service=? AND service_key=?",
-                params![hex("a0000003431002f310ffff89020000ff"), service as u8, value.to_be_bytes()],
-                |row| row.get(0),
-            ).unwrap();
+            let count: u32 = host
+                .db
+                .query_row(
+                    credential_records::COUNT_CSIM_SERVICE_KEY_BY_SERVICE_KEY_AID_SERVICE,
+                    fields![
+                        hex("a0000003431002f310ffff89020000ff"),
+                        service as u8,
+                        value.to_be_bytes()
+                    ],
+                    |row| row.get(0),
+                )
+                .unwrap();
             assert_eq!(count, 1);
         }
     };
@@ -912,13 +962,19 @@ fn service_keys_use_the_permanent_root_and_commit_as_one_set() {
         &mut host,
         "00a4000c026f35 9000\n00d600000100 9000\n8050000202e00001 009000",
     );
-    host.db.execute_batch("CREATE TEMP TRIGGER skip_wlan BEFORE UPDATE ON csim_service_key WHEN NEW.service=32 BEGIN SELECT RAISE(IGNORE); END").unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Update, "csim_service_key").field("service", 32));
     assert_eq!(host.transmit(&hex("80cc000001")), [0x65, 0x81]);
     drop(host);
     let host = open_card(&path);
     check_committed(&host);
-    host.db.execute("DELETE FROM profiles", []).unwrap();
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_service_key"), 0);
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
+    assert_eq!(
+        count(&host.db, credential_records::COUNT_CSIM_SERVICE_KEY),
+        0
+    );
     drop(host);
     std::fs::remove_file(path).unwrap();
 }
@@ -935,36 +991,29 @@ fn ssd_confirmation_and_programming_commit_recover_from_storage_failures() {
 
     challenge(&mut host);
     assert_eq!(host.transmit(&hex(UPDATE)), [0x90, 0]);
-    host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_ssd BEFORE INSERT ON csim_ssd
-                           BEGIN SELECT RAISE(ABORT, 'interrupt CONFIRM SSD'); END",
-        )
-        .unwrap();
+    host.db.fail_write(Fault::new(Write::Insert, "csim_ssd"));
     assert_eq!(host.transmit(&hex(CONFIRM)), [0x65, 0x81]);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_ssd"), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_SSD), 0);
     drop(host);
 
     let mut host = open_card(&path);
     assert_eq!(host.transmit(&hex(AUTHENTICATE)), previous_auth);
     for table in ["csim_a_key", "csim_ssd"] {
         stage_parameters(&mut host);
-        host.db.execute_batch(&format!(
-            "CREATE TEMP TRIGGER skip_write BEFORE INSERT ON {table} BEGIN SELECT RAISE(IGNORE); END"
-        )).unwrap();
+        host.db.fail_write(Fault::new(Write::Insert, table));
         assert_eq!(host.transmit(&hex("80cc000001")), [0x65, 0x81]);
-        assert_eq!(count(&host.db, "SELECT count(*) FROM csim_a_key"), 0);
-        assert_eq!(count(&host.db, "SELECT count(*) FROM csim_ssd"), 0);
+        assert_eq!(count(&host.db, credential_records::COUNT_CSIM_A_KEY), 0);
+        assert_eq!(count(&host.db, credential_records::COUNT_CSIM_SSD), 0);
         drop(host);
         host = open_card(&path);
         assert_eq!(host.transmit(&hex(AUTHENTICATE)), previous_auth);
     }
     stage_parameters(&mut host);
-    host.db.execute_batch("CREATE TEMP TRIGGER fail_file BEFORE INSERT ON profile_files
-                           WHEN NEW.fid=0x6f44 BEGIN SELECT RAISE(ABORT, 'interrupt NAM COMMIT'); END").unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Insert, "profile_files").field("fid", 0x6f44));
     assert_eq!(host.transmit(&hex("80cc000001")), [0x65, 0x81]);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_ssd"), 0);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_a_key"), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_SSD), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_A_KEY), 0);
     drop(host);
 
     let mut host = open_card(&path);
@@ -977,11 +1026,9 @@ fn ssd_confirmation_and_programming_commit_recover_from_storage_failures() {
     assert_eq!(host.transmit(&hex(AUTHENTICATE)), hex("0366f69000"));
     let (key, ssd): ([u8; 8], [u8; 16]) = host
         .db
-        .query_row(
-            "SELECT a_key,ssd FROM csim_a_key JOIN csim_ssd USING(iccid,aid)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .query_row(credential_records::READ_CSIM_A_KEY, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .unwrap();
     assert_eq!(key, A_KEY);
     assert_eq!(ssd, SSD);
@@ -989,9 +1036,11 @@ fn ssd_confirmation_and_programming_commit_recover_from_storage_failures() {
         &mut host,
         "00a4000c026f35 9000\n00d600000100 9000\n80540000010100 0102003cab9000",
     );
-    host.db.execute("DELETE FROM profiles", []).unwrap();
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_ssd"), 0);
-    assert_eq!(count(&host.db, "SELECT count(*) FROM csim_a_key"), 0);
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_SSD), 0);
+    assert_eq!(count(&host.db, credential_records::COUNT_CSIM_A_KEY), 0);
     drop(host);
     std::fs::remove_file(path).unwrap();
 }

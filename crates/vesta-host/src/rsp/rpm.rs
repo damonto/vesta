@@ -5,76 +5,86 @@ use super::{
     },
     Session,
 };
+use crate::storage::access::card as card_records;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::{fields, Store};
 use crate::{
-    backend::{sql, Backend},
+    backend::{map_storage_error, Backend},
     der::{end, next, uint, uint64, wrap},
     identity::verify,
-    storage::schema::{execute_one, DeleteRows},
+    storage::schema::execute_one,
 };
-use rusqlite::{params, Connection};
 use vesta_card::{Card, CardProfile, Result, RspBackend, Sw};
 use vesta_rsp::provisioning::{parse_int, protocol_error};
 use vesta_rsp::rpm::{execute, terminated, Change, MAX_PACKAGE};
 
 // All rows belong to the APDU transaction. The next command in this package
 // must see the updated subscriptions and manager permissions immediately.
-pub(crate) fn save_metadata(db: &Connection, p: &CardProfile) -> rusqlite::Result<()> {
+pub(crate) fn save_metadata(db: &Store, p: &CardProfile) -> crate::storage::Result<()> {
     let iccid = p.wire_iccid();
     let id = iccid.as_slice();
     let d = &p.details;
     execute_one(
         db,
-        "UPDATE profiles SET provider=?,name=?,policy=? WHERE iccid=?",
-        params![p.provider, p.name, d.policy.mask(), id],
+        profile_records::SET_PROFILES_PROVIDER,
+        fields![p.provider, p.name, d.policy.mask(), id],
     )?;
     save_subscriptions(db, id, d.notification_configuration())?;
-    DeleteRows::prepare(db, "profile_icons WHERE iccid=?")?.execute(params![id])?;
+    db.execute(profile_records::REMOVE_PROFILE_ICONS, fields![id])?;
     if let Some(kind) = d.icon_type {
         execute_one(
             db,
-            "INSERT INTO profile_icons VALUES(?,?,?)",
-            params![id, kind, d.icon],
+            profile_records::INSERT_PROFILE_ICONS,
+            fields![id, kind, d.icon],
         )?;
     }
-    DeleteRows::prepare(db, "profile_vendor_services WHERE iccid=?")?.execute(params![id])?;
+    db.execute(profile_records::REMOVE_PROFILE_VENDOR_SERVICES, fields![id])?;
     if let Some(value) = &d.vendor_services {
         execute_one(
             db,
-            "INSERT INTO profile_vendor_services VALUES(?,?)",
-            params![id, value],
+            profile_records::INSERT_PROFILE_VENDOR_SERVICES,
+            fields![id, value],
         )?;
     }
-    DeleteRows::prepare(db, "profile_rpm_configuration WHERE iccid=?")?.execute(params![id])?;
+    db.execute(
+        profile_records::REMOVE_PROFILE_RPM_CONFIGURATION,
+        fields![id],
+    )?;
     if let Some(value) = &d.rpm_configuration {
         execute_one(
             db,
-            "INSERT INTO profile_rpm_configuration VALUES(?,?)",
-            params![id, value.as_bytes()],
+            profile_records::INSERT_PROFILE_RPM_CONFIGURATION,
+            fields![id, value.as_bytes()],
         )?;
     }
-    DeleteRows::prepare(db, "profile_device_change_configuration WHERE iccid=?")?
-        .execute(params![id])?;
+    db.execute(
+        profile_records::REMOVE_PROFILE_DEVICE_CHANGE_CONFIGURATION,
+        fields![id],
+    )?;
     if let Some(value) = &d.device_change {
         execute_one(
             db,
-            "INSERT INTO profile_device_change_configuration(iccid,configuration) VALUES(?,?)",
-            params![id, value.as_bytes()],
+            profile_records::INSERT_PROFILE_DEVICE_CHANGE_CONFIGURATION,
+            fields![id, value.as_bytes()],
         )?;
     }
-    DeleteRows::prepare(db, "profile_lpr_configuration WHERE iccid=?")?.execute(params![id])?;
+    db.execute(
+        profile_records::REMOVE_PROFILE_LPR_CONFIGURATION,
+        fields![id],
+    )?;
     if let Some(value) = &d.lpr {
         execute_one(
             db,
-            "INSERT INTO profile_lpr_configuration VALUES(?,?)",
-            params![id, value.as_bytes()],
+            profile_records::INSERT_PROFILE_LPR_CONFIGURATION,
+            fields![id, value.as_bytes()],
         )?;
     }
-    DeleteRows::prepare(db, "profile_services WHERE iccid=?")?.execute(params![id])?;
+    db.execute(profile_records::REMOVE_PROFILE_SERVICES, fields![id])?;
     if d.hri_server_address.is_some() || d.service_description.is_some() {
         execute_one(
             db,
-            "INSERT INTO profile_services VALUES(?,?,?)",
-            params![
+            profile_records::INSERT_PROFILE_SERVICES,
+            fields![
                 id,
                 d.hri_server_address,
                 d.service_description.map(|s| s.der_value())
@@ -154,12 +164,12 @@ impl Backend<'_> {
                 package.value,
                 |change| {
                     let iccid = match change {
-                        Change::Updated(p) => return sql(save_metadata(self.db, p)),
+                        Change::Updated(p) => return map_storage_error(save_metadata(self.db, p)),
                         Change::Deleted(iccid) => iccid,
                     };
                     management_notification(self.db, Some(id), iccid, 2).map_err(|_| Sw(0x6581))?;
                     // Consume subscriptions here so directory synchronization cannot emit a local delete.
-                    sql(clear_subscriptions(self.db, iccid))
+                    map_storage_error(clear_subscriptions(self.db, iccid))
                 },
             )
             // Protocol errors are encoded in the command results. Any internal
@@ -175,20 +185,17 @@ impl Backend<'_> {
         let tx = self.transaction.take().ok_or(Sw(0x6581))?;
         let seq = self.next_sequence()?;
         self.store_rpm_result(session, signature, seq, &wrap(0xa0, &terminated(3)))?;
-        sql(tx.commit())?;
+        map_storage_error(tx.commit())?;
 
         // The exclusive card lock prevents another APDU between these transactions.
         // Removing the provisional notification and returning its reserved sequence
         // number are rolled back together if normal execution cannot commit.
-        self.transaction = Some(sql(self.db.unchecked_transaction())?);
-        if sql(self
-            .db
-            .execute("DELETE FROM notifications WHERE seq=? AND event=1", [seq]))?
-            != 1
-            || sql(self
-                .db
-                .execute("UPDATE card SET seq=seq-1 WHERE seq=?", [seq]))?
-                != 1
+        self.transaction = Some(map_storage_error(self.db.transaction())?);
+        if map_storage_error(self.db.execute(
+            card_records::REMOVE_NOTIFICATIONS_BY_SEQ_EVENT_STAGE_INTERRUPTION,
+            [seq],
+        ))? != 1
+            || map_storage_error(self.db.execute(card_records::SET_CARD_SEQ_BY_SEQ, [seq]))? != 1
         {
             return Err(Sw(0x6581));
         }
@@ -227,7 +234,7 @@ impl Backend<'_> {
             .map_err(|_| Sw(0x6581))?;
         let proof = next(&mut proof.as_slice(), 0x5f37).map_err(|_| Sw(0x6581))?;
         let fields = [data, wrap(0x81, proof.value)].concat();
-        sql(store_notification(
+        map_storage_error(store_notification(
             self.db,
             seq,
             1,

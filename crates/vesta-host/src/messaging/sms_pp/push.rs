@@ -1,7 +1,7 @@
 //! Delayed PUSH completion uses the same authenticated keyset as the initiating SMS.
 use super::submit;
 use crate::scp::scp80::Verified;
-use rusqlite::Connection;
+use crate::storage::Store;
 use std::sync::Arc;
 use vesta_card::{Card, Result, SmsAddress, SmsSubmitRoute, Sw};
 
@@ -62,7 +62,7 @@ impl Request<'_> {
     /// Inner errors are application status words. Storage errors abort the APDU transaction.
     pub fn start(
         &self,
-        db: &Connection,
+        db: &Store,
         card: &mut Card,
         verified: Arc<Verified>,
     ) -> Result<core::result::Result<Vec<u8>, Sw>> {

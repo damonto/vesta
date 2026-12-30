@@ -1,23 +1,16 @@
 //! Store validated EnterpriseConfiguration values with the Profile directory.
+use crate::storage::access::profiles as profile_records;
+use crate::storage::{fields, OptionalRecord, Store};
 use crate::{
-    backend::sql,
+    backend::map_storage_error,
     download::{Metadata, Reason},
     Error,
 };
-use rusqlite::{params, Connection, OptionalExtension};
 use vesta_card::{EnterpriseConfiguration, ProfilePolicyRules, Sw};
 
-pub(super) const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS profile_enterprise_configuration(
-        iccid BLOB PRIMARY KEY REFERENCES profiles(iccid) ON DELETE CASCADE,
-        configuration BLOB NOT NULL)";
-
-pub(super) fn load(
-    db: &Connection,
-    iccid: &[u8; 10],
-) -> Result<Option<EnterpriseConfiguration>, Error> {
+pub(super) fn load(db: &Store, iccid: &[u8; 10]) -> Result<Option<EnterpriseConfiguration>, Error> {
     db.query_row(
-        "SELECT configuration FROM profile_enterprise_configuration WHERE iccid=?",
+        profile_records::PROFILE_ENTERPRISE_CONFIGURATION_CONFIGURATION,
         [iccid.as_slice()],
         |r| r.get::<_, Vec<u8>>(0),
     )
@@ -29,32 +22,31 @@ pub(super) fn load(
 }
 
 pub(super) fn save(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     config: &EnterpriseConfiguration,
-) -> rusqlite::Result<()> {
+) -> crate::storage::Result<()> {
     crate::storage::schema::execute_one(
         db,
-        "INSERT INTO profile_enterprise_configuration(iccid,configuration) VALUES(?1,?2)
-         ON CONFLICT(iccid) DO UPDATE SET configuration=?2",
-        params![iccid.as_slice(), config.as_bytes()],
+        profile_records::SAVE_PROFILE_ENTERPRISE_CONFIGURATION,
+        fields![iccid.as_slice(), config.as_bytes()],
     )?;
     Ok(())
 }
 
-pub(super) struct Directory<'a>(pub(super) &'a Connection);
+pub(super) struct Directory<'a>(pub(super) &'a Store);
 
 impl vesta_rsp::policy::Directory for Directory<'_> {
     fn contains(&self, iccid: &[u8; 10]) -> vesta_card::Result<bool> {
-        sql(self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM profiles WHERE iccid=?)",
+        map_storage_error(self.0.query_row(
+            profile_records::HAS_PROFILES,
             [iccid.as_slice()],
             |r| r.get(0),
         ))
     }
     fn isdp_in_use(&self, aid: &[u8; 16]) -> vesta_card::Result<bool> {
-        sql(self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM profiles WHERE aid=?)",
+        map_storage_error(self.0.query_row(
+            profile_records::HAS_PROFILES_BY_ALL,
             [aid.as_slice()],
             |r| r.get(0),
         ))
@@ -65,15 +57,15 @@ impl vesta_rsp::policy::Directory for Directory<'_> {
             .map_err(|_| Sw(0x6581))
     }
     fn has_operational(&self) -> vesta_card::Result<bool> {
-        sql(self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM profiles WHERE class=2)",
+        map_storage_error(self.0.query_row(
+            profile_records::HAS_PROFILES_BY_ALL_HAS_OPERATIONAL,
             [],
             |r| r.get(0),
         ))
     }
     fn has_ppr1(&self) -> vesta_card::Result<bool> {
-        sql(self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM profiles WHERE (policy & ?) != 0)",
+        map_storage_error(self.0.query_row(
+            profile_records::HAS_PROFILES_BY_ALL_HAS_PPR1,
             [ProfilePolicyRules::PPR1],
             |r| r.get(0),
         ))
@@ -83,11 +75,11 @@ impl vesta_rsp::policy::Directory for Directory<'_> {
         mut check: impl FnMut(&EnterpriseConfiguration) -> Option<Reason>,
     ) -> vesta_card::Result<Option<Reason>> {
         let db = self.0;
-        let mut stmt =
-            sql(db.prepare("SELECT configuration FROM profile_enterprise_configuration"))?;
-        let mut rows = sql(stmt.query([]))?;
-        while let Some(row) = sql(rows.next())? {
-            let bytes: Vec<u8> = sql(row.get(0))?;
+        let stmt =
+            db.request(profile_records::PROFILE_ENTERPRISE_CONFIGURATION_CONFIGURATION_BY_ALL);
+        let rows = map_storage_error(stmt.query([]))?;
+        for row in rows {
+            let bytes: Vec<u8> = map_storage_error(row.get(0))?;
             let current = EnterpriseConfiguration::parse(&bytes).map_err(|_| Sw(0x6581))?;
 
             if let Some(reason) = check(&current) {
@@ -99,7 +91,7 @@ impl vesta_rsp::policy::Directory for Directory<'_> {
 }
 use vesta_rsp::provisioning::DeviceCapabilities;
 pub(super) fn metadata_rejection(
-    db: &Connection,
+    db: &Store,
     data: &Metadata,
     capabilities: DeviceCapabilities,
 ) -> vesta_card::Result<Option<Reason>> {
@@ -109,9 +101,11 @@ pub(super) fn metadata_rejection(
 mod tests {
     use super::*;
     use crate::der::wrap;
+    use crate::storage::access::profiles as profile_records;
+    use crate::storage::testing::{Fault, Write};
 
     fn reject_install(
-        db: &Connection,
+        db: &Store,
         data: &Metadata,
         enterprise: bool,
     ) -> vesta_card::Result<Option<Reason>> {
@@ -139,17 +133,13 @@ mod tests {
 
     #[test]
     fn enforces_installation_policy_against_committed_enterprise_metadata() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "PRAGMA foreign_keys=ON;
-        CREATE TABLE profiles(iccid BLOB PRIMARY KEY, policy INTEGER);",
-        )
-        .unwrap();
-        db.execute_batch(SCHEMA).unwrap();
+        let db = Store::in_memory().unwrap();
+
         let installed = [2u8; 10];
+        db.seed_profile(&installed, &installed);
         db.execute(
-            "INSERT INTO profiles(iccid,policy) VALUES(?,?)",
-            params![installed, ProfilePolicyRules::PPR1],
+            profile_records::SET_PROFILES_POLICY_BY_ALL_DIRECT,
+            [ProfilePolicyRules::PPR1],
         )
         .unwrap();
         let mut profile = Metadata::parse(&wrap(
@@ -171,7 +161,8 @@ mod tests {
             reject_install(&db, &profile, true),
             Ok(Some(Reason::EnterpriseProfileNotAllowed))
         );
-        db.execute("UPDATE profiles SET policy=0", []).unwrap();
+        db.execute(profile_records::SET_PROFILES_POLICY, [])
+            .unwrap();
         assert_eq!(reject_install(&db, &profile, true), Ok(None));
         profile.enterprise = Some(config(3, Some(0x80)));
         assert_eq!(
@@ -179,14 +170,13 @@ mod tests {
             Ok(Some(Reason::EnterpriseRulesError))
         );
         let reference = config(5, Some(0xa0));
-        db.execute_batch(
-            "CREATE TEMP TRIGGER ignore_policy BEFORE INSERT ON profile_enterprise_configuration
-                          BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        db.fail_write(Fault::new(
+            Write::Insert,
+            "profile_enterprise_configuration",
+        ));
         assert!(save(&db, &installed, &reference).is_err());
         assert_eq!(load(&db, &installed).unwrap(), None);
-        db.execute_batch("DROP TRIGGER ignore_policy").unwrap();
+        db.clear_fault();
         save(&db, &installed, &reference).unwrap();
         assert_eq!(load(&db, &installed).unwrap(), Some(reference));
         assert_eq!(
@@ -200,7 +190,8 @@ mod tests {
             reject_install(&db, &profile, false),
             Ok(Some(Reason::EnterpriseProfilesOnly))
         );
-        db.execute("DELETE FROM profiles", []).unwrap();
+        db.execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+            .unwrap();
         assert_eq!(load(&db, &installed).unwrap(), None);
         assert_eq!(reject_install(&db, &profile, true), Ok(None));
     }

@@ -1,28 +1,61 @@
 //! GlobalPlatform journal, domain cleanup and interrupted installation records.
-use super::schema;
+use super::{fields::Field, layout, schema};
+use crate::storage::access::registry as registry_records;
+use crate::storage::{fields, Store};
 use crate::{ara, Error};
-use rusqlite::{params, Connection};
+use std::collections::BTreeMap;
 use vesta_card::CardProfile;
 
-fn clear_domain_resources(db: &Connection, iccid: &[u8; 10], aid: &[u8]) -> rusqlite::Result<()> {
+pub(super) fn key_allocations(db: &Store) -> crate::storage::Result<BTreeMap<[u8; 10], i64>> {
+    let mut totals = BTreeMap::<[u8; 10], i64>::new();
+    for added in db.matching(&layout::SCP80_ADDED_SETS, &[])? {
+        let owner = [
+            ("iccid", &added["iccid"]),
+            ("aid", &added["aid"]),
+            ("version", &added["version"]),
+        ];
+        let total = totals.entry(added.get("iccid")?).or_default();
+        for key in db.matching(&layout::SCP80_KEYS, &owner)? {
+            let bytes = key["key"].size()? + i64::from(key["id"] == Field::Integer(2));
+            *total = total
+                .checked_add(bytes)
+                .ok_or("card key allocation overflow")?;
+        }
+    }
+    for managed in db.matching(&layout::SCP80_MANAGED_FACTORY_SETS, &[])? {
+        let total = totals.entry(managed.get("iccid")?).or_default();
+        *total = total
+            .checked_sub(managed.get("prepaid")?)
+            .ok_or("card key allocation overflow")?;
+    }
+    for allocation in db.matching(&layout::SCP03_DOMAIN_ALLOCATIONS, &[])? {
+        let total = totals.entry(allocation.get("iccid")?).or_default();
+        *total = total
+            .checked_add(allocation.get("bytes")?)
+            .ok_or("card key allocation overflow")?;
+    }
+    Ok(totals)
+}
+
+fn clear_domain_resources(db: &Store, iccid: &[u8; 10], aid: &[u8]) -> crate::storage::Result<()> {
     for table in [
-        "scp11_peers WHERE iccid=? AND aid=?",
-        "scp03_keysets WHERE iccid=? AND aid=?",
-        "scp03_incomplete WHERE iccid=? AND aid=?",
-        "scp03_managed_versions WHERE iccid=? AND aid=?",
-        "scp03_domain_allocations WHERE iccid=? AND aid=?",
-        "scp80_keys WHERE iccid=? AND aid=?",
-        "scp80_added_sets WHERE iccid=? AND aid=?",
-        "scp80_managed_factory_sets WHERE iccid=? AND aid=?",
-        "domain_key_allocations WHERE iccid=? AND aid=?",
-        "domain_receipt_counters WHERE iccid=? AND aid=?",
+        registry_records::REMOVE_SCP11_PEERS,
+        registry_records::REMOVE_SCP03_KEYSETS_BY_ICCID_AID,
+        registry_records::REMOVE_SCP03_INCOMPLETE_BY_ICCID_AID,
+        registry_records::REMOVE_SCP03_MANAGED_VERSIONS,
+        registry_records::REMOVE_SCP03_DOMAIN_ALLOCATIONS,
+        registry_records::REMOVE_SCP80_KEYS,
+        registry_records::REMOVE_SCP80_ADDED_SETS_BY_ICCID_AID,
+        registry_records::REMOVE_SCP80_MANAGED_FACTORY_SETS,
+        registry_records::REMOVE_DOMAIN_KEY_ALLOCATIONS,
+        registry_records::REMOVE_DOMAIN_RECEIPT_COUNTERS,
     ] {
-        schema::DeleteRows::prepare(db, table)?.execute(params![iccid, aid])?;
+        db.execute(table, fields![iccid, aid])?;
     }
     Ok(())
 }
 
-pub(super) fn save(db: &Connection, p: &CardProfile) -> Result<(), Error> {
+pub(super) fn save(db: &Store, p: &CardProfile) -> Result<(), Error> {
     let iccid = p.wire_iccid();
     // A sequence of valid transfers may visit the same owners more than once.
     let mut removals = std::collections::BTreeMap::new();
@@ -31,11 +64,9 @@ pub(super) fn save(db: &Connection, p: &CardProfile) -> Result<(), Error> {
     }
     for (prefix, expected) in removals {
         let count = db.execute(
-                    "DELETE FROM gp_records WHERE iccid=?1 AND position IN
-                       (SELECT position FROM gp_records WHERE iccid=?1 AND substr(fields,1,length(?2))=?2
-                        ORDER BY position DESC LIMIT ?3)",
-                    params![iccid.as_slice(), prefix, expected],
-                )?;
+            registry_records::REMOVE_GP_RECORDS,
+            fields![iccid.as_slice(), prefix, expected],
+        )?;
         if count != expected {
             return Err("missing GP registry record".into());
         }
@@ -45,10 +76,7 @@ pub(super) fn save(db: &Connection, p: &CardProfile) -> Result<(), Error> {
         if p.image.has_pending_ara_master_deletion() {
             ara::remove_master(db, &iccid)?;
         }
-        let mut insert = db.prepare(
-            "INSERT INTO gp_records(iccid,position,fields)
-                     SELECT ?1,coalesce(max(position)+1,0),?2 FROM gp_records WHERE iccid=?1",
-        )?;
+        let insert = db.request(registry_records::INSERT_GP_RECORDS);
         for fields in records {
             if let [vesta_profile::security_domain::DELETE_DOMAIN_RECORD
             | vesta_profile::security_domain::ROLLBACK_DOMAIN_RECORD
@@ -58,7 +86,7 @@ pub(super) fn save(db: &Connection, p: &CardProfile) -> Result<(), Error> {
                 clear_domain_resources(db, &iccid, aid)?;
             }
             insert
-                .execute(params![iccid.as_slice(), fields])
+                .execute(fields![iccid.as_slice(), fields])
                 .and_then(schema::expect_one)?;
         }
     }
@@ -67,17 +95,16 @@ pub(super) fn save(db: &Connection, p: &CardProfile) -> Result<(), Error> {
 
 type PendingContent = ([u8; 10], Vec<u8>);
 
-pub(crate) fn pending_content(db: &Connection) -> rusqlite::Result<Vec<PendingContent>> {
-    let mut stmt =
-        db.prepare("SELECT iccid,aid FROM scp11_pending_content ORDER BY position DESC")?;
+pub(crate) fn pending_content(db: &Store) -> crate::storage::Result<Vec<PendingContent>> {
+    let stmt = db.request(registry_records::READ_SCP11_PENDING_CONTENT);
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
 }
 
-pub(super) fn load(db: &Connection, iccid: &[u8; 10]) -> rusqlite::Result<Vec<Vec<u8>>> {
+pub(super) fn load(db: &Store, iccid: &[u8; 10]) -> crate::storage::Result<Vec<Vec<u8>>> {
     let records = db
-        .prepare_cached("SELECT fields FROM gp_records WHERE iccid=? ORDER BY position")?
+        .request(registry_records::GP_RECORDS_FIELDS)
         .query_map([iccid.as_slice()], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
+        .collect::<crate::storage::Result<Vec<Vec<u8>>>>()?;
     Ok(records)
 }

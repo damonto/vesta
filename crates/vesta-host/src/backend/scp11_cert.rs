@@ -6,7 +6,7 @@ use crate::crypto::ec::Curve;
 use crate::der;
 pub(super) use peer::{checked_peer, invalidate, persistent_peer};
 
-use rusqlite::Connection;
+use crate::storage::Store;
 use vesta_card::{Result, Sw};
 use vesta_profile::security_domain::{DapPublicKey, Scp11Domain};
 
@@ -98,7 +98,7 @@ impl<'a> Certificate<'a> {
 }
 
 pub(super) fn verify(
-    db: &Connection,
+    db: &Store,
     domain: &Scp11Domain<'_>,
     [version, id]: [u8; 2],
     previous: Option<&[u8]>,
@@ -207,13 +207,13 @@ mod tests {
         let domain = image.scp11_domain(aid).unwrap();
         let certificate = crate::cli::parse_hex_octets(CERT).unwrap();
         let context = {
-            let db = Connection::open(&path).unwrap();
+            let db = Store::open(&path).unwrap();
             assert!(peer::present(&db, &domain, &certificate, true)
                 .unwrap()
                 .is_empty());
             peer::persistent_peer(&db, &domain).unwrap().unwrap()
         };
-        let mut db = Connection::open(&path).unwrap();
+        let db = Store::open(&path).unwrap();
         assert!(peer::checked_peer(&db, &domain, &context).is_ok());
         let transaction = db.transaction().unwrap();
         peer::invalidate(&transaction, &domain.iccid, aid).unwrap();

@@ -1,4 +1,9 @@
 use super::*;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::access::registry as registry_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 #[test]
 fn java_heap_charge_is_restored_to_its_domain_grant_after_reopen() {
@@ -80,7 +85,7 @@ fn ara_clients_registration_conflicts_and_restart() {
         .map(|b| format!("{b:02X}"))
         .collect::<String>();
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let master = hex("e20be1044f00c100e303d00101");
@@ -130,16 +135,12 @@ fn ara_clients_registration_conflicts_and_restart() {
         before.refresh
     );
     let register = wrap(0xf7, &aid_tlv);
-    tx.execute_batch(
-        "CREATE TEMP TRIGGER skip_registration BEFORE UPDATE ON ara_clients
-        BEGIN SELECT RAISE(IGNORE); END",
-    )
-    .unwrap();
+    tx.fail_write(Fault::new(Write::Update, "ara_clients"));
     assert_eq!(
         ara::update(&tx, &id, before, &register).err(),
         Some(vesta_card::Sw(0x6581))
     );
-    tx.execute_batch("DROP TRIGGER skip_registration").unwrap();
+    tx.clear_fault();
     let (active, _) = ara::update(&tx, &id, before, &register).unwrap();
     assert_ne!(active.refresh, before.refresh);
     assert_eq!(
@@ -219,7 +220,7 @@ fn ara_clients_registration_conflicts_and_restart() {
             },
         )
         .unwrap();
-        let db = Connection::open(&path).unwrap();
+        let db = Store::open(&path).unwrap();
         insert_profile(&db, &package, 2, false, &vesta_card::FIRST_ISDP_AID);
         drop(db);
         std::fs::write(&input, wrap(0xff40, &master)).unwrap();
@@ -236,18 +237,18 @@ fn ara_clients_registration_conflicts_and_restart() {
             Some(vesta_card::Sw(0x6982))
         );
         host.db
-            .execute("DELETE FROM profiles WHERE iccid=?", [id])
+            .execute(profile_records::REMOVE_PROFILES, [id])
             .unwrap();
         assert_eq!(
             host.db
-                .query_row("SELECT count(*) FROM ara_clients", [], |row| row
+                .query_row(registry_records::COUNT_ARA_CLIENTS, [], |row| row
                     .get::<_, usize>(0))
                 .unwrap(),
             0
         );
         assert_eq!(
             host.db
-                .query_row("SELECT count(*) FROM ara_client_keys", [], |row| row
+                .query_row(registry_records::COUNT_ARA_CLIENT_KEYS, [], |row| row
                     .get::<_, usize>(0))
                 .unwrap(),
             0
@@ -293,30 +294,19 @@ fn offline_card_ara_import_is_atomic_and_survives_reopen() {
 
     let empty = hex("ff4000");
     std::fs::write(&input, &empty).unwrap();
-    // Force a commit-time failure after SQLite has replaced both records and tag.
-    let db = Connection::open(&path).unwrap();
-    db.execute_batch(
-        "CREATE TABLE abort_ara_commit(slot INTEGER REFERENCES card_ara_policy(slot)
-             DEFERRABLE INITIALLY DEFERRED);
-         CREATE TRIGGER abort_ara_update AFTER UPDATE ON card_ara_policy
-             BEGIN INSERT INTO abort_ara_commit VALUES(2); END;",
-    )
-    .unwrap();
+    // Force a commit-time failure after redb has replaced both records and tag.
+    let open_fixture = || Store::open(&path).unwrap();
+    open_fixture().fail_write_across_reopen(Fault::new(Write::Update, "card_ara_policy"));
     assert!(ara::provision_card(&path, Some(&input)).is_err());
     assert_eq!(first_tag, read(policy));
-    db.execute_batch("DROP TRIGGER abort_ara_update").unwrap();
+    open_fixture().clear_fault();
     ara::provision_card(&path, Some(&input)).unwrap();
     assert_ne!(first_tag, read(&empty));
 
-    db.execute_batch(
-        "CREATE TRIGGER ignore_ara_delete BEFORE DELETE ON card_ara_policy
-             BEGIN SELECT RAISE(IGNORE); END;",
-    )
-    .unwrap();
+    open_fixture().fail_write_across_reopen(Fault::new(Write::Delete, "card_ara_policy"));
     assert!(ara::provision_card(&path, None).is_err());
     read(&empty);
-    db.execute_batch("DROP TRIGGER ignore_ara_delete").unwrap();
-    drop(db);
+    open_fixture().clear_fault();
     ara::provision_card(&path, None).unwrap();
     ara::provision_card(&path, None).unwrap();
     let mut host = open_ota_terminal(&path, None);
@@ -325,10 +315,7 @@ fn offline_card_ara_import_is_atomic_and_survives_reopen() {
         hex("6a82")
     );
     host.db
-        .execute(
-            "INSERT INTO card_ara_policy VALUES(1,x'ff',zeroblob(8))",
-            [],
-        )
+        .execute(registry_records::INSERT_CARD_ARA_POLICY, [])
         .unwrap();
     drop(host);
     assert!(
@@ -343,8 +330,7 @@ fn offline_card_ara_import_is_atomic_and_survives_reopen() {
 fn factory_ara_refresh_survives_reopen_and_identical_offline_import() {
     let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
     let source = Path::new(&lab).join("smdpp-data/upp/VESTA-ARA.der");
-    let policy =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/fixtures/ara-policy.ber");
+    let policy = Path::new("../vesta-testkit/fixtures/ara-policy.ber");
     let path = std::env::temp_dir().join(format!("vesta-factory-ara-{}.db", std::process::id()));
     personalise(
         &path,
@@ -368,7 +354,7 @@ fn factory_ara_refresh_survives_reopen_and_identical_offline_import() {
     let digits = digits.trim_end_matches('F');
     let aid = profile.isdp_aid.clone();
     drop(host);
-    ara::provision(&path, digits, &policy).unwrap();
+    ara::provision(&path, digits, policy).unwrap();
     let mut host = Host::open(&path, None).unwrap();
     open_isdr(&mut host);
     assert_eq!(
@@ -384,7 +370,9 @@ fn factory_ara_refresh_survives_reopen_and_identical_offline_import() {
         [hex("df2008"), refresh.to_vec(), hex("9000")].concat()
     );
 
-    host.db.execute("DELETE FROM ara_policy", []).unwrap();
+    host.db
+        .execute(registry_records::REMOVE_ARA_POLICY, [])
+        .unwrap();
     drop(host);
     assert!(
         matches!(Host::open(&path, None), Err(e) if e.to_string() == "missing stored ARA-M policy")
@@ -489,30 +477,21 @@ fn gp_records_commit_with_snapshots_and_survive_reopen() {
             enabled: true,
         })
         .unwrap();
-    let counts = |db: &Connection| {
-        db.query_row(
-            "SELECT (SELECT count(*) FROM gp_records), (SELECT count(*) FROM applet_fields)",
-            [],
-            |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?)),
-        )
+    let counts = |db: &Store| {
+        db.query_row(registry_records::READ_GP_RECORDS, [], |r| {
+            Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
+        })
         .unwrap()
     };
     // The first GP journal and its instance snapshot must survive or roll back together.
     for table in ["gp_records", "applet_fields"] {
-        host.db
-            .execute_batch(&format!(
-                "CREATE TEMP TRIGGER reject_snapshot BEFORE INSERT ON {table}
-                 BEGIN SELECT RAISE(IGNORE); END"
-            ))
-            .unwrap();
+        host.db.fail_write(Fault::new(Write::Insert, table));
         {
             let tx = host.db.transaction().unwrap();
             assert!(crate::storage::sync(&host.card, &tx, &[(0, iccid, 0)], None).is_err());
         }
         assert_eq!(counts(&host.db), (0, 0));
-        host.db
-            .execute_batch("DROP TRIGGER reject_snapshot")
-            .unwrap();
+        host.db.clear_fault();
     }
     assert_eq!(host.power_on(), vesta_card::ATR);
     assert_eq!(counts(&host.db), (6, 1));
@@ -550,7 +529,7 @@ fn gp_records_commit_with_snapshots_and_survive_reopen() {
         upp.len() as u32 + records_len
     );
     host.db
-        .execute("DELETE FROM profiles WHERE iccid=?", [iccid.as_slice()])
+        .execute(profile_records::REMOVE_PROFILES, [iccid.as_slice()])
         .unwrap();
     assert_eq!(counts(&host.db), (0, 0));
     assert_eq!(free_profile_space(&host.db).unwrap(), PROFILE_CAPACITY);
@@ -591,7 +570,7 @@ fn domain_store_replaces_one_record_and_rolls_back_failed_replacement() {
         let check = |host: &mut Host| {
             let count: usize = host
                 .db
-                .query_row("SELECT count(*) FROM gp_records", [], |r| r.get(0))
+                .query_row(registry_records::COUNT_GP_RECORDS, [], |r| r.get(0))
                 .unwrap();
             assert_eq!(count, 1);
             assert_eq!(host.card.free_nvm_bytes, free - 1);
@@ -611,12 +590,7 @@ fn domain_store_replaces_one_record_and_rolls_back_failed_replacement() {
             assert_eq!(run(&mut host, first_block, first).unwrap(), succeeded);
             assert_eq!(run(&mut host, last_block, last).unwrap(), hex("016982"));
         }
-        host.db
-            .execute_batch(
-                "CREATE TEMP TRIGGER fail_replace BEFORE INSERT ON gp_records
-             BEGIN SELECT RAISE(ABORT,'test replacement rollback'); END;",
-            )
-            .unwrap();
+        host.db.fail_write(Fault::new(Write::Insert, "gp_records"));
         // A failed DNS parameter write must preserve the existing public objects.
         assert!(run(&mut host, dns, authenticated).is_err());
         drop(host);
@@ -746,9 +720,8 @@ fn ara_transfer_rolls_back_ignored_registry_write_and_retains_lock_after_reopen(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let policy =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/fixtures/ara-policy.ber");
-    ara::provision(&path, &digits, &policy).unwrap();
+    let policy = Path::new("../vesta-testkit/fixtures/ara-policy.ber");
+    ara::provision(&path, &digits, policy).unwrap();
     let aid = "F056455354CE";
     let old = "F056455354D0";
     let new = "F056455354D1";
@@ -779,13 +752,14 @@ fn ara_transfer_rolls_back_ignored_registry_write_and_retains_lock_after_reopen(
         assert!(host
             .db
             .query_row(
-                "SELECT locked FROM ara_client_registry WHERE aid=?",
+                registry_records::ARA_CLIENT_REGISTRY_LOCKED,
                 [hex(aid)],
                 |r| r.get::<_, bool>(0)
             )
             .unwrap());
     };
-    host.db.execute_batch("CREATE TEMP TRIGGER ignore_move BEFORE UPDATE OF domain ON ara_client_registry BEGIN SELECT RAISE(IGNORE); END").unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Update, "ara_client_registry").changed("domain"));
     let transfer = "80e610001206f056455354d10006f056455354ce00000000c0000000";
     assert!(run(&mut host, transfer).is_err());
     drop(host);
@@ -828,23 +802,20 @@ fn imported_ara_client_lock_persists_with_its_association() {
         std::fs::write(&policy, rules).unwrap();
         assert!(ara::provision_client(&path, &digits, aid, &policy, Some("FF01020304")).is_err());
         if mode.is_none() {
-            let db = Connection::open(&path).unwrap();
+            let open_fixture = || Store::open(&path).unwrap();
             for table in ["ara_clients", "ara_client_registry"] {
-                db.execute_batch(&format!(
-                    "CREATE TRIGGER ignore_import BEFORE INSERT ON {table}
-                     BEGIN SELECT RAISE(IGNORE); END"
-                ))
-                .unwrap();
+                open_fixture().fail_write_across_reopen(Fault::new(Write::Insert, table));
                 assert!(ara::provision_client(&path, &digits, aid, &policy, Some(owner)).is_err());
-                db.execute_batch("DROP TRIGGER ignore_import").unwrap();
+                open_fixture().clear_fault();
                 assert_eq!(open().card.free_nvm_bytes, free);
                 assert_eq!(
-                    db.query_row(
-                        "SELECT count(*) FROM ara_clients WHERE aid=?",
-                        [hex(aid)],
-                        |row| row.get::<_, usize>(0)
-                    )
-                    .unwrap(),
+                    open_fixture()
+                        .query_row(
+                            registry_records::COUNT_ARA_CLIENTS_BY_AID,
+                            [hex(aid)],
+                            |row| row.get::<_, usize>(0)
+                        )
+                        .unwrap(),
                     0
                 );
             }
@@ -888,11 +859,7 @@ fn imported_ara_client_lock_persists_with_its_association() {
         assert_eq!(host.card.free_nvm_bytes, free - charged);
         assert_eq!(host.transmit(&select), hex("9000"));
         host.db
-            .execute_batch(
-                "CREATE TEMP TRIGGER fail_client BEFORE INSERT ON ara_client_registry
-            BEGIN SELECT RAISE(IGNORE); END",
-            )
-            .unwrap();
+            .fail_write(Fault::new(Write::Insert, "ara_client_registry"));
         assert!(set_status(&mut host, &lock).is_err());
         drop(host);
         let mut host = open();
@@ -924,11 +891,7 @@ fn imported_ara_client_lock_persists_with_its_association() {
         );
         reopened
             .db
-            .execute_batch(
-                "CREATE TEMP TRIGGER reject_refresh BEFORE UPDATE ON ara_policy
-            BEGIN SELECT RAISE(IGNORE); END",
-            )
-            .unwrap();
+            .fail_write(Fault::new(Write::Update, "ara_policy"));
         assert!(set_status(&mut reopened, &delete).is_err());
         drop(reopened);
         let mut reopened = open();
@@ -980,7 +943,7 @@ fn ara_master_deletion_preserves_providers_and_releases_pe_channels() {
         ara::provision_keys(&path, &digits, None, &key).unwrap();
         ara::provision_keys(&path, &digits, Some("F056455354CE"), &key).unwrap();
         let register = der::wrap(0xf7, &der::wrap(0x4f, &app));
-        let mut host = open();
+        let host = open();
         let tx = host.db.transaction().unwrap();
         let fresh = ara::load(&tx, &id).unwrap().unwrap();
         ara::update(&tx, &id, &fresh, &register).unwrap();
@@ -992,26 +955,19 @@ fn ara_master_deletion_preserves_providers_and_releases_pe_channels() {
         assert_eq!(host.transmit(&select), hex("9000"));
         assert_eq!(run_ram_content(&mut host, &delete).unwrap(), hex("016985"));
         assert_eq!(host.transmit(&hex("00a4000c023f00")), hex("9000"));
-        host.db
-            .execute_batch(
-                "CREATE TEMP TRIGGER fail_ara_delete BEFORE INSERT ON gp_records
-            BEGIN SELECT RAISE(ABORT,'test'); END",
-            )
-            .unwrap();
+        host.db.fail_write(Fault::new(Write::Insert, "gp_records"));
         assert!(run_ram_content(&mut host, &delete).is_err());
         drop(host);
 
         if mode.is_none() {
             for event in [
-                "UPDATE ON ara_policy",
-                "UPDATE ON ara_clients",
-                "DELETE ON ara_keys",
-                "INSERT ON ara_absent_masters",
+                Fault::new(Write::Update, "ara_policy"),
+                Fault::new(Write::Update, "ara_clients"),
+                Fault::new(Write::Delete, "ara_keys"),
+                Fault::new(Write::Insert, "ara_absent_masters"),
             ] {
                 let mut host = open();
-                host.db.execute_batch(&format!(
-                    "CREATE TEMP TRIGGER skip_removal BEFORE {event} BEGIN SELECT RAISE(IGNORE); END"
-                )).unwrap();
+                host.db.fail_write(event.clone());
                 assert!(run_ram_content(&mut host, &delete).is_err());
                 drop(host);
                 let host = open();
@@ -1061,14 +1017,14 @@ fn ara_master_deletion_preserves_providers_and_releases_pe_channels() {
 
         std::fs::write(&policy, master).unwrap();
         if mode.is_none() {
-            let db = Connection::open(&path).unwrap();
-            for event in ["INSERT ON ara_policy", "DELETE ON ara_absent_masters"] {
-                db.execute_batch(&format!(
-                    "CREATE TRIGGER skip_restore BEFORE {event} BEGIN SELECT RAISE(IGNORE); END"
-                ))
-                .unwrap();
+            let open_fixture = || Store::open(&path).unwrap();
+            for event in [
+                Fault::new(Write::Insert, "ara_policy"),
+                Fault::new(Write::Delete, "ara_absent_masters"),
+            ] {
+                open_fixture().fail_write_across_reopen(event.clone());
                 assert!(ara::provision(&path, &digits, &policy).is_err());
-                db.execute_batch("DROP TRIGGER skip_restore").unwrap();
+                open_fixture().clear_fault();
                 assert!(!open().card.profiles()[0].has_ara_master());
             }
         }
@@ -1143,12 +1099,7 @@ fn ram_deletes_native_rfm_reassigns_implicit_channel_and_retires_its_tars() {
         drop(host);
 
         let mut host = open();
-        host.db
-            .execute_batch(
-                "CREATE TEMP TRIGGER reject_marker BEFORE INSERT ON gp_records
-            BEGIN SELECT RAISE(ABORT,'simulated write failure'); END;",
-            )
-            .unwrap();
+        host.db.fail_write(Fault::new(Write::Insert, "gp_records"));
         assert!(run_ram_content(&mut host, &delete).is_err());
         drop(host);
 
@@ -1239,12 +1190,7 @@ fn check_ram_profile_instance_deletion(upp: &[u8], mode: Option<MepMode>) {
     drop(host);
 
     let mut host = open();
-    host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_marker BEFORE INSERT ON gp_records
-        BEGIN SELECT RAISE(ABORT,'simulated deletion failure'); END;",
-        )
-        .unwrap();
+    host.db.fail_write(Fault::new(Write::Insert, "gp_records"));
     assert!(run(&mut host, &delete).is_err());
     drop(host);
 
@@ -1418,7 +1364,7 @@ fn online_card_reset_transfer_rolls_back_and_survives_reopen() {
     );
     let delete = content_apdu(0xe4, 0, 0, &der::wrap(0x4f, &aid));
     let mut host = open();
-    host.db.execute_batch("CREATE TEMP TRIGGER reject_reset BEFORE INSERT ON gp_records BEGIN SELECT RAISE(ABORT,'simulated write failure'); END;").unwrap();
+    host.db.fail_write(Fault::new(Write::Insert, "gp_records"));
     assert!(run(&mut host, &install).is_err());
     drop(host);
     let mut host = open();
@@ -1485,11 +1431,7 @@ fn online_card_reset_transfer_rolls_back_and_survives_reopen() {
     });
     assert_eq!(host.transmit(&select), [0x90, 0]);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_atr BEFORE UPDATE OF cold_atr_history ON card
-         BEGIN SELECT RAISE(ABORT,'simulated ATR write failure'); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Update, "card").changed("cold_atr_history"));
     assert_eq!(host.transmit(&hex("80400000028003")), [0x65, 0x81]);
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
@@ -1560,12 +1502,7 @@ fn ram_cascade_of_provisioned_load_rolls_back_and_allows_reloading_different_cod
     let free = host.card.free_nvm_bytes;
     // Abort on the load marker, after the instance marker was written.
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_load_marker BEFORE INSERT ON gp_records
-         WHEN substr(NEW.fields,1,1)=X'8A'
-         BEGIN SELECT RAISE(ABORT,'simulated package deletion failure'); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "gp_records").prefix("fields", &[138u8]));
     assert!(run_ram_content(&mut host, &cascade).is_err());
     drop(host);
 
@@ -1573,7 +1510,8 @@ fn ram_cascade_of_provisioned_load_rolls_back_and_allows_reloading_different_cod
     assert_eq!(host.card.free_nvm_bytes, free);
     assert_eq!(
         host.db
-            .query_row("SELECT count(*) FROM gp_records", [], |r| r.get::<_, u8>(0))
+            .query_row(registry_records::COUNT_GP_RECORDS, [], |r| r
+                .get::<_, u8>(0))
             .unwrap(),
         0
     );
@@ -1706,8 +1644,8 @@ fn ram_instance_deletion_preserves_surviving_package_statics() {
         .concat();
         host.db
             .execute(
-                "INSERT INTO gba_local_key VALUES(?,?,?,?,zeroblob(32),zeroblob(16))",
-                params![parent, iccid, hex("a0000000871002ff49ff0589"), identifier],
+                credential_records::INSERT_GBA_LOCAL_KEY_BY_ALL,
+                fields![parent, iccid, hex("a0000000871002ff49ff0589"), identifier],
             )
             .unwrap();
     }
@@ -1720,46 +1658,38 @@ fn ram_instance_deletion_preserves_surviving_package_statics() {
     for (parent, endpoint) in [(1, &first[5..]), (2, &first[5..]), (3, &second[5..])] {
         host.db
             .execute(
-                "INSERT INTO gba_applet_key VALUES(?,?)",
-                params![parent, endpoint],
+                credential_records::INSERT_GBA_APPLET_KEY,
+                fields![parent, endpoint],
             )
             .unwrap();
     }
     host.db
-        .execute("INSERT INTO gba_retired_endpoint_key VALUES(1)", [])
+        .execute(
+            credential_records::INSERT_GBA_RETIRED_ENDPOINT_KEY_BY_ALL,
+            [],
+        )
         .unwrap();
     host.db
         .execute(
-            "INSERT INTO gba_master_sa VALUES(zeroblob(16),2,?,1)",
+            credential_records::INSERT_GBA_MASTER_SA_BY_ALL,
             [&first[5..]],
         )
         .unwrap();
     let key_counts = |host: &Host| -> (u8, u8, u8) {
         host.db
-            .query_row(
-                "SELECT (SELECT count(*) FROM gba_local_key),
-            (SELECT count(*) FROM gba_retired_endpoint_key), (SELECT count(*) FROM gba_master_sa)",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            .query_row(credential_records::READ_GBA_LOCAL_KEY_BY_ALL, [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .unwrap()
     };
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER skip_key_delete BEFORE DELETE ON gba_local_key
-        WHEN old.last_use=2 BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Delete, "gba_local_key").field("last_use", 2));
     assert!(run_ram_content(&mut host, &delete).is_err());
     drop(host);
     let mut host = open();
     assert_eq!(key_counts(&host), (3, 1, 1));
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_instance_delete BEFORE DELETE ON applet_fields
-         BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Delete, "applet_fields"));
     assert!(run_ram_content(&mut host, &delete).is_err());
     drop(host);
     let mut host = open();
@@ -1776,7 +1706,9 @@ fn ram_instance_deletion_preserves_surviving_package_statics() {
     assert_eq!(key_counts(&host), (1, 0, 0));
     let surviving_parent: i64 = host
         .db
-        .query_row("SELECT last_use FROM gba_local_key", [], |r| r.get(0))
+        .query_row(credential_records::GBA_LOCAL_KEY_LAST_USE_BY_ALL, [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(surviving_parent, 3);
     assert_eq!(host.transmit(&first), hex("9000"));
@@ -1794,7 +1726,7 @@ fn ram_instance_deletion_preserves_surviving_package_statics() {
     assert_eq!(
         host.db
             .query_row(
-                "SELECT count(*) FROM package_static_fields WHERE aid=?",
+                registry_records::COUNT_PACKAGE_STATIC_FIELDS_BY_AID,
                 [package],
                 |row| row.get::<_, u8>(0)
             )
@@ -1829,7 +1761,7 @@ fn ram_instance_deletion_preserves_surviving_package_statics() {
     assert_eq!(
         host.db
             .query_row(
-                "SELECT count(*) FROM package_static_fields WHERE aid=?",
+                registry_records::COUNT_PACKAGE_STATIC_FIELDS_BY_AID,
                 [package],
                 |row| row.get::<_, u8>(0)
             )
@@ -1851,11 +1783,7 @@ fn ram_instance_deletion_preserves_surviving_package_statics() {
     let before_cascade = host.card.free_nvm_bytes;
     let cascade = content_apdu(0xe4, 0, 0x80, &der::wrap(0x4f, package));
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER reject_package_delete BEFORE DELETE ON package_static_fields
-         BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Delete, "package_static_fields"));
     assert!(run_ram_content(&mut host, &cascade).is_err());
     drop(host);
     let mut host = open();
@@ -1906,14 +1834,14 @@ fn deleting_a_managed_load_reclaims_its_record_atomically() {
     let path = std::env::temp_dir().join(format!("vesta-gp-remove-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     drop(Host::open(&path, None).unwrap());
-    let mut db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 0, true, &isdp);
     let mut image = profile_image(&upp).unwrap();
     let iccid = wire_iccid(&image);
     image.apply_gp_record(&load, ApduTransport::T0).unwrap();
     db.execute(
-        "INSERT INTO gp_records VALUES(?,7,?)",
-        params![iccid.as_slice(), load],
+        registry_records::INSERT_GP_RECORDS_BY_ALL,
+        fields![iccid.as_slice(), load],
     )
     .unwrap();
     image.clear_modified();
@@ -1933,17 +1861,17 @@ fn deleting_a_managed_load_reclaims_its_record_atomically() {
 
     let available = PROFILE_CAPACITY - upp.len() as u32;
     // Fail a later write, after sync has removed the record in its transaction.
-    db.execute_batch(
-        "CREATE TEMP TRIGGER reject_pin BEFORE INSERT ON pin_state
-        BEGIN SELECT RAISE(ABORT,'test failure'); END;",
-    )
-    .unwrap();
+    db.fail_write(Fault::new(Write::Insert, "pin_state"));
     {
         let tx = db.transaction().unwrap();
-        tx.execute("DELETE FROM pin_state WHERE iccid=?", [iccid.as_slice()])
-            .unwrap();
+        tx.execute(
+            profile_records::REMOVE_PIN_STATE_BY_ICCID,
+            [iccid.as_slice()],
+        )
+        .unwrap();
         assert!(crate::storage::sync(&card, &tx, &[(0, iccid, 0)], None).is_err());
     }
+    drop(db);
     let host = Host::open(&path, None).unwrap();
     assert_eq!(host.card.free_nvm_bytes, available - load.len() as u32);
     assert_eq!(
@@ -1961,7 +1889,7 @@ fn deleting_a_managed_load_reclaims_its_record_atomically() {
     );
     drop(host);
 
-    db.execute_batch("DROP TRIGGER reject_pin").unwrap();
+    let db = Store::open(&path).unwrap();
     let tx = db.transaction().unwrap();
     crate::storage::sync(&card, &tx, &[(0, iccid, 0)], None).unwrap();
     tx.commit().unwrap();
@@ -1994,12 +1922,7 @@ fn ram_ara_store_commits_the_rule_and_counter_together() {
     ));
     let mut host = Host::open(&path, None).unwrap();
     host.power_on();
-    host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_rule BEFORE UPDATE ON ara_policy
-        BEGIN SELECT RAISE(ABORT,'simulated rule write failure'); END;",
-        )
-        .unwrap();
+    host.db.fail_write(Fault::new(Write::Update, "ara_policy"));
     assert_eq!(host.transmit(&envelope), hex("6581"));
     drop(host);
 
@@ -2011,7 +1934,7 @@ fn ram_ara_store_commits_the_rule_and_counter_together() {
     );
     let counter = |host: &Host| {
         host.db
-            .query_row("SELECT max(value) FROM scp80_counters", [], |r| {
+            .query_row(registry_records::MAX_SCP80_COUNTERS, [], |r| {
                 r.get::<_, Option<u64>>(0)
             })
             .unwrap()
@@ -2058,51 +1981,55 @@ fn scp11c_pending_domain_recovery_retries_atomically() {
     let record = der::wrap(INSTALL_DOMAIN_RECORD.into(), &der::wrap(0xa1, &fields));
     host.db
         .execute(
-            "INSERT INTO gp_records VALUES(?,0,?)",
-            params![iccid, record],
+            registry_records::SEED_FIRST_JOURNAL_RECORD,
+            fields![iccid, record],
         )
         .unwrap();
     host.db
         .execute(
-            "INSERT INTO scp11_pending_content VALUES(0,?,?)",
-            params![iccid, aid],
+            registry_records::INSERT_SCP11_PENDING_CONTENT_BY_ALL,
+            fields![iccid, aid],
         )
         .unwrap();
     host.db
         .execute(
-            "INSERT INTO scp03_domain_allocations VALUES(?,?,48)",
-            params![iccid, aid],
+            registry_records::INSERT_SCP03_DOMAIN_ALLOCATIONS,
+            fields![iccid, aid],
         )
         .unwrap();
     host.db
         .execute(
-            "INSERT INTO scp03_keysets VALUES(?,?,48,zeroblob(48))",
-            params![iccid, aid],
+            registry_records::INSERT_SCP03_KEYSETS_BY_ALL,
+            fields![iccid, aid],
         )
         .unwrap();
     host.db
-        .execute(
-            "INSERT INTO scp11_peers(iccid,aid) VALUES(?,?)",
-            params![iccid, aid],
-        )
+        .execute(registry_records::INSERT_SCP11_PEERS, fields![iccid, aid])
         .unwrap();
-    host.db.execute_batch("CREATE TRIGGER fail_content_cleanup BEFORE DELETE ON scp11_pending_content BEGIN SELECT RAISE(ABORT,'simulated storage failure'); END;").unwrap();
+    host.db
+        .fail_write_across_reopen(Fault::new(Write::Delete, "scp11_pending_content"));
     drop(host);
     assert!(Host::open(&path, None).is_err());
-    let db = Connection::open(&path).unwrap();
-    let counts = |db: &Connection| {
-        db.query_one(
-        "SELECT (SELECT count(*) FROM gp_records), (SELECT count(*) FROM scp11_pending_content)",
-        [], |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
-    ).unwrap()
+    let db = Store::open(&path).unwrap();
+    let counts = |db: &Store| {
+        db.query_one(registry_records::READ_GP_RECORDS_BY_ALL, [], |r| {
+            Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
+        })
+        .unwrap()
     };
     assert_eq!(counts(&db), (1, 1));
-    db.execute_batch("DROP TRIGGER fail_content_cleanup")
-        .unwrap();
+    db.clear_fault();
     drop(db);
     for _ in 0..2 {
         let host = Host::open(&path, None).unwrap();
-        let remaining: usize = host.db.query_one("SELECT (SELECT count(*) FROM scp03_keysets) + (SELECT count(*) FROM scp03_domain_allocations) + (SELECT count(*) FROM scp11_peers)", [], |r| r.get(0)).unwrap();
+        let remaining: usize = host
+            .db
+            .query_one(
+                registry_records::SCP11C_PENDING_DOMAIN_RECOVERY_RETRIES_ATOMICALLY_SCP11_PEERS,
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(remaining, 0);
         assert_eq!(counts(&host.db), (2, 0));
         assert!(host.card.profiles()[0]
@@ -2139,9 +2066,8 @@ fn offline_ara_import_preserves_an_installed_java_master() {
         .collect();
     drop(host);
 
-    let policy =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/fixtures/ara-policy.ber");
-    let error = ara::provision(&path, digits.trim_end_matches('f'), &policy).unwrap_err();
+    let policy = Path::new("../vesta-testkit/fixtures/ara-policy.ber");
+    let error = ara::provision(&path, digits.trim_end_matches('f'), policy).unwrap_err();
     assert!(error.to_string().contains("Java Card applet"));
     let mut host = Host::open(&path, None).unwrap();
     host.power_on();

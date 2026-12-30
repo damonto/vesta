@@ -1,4 +1,8 @@
 use super::*;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::access::registry as registry_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 use crate::{
     messaging::{sms_pp, ussd_submit},
     scp::scp81,
@@ -14,7 +18,7 @@ fn scp81_reopen_only_charges_an_attempt_when_bip_is_ready() {
     let terminal = hex("801000001100000102010c00000000000f2000000003");
     let retries = |host: &Host| {
         host.db
-            .query_row("SELECT sum(attempts) FROM scp81_sessions", [], |r| {
+            .query_row(registry_records::SUM_SCP81_SESSIONS, [], |r| {
                 r.get::<_, Option<u16>>(0)
             })
             .unwrap()
@@ -34,11 +38,7 @@ fn scp81_reopen_only_charges_an_attempt_when_bip_is_ready() {
     host.transmit(&hex("801000000100"));
     assert_eq!(retries(&host), Some(3));
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER refuse_recovery BEFORE INSERT ON scp81_sessions
-        BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "scp81_sessions"));
     assert_eq!(host.transmit(&terminal), [0x65, 0x81]);
     assert_eq!(retries(&host), Some(3));
     drop(host);
@@ -66,11 +66,13 @@ fn scp81_reopen_only_charges_an_attempt_when_bip_is_ready() {
     assert_eq!(retries(&host), Some(3));
     let mut upp: Vec<u8> = host
         .db
-        .query_row("SELECT upp FROM profiles", [], |r| r.get(0))
+        .query_row(profile_records::PROFILES_UPP, [], |r| r.get(0))
         .unwrap();
     let pos = upp.windows(9).position(|s| s == b"localhost").unwrap();
     upp[pos..pos + 9].copy_from_slice(b"new.local");
-    host.db.execute("UPDATE profiles SET upp=?", [upp]).unwrap();
+    host.db
+        .execute(profile_records::SET_PROFILES_UPP, [upp])
+        .unwrap();
     drop(host);
     let mut host = open_ota_terminal(&path, None);
     host.transmit(&terminal);
@@ -178,7 +180,7 @@ fn cat_tp_requires_the_opening_application_and_room_for_its_receipt() {
         hex("0128151e191212b0ff019dcbc52dbbd470527c8eac4b5dd024afd6db1d2fd4d4cc5ad1559b804588d797");
     let receipt =
         hex("022412b0ff01df5c0e34e5500934780314624b3f60f743808103300d227e4ef19600c02e11ca");
-    let tx = host.db.unchecked_transaction().unwrap();
+    let tx = host.db.transaction().unwrap();
     let mut execute = |aid: &[u8], limit| {
         sms_pp::secured_cat_tp(
             &tx,
@@ -225,7 +227,9 @@ fn cat_tp_requires_the_opening_application_and_room_for_its_receipt() {
             Err(Sw::LENGTH)
         );
         let stored: u64 = tx
-            .query_row("SELECT value FROM scp80_counters", [], |row| row.get(0))
+            .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_ALL, [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(stored, counter - 1);
         let reply = sms_pp::secured_cat_tp(
@@ -291,8 +295,14 @@ fn cat_tp_operational_limits_survive_reopen_and_reject_invalid_sizes() {
 
     let path = std::env::temp_dir().join(format!("vesta-cat-tp-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
-    insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
+    let open_fixture = || Store::open(&path).unwrap();
+    insert_profile(
+        &open_fixture(),
+        &package,
+        2,
+        true,
+        &vesta_card::FIRST_ISDP_AID,
+    );
     let host = Host::open(&path, None).unwrap();
     assert_eq!(
         host.card.cat_tp_parameters(),
@@ -306,8 +316,9 @@ fn cat_tp_operational_limits_survive_reopen_and_reject_invalid_sizes() {
     // A negative PDU size must also be rejected when reading a stored PE.
     package[size_offset] = 0xff;
     assert!(profile_image(&package).is_err());
-    db.execute("UPDATE profiles SET upp=?", [&package]).unwrap();
-    drop(db);
+    open_fixture()
+        .execute(profile_records::SET_PROFILES_UPP, [&package])
+        .unwrap();
     assert!(
         matches!(Host::open(&path, None), Err(e) if e.to_string() == "invalid stored profile: Encoding")
     );
@@ -325,7 +336,7 @@ fn toolkit_busy_on_first_command_allows_terminal_capability_retry() {
     upp.extend(end);
     let path = std::env::temp_dir().join(format!("vesta-atr-busy-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let select = [0, 0xa4, 4, 12, 7, 0xf0, 0x56, 0x45, 0x53, 0x54, 1, 1];
@@ -412,11 +423,7 @@ fn rel17_negotiation_commits_the_interval_with_the_callback() {
          8141000007 00240003D6000A9000",
     );
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER full_storage BEFORE INSERT ON applet_fields
-             BEGIN SELECT RAISE(ABORT,'poll negotiation'); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "applet_fields"));
     applet_trace(&mut host, "80C200000DD60B99011C820282818402010500 6581");
     drop(host);
     // The power-on capability event is the fourth committed callback. The
@@ -515,7 +522,7 @@ fn toolkit_restart_traces(order: &str, traces: [&str; 2]) {
     let upp = std::fs::read(Path::new(&lab).join(format!("smdpp-data/upp/{order}.der"))).unwrap();
     let path = std::env::temp_dir().join(format!("vesta-{order}-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     for trace in traces {

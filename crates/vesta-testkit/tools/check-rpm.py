@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 import runpy
-import sqlite3
+import card_fixture
 import subprocess
 import sys
 import tempfile
@@ -508,51 +508,34 @@ def main():
         profile = args.lab / 'smdpp-data/upp/VESTA.der'
         subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', Path(__file__).resolve().parents[1] / 'fixtures/ts48-ppr2-rat.der', '--factory-test-profile', profile), check=True)
         if args.device_change_only:
-            with sqlite3.connect(db) as con:
-                con.execute('UPDATE profiles SET esim_port=0')
-                for address in ('a.dc.test', 'b.dc.test'):
-                    con.execute('INSERT INTO subscriptions SELECT iccid, 16, ? FROM profiles', [address])
+            card_fixture.run(args.vesta, db, 'device-change')
             with linux['mounted'](args, db, identity, args.primary_dp):
                 client('device-change')
-            with sqlite3.connect(db) as con:
-                assert con.execute('SELECT count(*) FROM profiles').fetchone() == (0,)
-                entries = con.execute('SELECT result FROM notifications WHERE event=16 ORDER BY seq').fetchall()
-                addresses = [asn1_v3.decode('OtherSignedNotification', value)['tbsOtherNotification']['notificationAddress']
-                             for value, in entries]
-                assert addresses == ['b.dc.test', 'a.dc.test'], addresses
+            assert not card_fixture.rows(args.vesta, db, 'profiles')
+            entries = card_fixture.rows(args.vesta, db, 'notifications')
+            addresses = [asn1_v3.decode('OtherSignedNotification', value)['tbsOtherNotification']['notificationAddress']
+                         for event, value in entries if event == 16]
+            assert addresses == ['b.dc.test', 'a.dc.test'], addresses
             print('Device Change preparation, card signature, pySim BSP decryption, disable/retry, deletion, notifications and replay passed')
             return
         config = asn1_v3.encode('RpmConfiguration', rpm_config(args.lab))
-        # Open the new card once so the host creates its optional metadata tables.
-        with linux['mounted'](args, db, identity, args.primary_dp):
-            linux['checks']['check_sequence']([('0070000001', '019000')])
-        with sqlite3.connect(db) as con:
-            con.execute('INSERT INTO profile_rpm_configuration SELECT iccid, ? FROM profiles', [field(config, 0x30)[0]])
-            con.execute('INSERT INTO profile_owner SELECT iccid, ? FROM profiles', [bytes.fromhex('800300f1108102ffff8202ffff')])
-            con.execute('UPDATE profiles SET policy=32')
-            for event, address in [(2, 'rpm.example'), (16, 'local.example')]:
-                con.execute('INSERT INTO subscriptions SELECT iccid, ?, ? FROM profiles', [event, address])
-            con.execute("CREATE TRIGGER reject_rpr BEFORE INSERT ON notifications WHEN NEW.event=1 BEGIN SELECT RAISE(ABORT,'test RPR storage failure'); END")
+        card_fixture.run(args.vesta, db, 'rpm-policy', field(config, 0x30)[0].hex(), '800300f1108102ffff8202ffff')
         for phase in phases:
-            with linux['mounted'](args, db, identity, args.primary_dp):
+            fault = 'rpm-receipt' if phase in ('recovery', 'rollback') else None
+            with linux['mounted'](args, db, identity, args.primary_dp, fault=fault):
                 client(phase)
             if phase == 'proxy-cleared':
                 initial = asn1_v3.encode('EnterpriseConfiguration', dict(enterpriseOid='1.2.3', enterpriseName='Initial',
                     enterpriseRules={'enterpriseRuleBits': (b'', 0), 'numberOfNonEnterpriseProfiles': 0}))
-                with sqlite3.connect(db) as con:
-                    con.execute('DELETE FROM factory_test_profiles')
-                    con.execute('UPDATE profiles SET class=2')
-                    con.execute('INSERT INTO profile_enterprise_configuration SELECT iccid, ? FROM profiles',
-                                [field(initial, 0x30)[0]])
+                card_fixture.run(args.vesta, db, 'enterprise', field(initial, 0x30)[0].hex())
             if phase == 'rollback':
-                with sqlite3.connect(db) as con:
-                    for table, count in [('profiles', 1), ('subscriptions', 2), ('notifications', 0)]:
-                        assert con.execute(f'SELECT count(*) FROM {table}').fetchone() == (count,)
-                    assert con.execute('SELECT policy FROM profiles').fetchone() == (32,)
-                    assert con.execute('SELECT seq FROM card').fetchone() == (0,)
-                    assert con.execute('SELECT configuration FROM profile_rpm_configuration').fetchone() == (field(config, 0x30)[0],)
-                    assert con.execute('SELECT count(*) FROM profile_services').fetchone() == (0,)
-                    con.execute('DROP TRIGGER reject_rpr')
+                profiles = card_fixture.rows(args.vesta, db, 'profiles')
+                assert [policy for _, _, policy in profiles] == [32]
+                assert len(card_fixture.rows(args.vesta, db, 'subscriptions')) == 2
+                assert not card_fixture.rows(args.vesta, db, 'notifications')
+                assert card_fixture.rows(args.vesta, db, 'notification-sequence') == [(0,)]
+                assert card_fixture.rows(args.vesta, db, 'rpm-configuration') == [(field(config, 0x30)[0],)]
+                assert not card_fixture.rows(args.vesta, db, 'profile-services')
         print('RPM authorized queries, signed errors, replay, persistent notification retrieval and deletion passed')
 
 

@@ -46,8 +46,9 @@ fn card_with_applet(pe: &[u8], setup: impl FnOnce(&mut vesta_profile::InstalledP
 }
 
 fn installed_with_applet(pe: &[u8]) -> vesta_profile::InstalledProfile {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let profile = Command::new("unzip")
         .arg("-p")
         .arg(archive)

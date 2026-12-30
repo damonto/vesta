@@ -7,7 +7,7 @@ import itertools
 import json
 import runpy
 import socket
-import sqlite3
+import card_fixture
 import ssl
 import struct
 import subprocess
@@ -321,9 +321,8 @@ def check_case(row, args, work, port, log, linux, rpm, download, exchange):
         # TCA §8.2.5.14 step 9 reinitialises the eUICC after ENABLE PIN.
         with card_reader(args.vesta, db, args.lab, linux) as send:
             pin_count += check_steps(send, case, trace_steps(FIXTURES / 'pin-14-reopen.apdus'))
-    with sqlite3.connect(db) as conn:
-        rows = conn.execute('SELECT upp, class FROM profiles').fetchall()
-        assert rows == ([(upp, 2)] if accepted else [])
+    packages = card_fixture.run(args.vesta, db, 'package-digests')
+    assert packages == ([(hashlib.sha256(upp).digest(), 2)] if accepted else [])
     outcome = row['expected_installation']
     mismatch = row.get('procedure_installation', outcome) != outcome
     label = 'PROCEDURE-MISMATCH' if mismatch else 'PASS'

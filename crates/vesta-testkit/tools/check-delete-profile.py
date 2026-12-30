@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """SGP.23-1 §4.2.23, SEP Case 3 and Case 4 DeleteProfile over Linux PC/SC."""
 import argparse
-from contextlib import closing
 from pathlib import Path
 import runpy
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -128,9 +126,7 @@ def main():
                 for sequence in sequences:
                     section = 1 + 2 * (case - 3) + int(number > 1)
                     card = state / f'{section}-{sequence}.db'
-                    with closing(sqlite3.connect(master.as_uri() + '?mode=ro', uri=True)) as src:
-                        with closing(sqlite3.connect(card)) as dst:
-                            src.backup(dst)
+                    shutil.copy2(master, card)
                     for phase in ('exercise', 'reopen'):
                         invoke(card, phase, number, case, sequence)
                     print(f'4.2.23.2.{section}/{sequence:02} passed including cold readback', flush=True)

@@ -1,4 +1,8 @@
 use super::*;
+use crate::storage::access::card as card_records;
+use crate::storage::access::registry as registry_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 mod applets;
 mod isdr;
 mod terminal;
@@ -38,7 +42,7 @@ fn suspend(host: &mut Host) -> Vec<u8> {
 fn cold_resume_restores_native_channels_record_pointer_and_pin() {
     let path = database("channels");
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.12.3-v3.der");
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = open_ota_terminal(&path, None);
@@ -92,7 +96,7 @@ fn failed_resume_or_unrelated_command_consumes_checkpoint() {
         let resume = suspend(&mut host);
         if reason == "expired" {
             host.db
-                .execute("UPDATE uicc_suspension SET issued_ms=0,expires_ms=1", [])
+                .execute(card_records::SET_UICC_SUSPENSION_ISSUED_MS, [])
                 .unwrap();
         }
         drop(host);
@@ -126,8 +130,9 @@ fn failed_resume_or_unrelated_command_consumes_checkpoint() {
 
 #[test]
 fn cold_resume_preserves_two_ber_object_transfers_on_the_same_ef() {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let fixture = std::process::Command::new("unzip")
         .arg("-p")
         .arg(archive)
@@ -136,7 +141,7 @@ fn cold_resume_preserves_two_ber_object_transfers_on_the_same_ef() {
         .unwrap();
     assert!(fixture.status.success());
     let path = database("ber-cursors");
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &fixture.stdout, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = open_ota_terminal(&path, None);
@@ -181,7 +186,7 @@ fn profile_database(name: &str, profile: &str) -> std::path::PathBuf {
     let path = database(name);
     let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
     let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp").join(profile)).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     path
 }
@@ -288,7 +293,7 @@ fn cold_resume_preserves_two_selected_instances_and_rejects_partial_heaps() {
     let resume = suspend(&mut host);
     let mut context: Vec<u8> = host
         .db
-        .query_row("SELECT context FROM uicc_suspension", [], |r| r.get(0))
+        .query_row(card_records::UICC_SUSPENSION_CONTEXT, [], |r| r.get(0))
         .unwrap();
     let last = context
         .windows(4)
@@ -296,7 +301,7 @@ fn cold_resume_preserves_two_selected_instances_and_rejects_partial_heaps() {
         .unwrap();
     context[last] = 0;
     host.db
-        .execute("UPDATE uicc_suspension SET context=?1", [&context])
+        .execute(card_records::SET_UICC_SUSPENSION_CONTEXT, [&context])
         .unwrap();
     drop(host);
     let mut host = open_ota_terminal(&path, None);
@@ -432,7 +437,7 @@ fn stale_heap_cannot_restore_an_earlier_pin_retry_count() {
     let resume = suspend(&mut host);
     let previous: Vec<u8> = host
         .db
-        .query_row("SELECT context FROM uicc_suspension", [], |r| r.get(0))
+        .query_row(card_records::UICC_SUSPENSION_CONTEXT, [], |r| r.get(0))
         .unwrap();
     drop(host);
     let mut host = open_ota_terminal(&path, None);
@@ -441,7 +446,7 @@ fn stale_heap_cannot_restore_an_earlier_pin_retry_count() {
     exchange(&mut host, "8144000002", "02009000");
     let resume = suspend(&mut host);
     host.db
-        .execute("UPDATE uicc_suspension SET context=?1", [&previous])
+        .execute(card_records::SET_UICC_SUSPENSION_CONTEXT, [&previous])
         .unwrap();
     drop(host);
     let mut host = open_ota_terminal(&path, None);
@@ -502,13 +507,13 @@ fn skipped_suspension_write_or_consumption_fails_the_apdu_transaction() {
         let path = database(operation);
         let mut host = open_ota_terminal(&path, None);
         let (action, command) = if operation == "insert" {
-            ("INSERT", hex("8076000004000101050a"))
+            (Write::Insert, hex("8076000004000101050a"))
         } else {
             let resume = suspend(&mut host);
             drop(host);
             host = open_ota_terminal(&path, None);
             (
-                "DELETE",
+                Write::Delete,
                 if operation == "resume" {
                     resume
                 } else {
@@ -516,14 +521,12 @@ fn skipped_suspension_write_or_consumption_fails_the_apdu_transaction() {
                 },
             )
         };
-        host.db.execute_batch(&format!(
-            "CREATE TEMP TRIGGER omit_write BEFORE {action} ON uicc_suspension BEGIN SELECT RAISE(IGNORE); END;"
-        )).unwrap();
+        host.db.fail_write(Fault::new(action, "uicc_suspension"));
         assert_eq!(host.transmit(&command), hex("6581"), "{operation}");
         assert!(host.failed);
         assert_eq!(
             host.db
-                .query_row("SELECT count(*) FROM uicc_suspension", [], |r| r
+                .query_row(card_records::COUNT_UICC_SUSPENSION, [], |r| r
                     .get::<_, usize>(0))
                 .unwrap(),
             usize::from(operation != "insert")
@@ -557,14 +560,14 @@ fn changed_ara_rules_invalidate_legacy_and_modern_pages_across_suspension() {
     let configs = hex("8c0ee405e603010100e405e603010000");
     let saved: Vec<u8> = host
         .db
-        .query_row("SELECT context FROM uicc_suspension", [], |r| r.get(0))
+        .query_row(card_records::UICC_SUSPENSION_CONTEXT, [], |r| r.get(0))
         .unwrap();
     assert!(saved.windows(configs.len()).any(|field| field == configs));
     drop(host);
     // A changed effective policy must also be detected when its refresh tag is unchanged.
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     assert_eq!(
-        db.execute("UPDATE ara_policy SET records=x'' WHERE iccid=?", [id])
+        db.execute(registry_records::SET_ARA_POLICY_RECORDS_BY_ICCID, [id])
             .unwrap(),
         1
     );
@@ -592,13 +595,12 @@ fn changed_ara_rules_invalidate_legacy_and_modern_pages_across_suspension() {
 #[ignore = "requires the ARA and security domain order from prepare-lab.py"]
 fn ara_client_selection_resumes_only_while_the_provider_is_selectable() {
     let path = profile_database("ara-client", "VESTA-ARA-DELETE.der");
-    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/ara-client-policy.ber");
+    let policy = Path::new("../vesta-testkit/fixtures/ara-client-policy.ber");
     ara::provision_client(
         &path,
         "89000123456789012341",
         "F056455354CE",
-        &policy,
+        policy,
         Some("F056455354D0"),
     )
     .unwrap();
@@ -614,7 +616,7 @@ fn ara_client_selection_resumes_only_while_the_provider_is_selectable() {
     let resume = suspend(&mut host);
     assert_eq!(
         host.db
-            .execute("UPDATE ara_client_registry SET locked=1", [])
+            .execute(registry_records::SET_ARA_CLIENT_REGISTRY_LOCKED, [])
             .unwrap(),
         1
     );
@@ -630,7 +632,7 @@ fn ara_client_selection_resumes_only_while_the_provider_is_selectable() {
 fn cold_resume_preserves_completed_usim_pairing() {
     let path = database("usim-pairing");
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.3.33-v3.der");
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
 
@@ -659,9 +661,11 @@ fn cold_resume_preserves_completed_usim_pairing() {
     suspend(&mut host);
     let prefix: Vec<u8> = host
         .db
-        .query_row("SELECT substr(context,1,4) FROM uicc_suspension", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            card_records::COLD_RESUME_PRESERVES_COMPLETED_USIM_PAIRING_UICC_SUSPENSION,
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(prefix, b"UCSN");
     drop(host);
@@ -671,7 +675,7 @@ fn cold_resume_preserves_completed_usim_pairing() {
 #[test]
 fn card_ara_pages_resume_only_for_the_saved_policy_source() {
     let path = database("card-ara-source");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/fixtures");
+    let fixtures = Path::new("../vesta-testkit/fixtures");
     let first = fixtures.join("ara-omapi-policy.ber");
     let replacement = fixtures.join("ara-policy.ber");
     ara::provision_card(&path, Some(&first)).unwrap();
@@ -717,10 +721,9 @@ fn card_ara_pages_resume_only_for_the_saved_policy_source() {
 #[test]
 fn card_ara_resume_rejects_an_identical_profile_policy() {
     let path = database("card-ara-profile");
-    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/ara-omapi-policy.ber");
-    ara::provision_card(&path, Some(&input)).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let input = Path::new("../vesta-testkit/fixtures/ara-omapi-policy.ber");
+    ara::provision_card(&path, Some(input)).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(
         &db,
         OPERATIONAL_PROFILE_1,
@@ -730,8 +733,7 @@ fn card_ara_resume_rejects_an_identical_profile_policy() {
     );
     // Identical rule bytes and refresh tags leave only ownership to distinguish these policies.
     db.execute(
-        "INSERT OR REPLACE INTO ara_policy(iccid,records,refresh)
-         SELECT p.iccid,a.records,a.refresh FROM profiles p CROSS JOIN card_ara_policy a",
+        registry_records::SAVE_ARA_POLICY_BY_ICCID_RECORDS_REFRESH,
         [],
     )
     .unwrap();

@@ -10,8 +10,9 @@ fn select(card: &mut Card, channel: u8, aid: &[u8]) -> Vec<u8> {
 }
 
 fn applet_package(pe: &[u8]) -> Vec<u8> {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let profile = Command::new("unzip")
         .arg("-p")
         .arg(archive)

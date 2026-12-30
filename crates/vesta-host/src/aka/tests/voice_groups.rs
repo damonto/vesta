@@ -1,4 +1,8 @@
 use super::*;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::access::profiles as profile_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 const ICCID: &str = "89000123456789012341";
 const AID: &str = "a0000000871002ff49ff0589";
@@ -49,11 +53,7 @@ fn group_key_rotation_subscription_checks_and_profile_deletion() {
     assert_eq!(send(&mut host, GROUP), [0x6a, 0x88]);
     assert_eq!(send(&mut host, "00d600000421ffffff"), [0x90, 0]);
     host.db
-        .execute_batch(
-            "CREATE TRIGGER fail_rotation BEFORE UPDATE ON usim_group_cmac
-        BEGIN SELECT RAISE(ABORT,'fixture'); END",
-        )
-        .unwrap();
+        .fail_write_across_reopen(Fault::new(Write::Update, "usim_group_cmac"));
     drop(host);
 
     std::fs::write(&input, [0x42; 17]).unwrap();
@@ -63,7 +63,7 @@ fn group_key_rotation_subscription_checks_and_profile_deletion() {
     let mut host = Host::open(&path, None).unwrap();
     select(&mut host);
     assert_eq!(send(&mut host, GROUP), hex(EXPECTED));
-    host.db.execute_batch("DROP TRIGGER fail_rotation").unwrap();
+    host.db.clear_fault();
     drop(host);
     slot("vgcs", "12", file).unwrap();
     slot("vbs", "12", file).unwrap();
@@ -78,10 +78,12 @@ fn group_key_rotation_subscription_checks_and_profile_deletion() {
         send(&mut host, "008800820d04abe5928f010105123456789012"),
         [0x6a, 0x88]
     );
-    host.db.execute("DELETE FROM profiles", []).unwrap();
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
     let remaining: usize = host
         .db
-        .query_row("SELECT count(*) FROM usim_group_cmac", [], |r| r.get(0))
+        .query_row(credential_records::COUNT_USIM_GROUP_CMAC, [], |r| r.get(0))
         .unwrap();
     assert_eq!(remaining, 0);
     drop(host);

@@ -1,8 +1,8 @@
 //! Private staging for one authenticated download. Keep small UPPs in memory
 //! and spill larger ones to an anonymous file until the APDU commits.
-use crate::backend::sql;
+use crate::backend::map_storage_error;
 use crate::download::{InstallResult, Reason, Stage};
-use rusqlite::Connection;
+use crate::storage::Store;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
@@ -128,23 +128,8 @@ impl Package {
             ),
         }
     }
-    pub(super) fn persist(&mut self, db: &Connection) -> Result<(), Sw> {
-        let mut blob = sql(db.blob_open("main", "profiles", "upp", db.last_insert_rowid(), false))?;
-        if blob.len() != self.size {
-            return Err(Sw(0x6581));
-        }
-        if let Storage::Memory(bytes) = &self.storage {
-            sql(blob.write_at(bytes, 0))?;
-        } else {
-            let mut buf = Zeroizing::new(vec![0u8; BUFFER_BYTES]);
-            for offset in (0..self.size).step_by(buf.len()) {
-                let n = (self.size - offset).min(buf.len());
-                self.read_exact_at(offset, &mut buf[..n])
-                    .map_err(|_| Sw(0x6581))?;
-                sql(blob.write_at(&buf[..n], offset))?;
-            }
-        }
-        sql(blob.close())
+    pub(super) fn persist(&mut self, db: &Store, iccid: &[u8; 10]) -> Result<(), Sw> {
+        map_storage_error(crate::storage::packages::save(db, iccid, self))
     }
 }
 
@@ -187,9 +172,7 @@ mod tests {
     fn short_read_after_one_blob_chunk_rolls_back_and_reopen_returns_previous_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stage.db");
-        let mut db = Connection::open(&path).unwrap();
-        db.execute_batch("CREATE TABLE profiles(upp BLOB NOT NULL)")
-            .unwrap();
+        let db = Store::create(&path).unwrap();
         for size in [2501, BUFFER_BYTES * 2 + 1, BUFFER_BYTES + 1] {
             let mut source = Package::default();
             let payload = vec![0x42; size];
@@ -197,31 +180,37 @@ mod tests {
                 source.append(part).unwrap();
             }
             let tx = db.transaction().unwrap();
-            tx.execute("INSERT INTO profiles VALUES(zeroblob(?))", [payload.len()])
-                .unwrap();
+            let iccid = [(size % 5) as u8; 10];
             if size == BUFFER_BYTES + 1 {
                 let Storage::File(file) = &source.storage else {
                     panic!()
                 };
                 file.set_len(BUFFER_BYTES as u64).unwrap();
-                assert_eq!(source.persist(&tx), Err(Sw(0x6581)));
+                assert_eq!(source.persist(&tx, &iccid), Err(Sw(0x6581)));
                 assert!(source.read_failed());
                 tx.rollback().unwrap();
             } else {
-                source.persist(&tx).unwrap();
+                source.persist(&tx, &iccid).unwrap();
                 tx.commit().unwrap();
             }
         }
         drop(db);
-        let reopened = Connection::open(&path).unwrap();
-        let mut stmt = reopened
-            .prepare("SELECT upp FROM profiles ORDER BY rowid")
+        let reopened = Store::open(&path).unwrap();
+        for size in [2501, BUFFER_BYTES * 2 + 1, BUFFER_BYTES + 1] {
+            let mut package = crate::storage::packages::StoredPackage::open(
+                &reopened,
+                [(size % 5) as u8; 10],
+                size,
+            )
             .unwrap();
-        let rows = stmt
-            .query_map([], |r| r.get::<_, Vec<u8>>(0))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(rows, [vec![0x42; 2501], vec![0x42; BUFFER_BYTES * 2 + 1]]);
+            let mut bytes = vec![0; size];
+            let result = package.read_exact_at(0, &mut bytes);
+            if size == BUFFER_BYTES + 1 {
+                assert!(result.is_err());
+            } else {
+                result.unwrap();
+                assert_eq!(bytes, vec![0x42; size]);
+            }
+        }
     }
 }

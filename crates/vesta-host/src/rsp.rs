@@ -14,7 +14,7 @@ use crate::crypto::{certificate::X509, ec::PrivateKey};
 #[cfg(test)]
 use crate::identity::Identity;
 use crate::{
-    backend::{sql, Backend},
+    backend::{map_storage_error, Backend},
     der::{end, header, take, wrap},
     download::Download,
     identity::{CardSigner, Server},
@@ -151,7 +151,7 @@ impl vesta_card::RspBackend for Backend<'_> {
     }
 
     fn persist_metadata(&mut self, profile: &CardProfile) -> Result<()> {
-        self.storage_result(sql(save_metadata(self.db, profile)))
+        self.storage_result(map_storage_error(save_metadata(self.db, profile)))
     }
 
     fn verify_device_change(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::access::card as card_records;
 
 fn select_isdr(host: &mut Host) {
     exchange(host, "0070000001", "019000");
@@ -67,12 +68,12 @@ fn cold_resume_accepts_wrapped_isdr_block_numbers_only_after_enough_data() {
     let resume = suspend(&mut host);
     let mut saved: Vec<u8> = host
         .db
-        .query_row("SELECT context FROM uicc_suspension", [], |r| r.get(0))
+        .query_row(card_records::UICC_SUSPENSION_CONTEXT, [], |r| r.get(0))
         .unwrap();
     let prefix = saved.strip_suffix(&hex("8d01018e01bf")[..]).unwrap().len();
     saved[prefix + 2] = 0;
     host.db
-        .execute("UPDATE uicc_suspension SET context=?1", [saved])
+        .execute(card_records::SET_UICC_SUSPENSION_CONTEXT, [saved])
         .unwrap();
     drop(host);
     let mut host = open_ota_terminal(&path, None);

@@ -1,8 +1,9 @@
 use super::*;
+use crate::storage::access::card as card_records;
 
 fn stored_context(host: &Host) -> Vec<u8> {
     host.db
-        .query_row("SELECT context FROM uicc_suspension", [], |r| r.get(0))
+        .query_row(card_records::UICC_SUSPENSION_CONTEXT, [], |r| r.get(0))
         .unwrap()
 }
 
@@ -40,7 +41,7 @@ fn cold_resume_preserves_the_latest_challenge_on_each_open_channel() {
     let mut incompatible = original;
     incompatible[..4].copy_from_slice(b"UCS5");
     host.db
-        .execute("UPDATE uicc_suspension SET context=?1", [incompatible])
+        .execute(card_records::SET_UICC_SUSPENSION_CONTEXT, [incompatible])
         .unwrap();
     drop(host);
     let mut host = open_ota_terminal(&path, None);
@@ -204,7 +205,7 @@ fn resumed_ecat_menus_keep_their_original_device_and_acceptance_state() {
         .unwrap();
     damaged[index + 8] = 0x32; // A's requested menu now claims another client.
     host.db
-        .execute("UPDATE uicc_suspension SET context=?1", [damaged])
+        .execute(card_records::SET_UICC_SUSPENSION_CONTEXT, [damaged])
         .unwrap();
     drop(host);
     let mut host = open_ota_terminal(&path, None);

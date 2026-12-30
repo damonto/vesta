@@ -1,4 +1,7 @@
 use super::*;
+use crate::storage::access::card as card_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write as RecordWrite};
 use std::{
     collections::VecDeque,
     io::{Cursor, Read, Write},
@@ -489,7 +492,8 @@ fn host_storage_failure_during_activation_never_returns_an_atr() {
     host.card
         .restore_switch_state(None, Some((iccid, false)))
         .unwrap();
-    host.db.execute_batch("CREATE TEMP TRIGGER reject_switch BEFORE UPDATE ON profiles BEGIN SELECT RAISE(ABORT,'simulated vpcd storage failure'); END;").unwrap();
+    host.db
+        .fail_write(Fault::new(RecordWrite::Update, "profiles"));
     let mut peer = Wire::new(&[&[1], &[4]]);
     let error = session::run(
         &mut peer,
@@ -518,7 +522,7 @@ fn atr_polling_leaves_pending_profile_switches_until_activation() {
         let iccid = host.card.profiles()[0].wire_iccid();
         host.db
             .execute(
-                "UPDATE card_ports SET pending_iccid=?1,pending_enable=0 WHERE port=0",
+                card_records::SET_CARD_PORTS_PENDING_ICCID_BY_PORT,
                 [iccid.as_slice()],
             )
             .unwrap();

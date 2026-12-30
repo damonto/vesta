@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """SGP.23-1 §4.2.24 single- and multi-port memory reset with Annex E Profiles over Linux PC/SC."""
 import argparse
-from contextlib import closing
 from pathlib import Path
 import runpy
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -190,8 +188,7 @@ def main():
             from sgp23_mep import MODES
             for sequence in range(6):
                 card = work / f'sequence-{sequence}.db'
-                with closing(sqlite3.connect(master.as_uri() + '?mode=ro', uri=True)) as src, closing(sqlite3.connect(card)) as dst:
-                    src.backup(dst)
+                shutil.copy2(master, card)
                 invoke(card, sequence, 'configure', 'exercise')
                 invoke(card, sequence, 'reopen')
                 section = 2 * MODES[args.mep] + (1 if sequence else 2)
@@ -203,8 +200,7 @@ def main():
             if sequence == 1:
                 invoke(master, sequence, 'third')
             card = work / f'sequence-{sequence}.db'
-            with closing(sqlite3.connect(master.as_uri() + '?mode=ro', uri=True)) as src, closing(sqlite3.connect(card)) as dst:
-                src.backup(dst)
+            shutil.copy2(master, card)
             if sequence == 2:
                 invoke(card, sequence, 'enable')
             invoke(card, sequence, 'configure', 'exercise')
@@ -213,8 +209,7 @@ def main():
             print(f'4.2.24.2.{case} passed including cold readback', flush=True)
             if sequence == 2:
                 busy = work / 'cat-busy.db'
-                with closing(sqlite3.connect(master.as_uri() + '?mode=ro', uri=True)) as src, closing(sqlite3.connect(busy)) as dst:
-                    src.backup(dst)
+                shutil.copy2(master, busy)
                 invoke(busy, sequence, 'second', 'enable', 'configure', 'busy')
                 invoke(busy, sequence, 'busy-reopen')
                 print('4.2.24.2.2/01 passed including SMS receipt and cold readback', flush=True)

@@ -51,7 +51,7 @@ fn digest(parts: &[&[u8]]) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn chap(
-    db: &rusqlite::Connection,
+    db: &crate::storage::Store,
     profile: &CardProfile,
     aid: &[u8],
     option: u8,
@@ -70,7 +70,7 @@ pub(crate) fn chap(
         return Err(Sw::LENGTH);
     }
     let key = index.map_or(CsimPacketKey::Hrpd, CsimPacketKey::Simple);
-    let stored = crate::backend::sql(crate::csim_packet::read(
+    let stored = crate::backend::map_storage_error(crate::csim_packet::read(
         db,
         &profile.wire_iccid(),
         aid,

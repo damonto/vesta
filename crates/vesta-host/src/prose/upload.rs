@@ -1,8 +1,11 @@
 //! PC3ch TLS 1.2 using the USIM's GBA_U bootstrap context (TS 33.222 §5.4.0.1).
 use super::NS;
-use crate::{aka::gba, backend::sql, crypto::tls_psk::Transport, scp::scp81::http::Decoder};
+use crate::storage::access::messaging as message_records;
+use crate::storage::{fields, OptionalRecord, Store};
+use crate::{
+    aka::gba, backend::map_storage_error, crypto::tls_psk::Transport, scp::scp81::http::Decoder,
+};
 use roxmltree::{Document, ParsingOptions};
-use rusqlite::{params, Connection, OptionalExtension};
 use vesta_card::{CardProfile, ProseResponse, ProseUpload, Result, Scp81Client, Sw};
 use vesta_scp::scp81::Tls;
 use zeroize::Zeroizing;
@@ -32,33 +35,33 @@ fn identities(profile: &CardProfile, aid: &[u8]) -> Option<(String, Zeroizing<St
 }
 
 pub(crate) fn confirm(
-    db: &Connection,
+    db: &Store,
     iccid: &[u8; 10],
     aid: &[u8],
     server: &[u8],
     row: i64,
 ) -> Result<()> {
-    sql(crate::storage::schema::execute_one(
+    map_storage_error(crate::storage::schema::execute_one(
         db,
-        "DELETE FROM cat_prose_reports WHERE id=? AND iccid=? AND aid=? AND server=?
-         AND transaction_id IS NOT NULL",
-        params![row, iccid, aid, server],
+        message_records::REMOVE_CAT_PROSE_REPORTS,
+        fields![row, iccid, aid, server],
     ))
 }
 
 pub(crate) fn next(
-    db: &Connection,
+    db: &Store,
     profile: &CardProfile,
     aid: &[u8],
     server: &[u8],
 ) -> Result<Option<ProseUpload>> {
-    let job = sql(db.query_row(
-        "SELECT id,transaction_id FROM cat_prose_reports LEFT JOIN cat_prose_attempts ON report=id
-         WHERE iccid=? AND aid=? AND server=? AND transaction_id IS NOT NULL
-         AND (retry_after IS NULL OR retry_after<=unixepoch()) ORDER BY id LIMIT 1",
-        params![profile.wire_iccid(), aid, server],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, u8>(1)?)),
-    ).optional())?;
+    let job = map_storage_error(
+        db.query_row(
+            message_records::READ_CAT_PROSE_REPORTS,
+            fields![profile.wire_iccid(), aid, server],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, u8>(1)?)),
+        )
+        .optional(),
+    )?;
     let Some((row, tid)) = job else {
         return Ok(None);
     };
@@ -72,16 +75,14 @@ pub(crate) fn next(
         Err(Sw(0x6a81)) => return Ok(None),
         Err(sw) => return Err(sw),
     };
-    let body = sql(db.query_row(
-        "SELECT data FROM cat_prose_reports WHERE id=?",
-        [row],
-        |r| r.get(0),
-    ))?;
+    let body =
+        map_storage_error(
+            db.query_row(message_records::CAT_PROSE_REPORTS_DATA, [row], |r| r.get(0)),
+        )?;
     let client = Client::new(&host, key.btid, key.key, tid, body)?;
-    sql(crate::storage::schema::execute_one(
+    map_storage_error(crate::storage::schema::execute_one(
         db,
-        "INSERT INTO cat_prose_attempts(report,retry_after) VALUES(?,unixepoch()+60)
-         ON CONFLICT(report) DO UPDATE SET retry_after=excluded.retry_after",
+        message_records::SAVE_CAT_PROSE_ATTEMPTS,
         [row],
     ))?;
     Ok(Some(ProseUpload::Ready {

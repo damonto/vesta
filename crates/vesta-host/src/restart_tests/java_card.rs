@@ -1,12 +1,16 @@
 use super::*;
+use crate::storage::access::profiles as profile_records;
+use crate::storage::access::registry as registry_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 #[test]
 fn disabled_applet_lock_survives_reopen_after_shared_access() {
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.7.11-v3.der");
     let path = database_with_upp("disabled-vm", upp, None);
-    Connection::open(&path)
+    Store::open(&path)
         .unwrap()
-        .execute("UPDATE profiles SET esim_port=NULL", [])
+        .execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [None::<i64>])
         .unwrap();
     let mut host = Host::open(&path, None).unwrap();
     assert_eq!(host.power_on(), vesta_card::ATR);
@@ -39,7 +43,8 @@ fn global_service_changes_commit_with_the_applet_snapshot() {
         &mut host,
         "00A4040C07F0371711220102 9000\n80040211 9000\n00A4040C07F0371711220101 9000",
     );
-    host.db.execute_batch("CREATE TEMP TRIGGER full_storage BEFORE INSERT ON applet_fields BEGIN SELECT RAISE(ABORT,'full storage'); END").unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Insert, "applet_fields"));
     applet_trace(&mut host, "80020211 6581");
     drop(host);
     let mut host = open_ota_terminal(&path, None);
@@ -93,7 +98,7 @@ fn reference_arguments_relink_and_keep_their_owner_across_calls() {
     upp.extend(end);
     let path = std::env::temp_dir().join(format!("vesta-peer-identity-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let mut host = Host::open(&path, None).unwrap();
@@ -217,7 +222,7 @@ fn persisted_peer_reference_commits_with_the_client_snapshot() {
     upp.extend(end);
     let path = std::env::temp_dir().join(format!("vesta-stored-counter-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
     let select = hex("00a4040c07f0564553670101");
@@ -281,7 +286,7 @@ fn imported_cap_requires_complete_instance_snapshots_on_reopen() {
 
         host.db
             .execute(
-                "DELETE FROM applet_fields WHERE aid=?",
+                registry_records::REMOVE_APPLET_FIELDS_BY_AID,
                 [image.applets[2].aid()],
             )
             .unwrap();
@@ -331,8 +336,8 @@ fn random_applet_keeps_its_installation_nonce_across_restarts() {
     let path = std::env::temp_dir().join(format!("vesta-random-nonce-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     drop(Host::open(&path, None).unwrap());
-    let db = Connection::open(&path).unwrap();
-    insert_profile(&db, &upp, 0, true, &vesta_card::FIRST_ISDP_AID);
+    let open_fixture = || Store::open(&path).unwrap();
+    insert_profile(&open_fixture(), &upp, 0, true, &vesta_card::FIRST_ISDP_AID);
     let read_nonce = |host: &mut Host| {
         assert_eq!(host.power_on(), vesta_card::ATR);
         assert_eq!(
@@ -347,7 +352,6 @@ fn random_applet_keeps_its_installation_nonce_across_restarts() {
     let saved = read_nonce(&mut Host::open(&path, None).unwrap());
 
     assert_eq!(read_nonce(&mut Host::open(&path, None).unwrap()), saved);
-    drop(db);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -375,7 +379,7 @@ fn java_card_instances_are_scoped_and_recover_independent_fields() {
     upp.extend(end);
     let path = std::env::temp_dir().join(format!("vesta-jc-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     let isdp = vesta_card::FIRST_ISDP_AID;
     insert_profile(&db, &upp, 2, true, &isdp);
     drop(db);
@@ -419,10 +423,10 @@ fn java_card_instances_are_scoped_and_recover_independent_fields() {
             assert_eq!(host.transmit(&select(0, &first_aid)), [0x6a, 0x82]);
         }
     }
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     assert_eq!(
         db.execute(
-            "UPDATE applet_fields SET fields = X'007B00800001' WHERE aid = ?",
+            registry_records::SET_APPLET_FIELDS_FIELDS,
             [first_aid.as_slice()]
         )
         .unwrap(),
@@ -447,7 +451,7 @@ fn package_static_image_commits_once_and_recovers_after_failed_write() {
     let path =
         std::env::temp_dir().join(format!("vesta-static-recovery-{}.db", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
     drop(db);
 
@@ -461,17 +465,13 @@ fn package_static_image_commits_once_and_recovers_after_failed_write() {
     assert_eq!(host.transmit(&[0x80, 0x46, 0x12, 0xa5]), [0x90, 0]);
     let count: usize = host
         .db
-        .query_row("SELECT count(*) FROM package_static_fields", [], |r| {
+        .query_row(registry_records::COUNT_PACKAGE_STATIC_FIELDS, [], |r| {
             r.get(0)
         })
         .unwrap();
     assert_eq!(count, 1);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER full_storage BEFORE UPDATE ON package_static_fields
-        BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Update, "package_static_fields"));
     assert_eq!(host.transmit(&second), [0x90, 0]);
     assert_eq!(host.transmit(&[0x80, 0x46, 0x33, 0x77]), [0x65, 0x81]);
     drop(host);
@@ -485,10 +485,7 @@ fn package_static_image_commits_once_and_recovers_after_failed_write() {
     );
     // The byte and boolean slots must all fit in a sign-extended byte.
     host.db
-        .execute(
-            "UPDATE package_static_fields SET fields=X'0100010001000100'",
-            [],
-        )
+        .execute(registry_records::SET_PACKAGE_STATIC_FIELDS_FIELDS, [])
         .unwrap();
     drop(host);
     assert!(
@@ -525,7 +522,8 @@ fn manage_lsi_persists_the_interrupted_java_send_before_returning() {
             "00A4040C08F056455354010101 9000\n8040000004 6103",
         );
         if refuse_write {
-            host.db.execute_batch("CREATE TEMP TRIGGER full_storage BEFORE INSERT ON applet_fields BEGIN SELECT RAISE(ABORT,'full storage'); END").unwrap();
+            host.db
+                .fail_write(Fault::new(Write::Insert, "applet_fields"));
             applet_trace(&mut host, "807C0000 6581");
         } else {
             applet_trace(&mut host, "807C0000 9000");
@@ -578,7 +576,8 @@ fn transactional_java_send_exposes_only_committed_state_between_tpdus() {
         "00A4040C08F056455354010101 9000\n8041000002 00009000",
     );
     applet_trace(&mut host, "8040000004 6103");
-    host.db.execute_batch("CREATE TEMP TRIGGER full_storage BEFORE INSERT ON applet_fields BEGIN SELECT RAISE(ABORT,'full storage'); END").unwrap();
+    host.db
+        .fail_write(Fault::new(Write::Insert, "applet_fields"));
     applet_trace(&mut host, "00C0000003 6581");
     drop(host);
     let mut host = open();

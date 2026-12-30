@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::access::messaging as message_records;
 
 fn fixture(service_enabled: bool) -> Vec<u8> {
     let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
@@ -113,7 +114,7 @@ fn relay(host: &mut Host, mut flights: Flights, mut sw: Vec<u8>) {
                 assert_eq!(
                     host.db
                         .execute(
-                            "UPDATE cat_prose_attempts SET retry_after=? WHERE retry_after>0",
+                            message_records::SET_CAT_PROSE_ATTEMPTS_RETRY_AFTER,
                             [i64::MAX],
                         )
                         .unwrap(),
@@ -226,12 +227,17 @@ fn prose_authenticated_pc3ch_matches_report_after_reopen() {
         assert_eq!(host.card.free_nvm_bytes, before + released);
         let actual: usize = host
             .db
-            .query_row("SELECT count(*) FROM cat_prose_reports", [], |r| r.get(0))
+            .query_row(message_records::COUNT_CAT_PROSE_REPORTS_BY_ALL, [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(actual, count);
         // Advance the backoff for the next cold start.
         host.db
-            .execute("UPDATE cat_prose_attempts SET retry_after=0", [])
+            .execute(
+                message_records::SET_CAT_PROSE_ATTEMPTS_RETRY_AFTER_BY_ALL,
+                [],
+            )
             .unwrap();
         if transaction == "reject" {
             assert_eq!(host.transmit(&hex("80f2000c00")), [0x90, 0]);
@@ -271,7 +277,7 @@ fn prose_public_envelopes_resume_and_gate_by_service() {
             let stored: Vec<u8> = host
                 .db
                 .query_row(
-                    "SELECT data FROM cat_prose_reports WHERE transaction_id=42",
+                    message_records::CAT_PROSE_REPORTS_DATA_BY_TRANSACTION_ID,
                     [],
                     |r| r.get(0),
                 )
@@ -293,7 +299,7 @@ fn prose_public_envelopes_resume_and_gate_by_service() {
             let count: usize = host
                 .db
                 .query_row(
-                    "SELECT count(*) FROM cat_prose_reports WHERE transaction_id=42",
+                    message_records::COUNT_CAT_PROSE_REPORTS_BY_TRANSACTION_ID,
                     [],
                     |r| r.get(0),
                 )

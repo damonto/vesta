@@ -415,8 +415,8 @@ mod tests {
     use std::process::Command;
 
     fn fixture(suffix: &str) -> Vec<u8> {
-        let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../vesta-testkit/fixtures/standards/SGP.26_v3.0.2-2026_files_v2.zip");
+        let archive =
+            Path::new("../vesta-testkit/fixtures/standards/SGP.26_v3.0.2-2026_files_v2.zip");
         let output = Command::new("unzip")
             .arg("-p")
             .arg(archive)

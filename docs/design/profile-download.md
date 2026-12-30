@@ -23,7 +23,7 @@ VESTA_TEST_LAB="$lab_parent/lab" python3 crates/vesta-testkit/tools/replay_profi
 Replay uses the same [installer context](java-card.md#load-and-execute-an-applet) as a live installation. The tool builds two tests from the working tree with the opt-in Cargo feature `local-replay` and a temporary target directory. Each test runs in a separate process for each input and RSP edition. The tests start with a UPP and exclude live download, BPP decryption and network registration.
 
 - The [card test](../../crates/vesta-card/tests/queue_card_replay.rs) interprets the UPP and restores its snapshots.
-- The [host test](../../crates/vesta-host/src/rsp/bpp_failures/replay.rs) verifies the signed installation result, reopens SQLite, enables the Profile and reads EF.ICCID after another restart. On signed rejection it checks for an empty Profile directory after reopening.
+- The [host test](../../crates/vesta-host/src/rsp/bpp_failures/replay.rs) verifies the signed installation result, reopens redb, enables the Profile and reads EF.ICCID after another restart. On signed rejection it checks for an empty Profile directory after reopening.
 
 A strict pass requires matching file, package and applet counts on all four targets and exactly one normal return from each installer per test. `REGISTERED_EXCEPTION` means the applet registered and then raised an exception. Java Card can complete installation in this case, even if part of the applet's initialization never ran.
 
@@ -101,7 +101,7 @@ During AuthenticateServer, the [RSP handler](../../crates/vesta-rsp/src/authenti
 
 ## Linux download staging
 
-The [Linux download stage](../../crates/vesta-host/src/rsp/stage.rs) keeps authenticated UPPs up to 64 KiB in memory and parses them directly. Larger packages spill to an anonymous file in the system temporary directory. The [installer](../../crates/vesta-host/src/rsp/installation.rs) reads one Profile Element at a time and copies a successful UPP into SQLite in 64 KiB chunks within the APDU transaction. Use a private, trusted temporary filesystem because the file holds plaintext and closing it does not guarantee erasure.
+The [Linux download stage](../../crates/vesta-host/src/rsp/stage.rs) keeps authenticated UPPs up to 64 KiB in memory and parses them directly. Larger packages spill to an anonymous file in the system temporary directory. The [installer](../../crates/vesta-host/src/rsp/installation.rs) reads one Profile Element at a time and copies a successful UPP into redb in 64 KiB chunks within the APDU transaction. Use a private, trusted temporary filesystem because the file holds plaintext and closing it does not guarantee erasure.
 
 The [SAIP interpreter](../../crates/vesta-profile/src/stream.rs) accepts up to 8 MiB per UPP. The [delivery handler](../../crates/vesta-host/src/rsp/delivery.rs) separately limits authenticated StoreMetadata to 8 MiB. Both limits stay fixed as card capacity increases. Installation also checks the available space on the card.
 

@@ -1,7 +1,8 @@
 use crate::cli::parse_eid;
 use crate::runtime::personalisation::init;
 use crate::runtime::Host;
-use rusqlite::Connection;
+use crate::storage::access::card as card_records;
+use crate::storage::Store;
 use vesta_ccid::ReaderCard;
 
 pub(crate) fn child_test(name: &str) -> std::process::Command {
@@ -35,13 +36,13 @@ fn invalid_eids_are_rejected_at_personalisation_and_reopen() {
         assert!(!path.exists());
     }
     init(&path, valid).unwrap();
-    let db = Connection::open(&path).unwrap();
     for invalid in [non_decimal, wrong_checksum] {
-        db.execute("UPDATE card SET eid=?", [invalid.as_slice()])
+        let db = Store::open(&path).unwrap();
+        db.execute(card_records::SET_CARD_EID, [invalid.as_slice()])
             .unwrap();
+        drop(db);
         assert!(Host::open(&path, None).is_err());
     }
-    drop(db);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -56,16 +57,13 @@ fn database_reopens_and_rejects_concurrent_cards() {
     assert_eq!(host.power_on(), vesta_card::ATR);
     drop(host);
     assert_eq!(Host::open(&path, None).unwrap().eid, eid);
-    let db = Connection::open(&path).unwrap();
-    db.execute("INSERT INTO card(eid) VALUES(?)", [[0; 16].as_slice()])
+    let db = Store::open(&path).unwrap();
+    db.execute(card_records::INSERT_CARD_BY_EID, [[0; 16].as_slice()])
         .unwrap();
+    drop(db);
     let error = Host::open(&path, None)
         .err()
         .expect("ambiguous card identity");
-    assert!(matches!(
-        error.downcast_ref::<rusqlite::Error>(),
-        Some(rusqlite::Error::QueryReturnedMoreThanOneRow)
-    ));
-    drop(db);
+    assert_eq!(error.to_string(), "multiple matching card records");
     std::fs::remove_file(path).unwrap();
 }

@@ -1,4 +1,8 @@
 //! Negative BPP cases using the same public Variant O fixture as the loopback server.
+use crate::storage::access::card as card_records;
+use crate::storage::access::profiles as profile_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 mod annex_k;
 #[cfg(feature = "local-replay")]
 mod replay;
@@ -8,6 +12,9 @@ use crate::crypto::{
     ec::{PrivateKey, SignatureEncoding},
     sha256,
 };
+#[cfg(feature = "rsp-v3")]
+use crate::storage::access::registry as registry_records;
+use crate::storage::{fields, Store};
 use crate::{
     backend::Backend,
     cli::parse_eid,
@@ -17,7 +24,6 @@ use crate::{
     identity::{ephemeral, verify},
     runtime::{personalisation::init, Host},
 };
-use rusqlite::{params, Connection};
 use std::{fs, path::PathBuf, sync::Arc};
 use vesta_card::{DownloadTerminal, ProfilePolicyRules, Sw};
 use vesta_ccid::ReaderCard;
@@ -103,7 +109,7 @@ fn check_failure(host: &Host, seq: u32, reply: &[u8], command: u32, reason: Reas
     end(fields).unwrap();
     let stored: Vec<u8> = host
         .db
-        .query_row("SELECT result FROM notifications WHERE seq=?", [seq], |r| {
+        .query_row(card_records::NOTIFICATIONS_RESULT_BY_SEQ, [seq], |r| {
             r.get(0)
         })
         .unwrap();
@@ -246,12 +252,17 @@ fn authenticated_bpp_errors_are_signed_and_atomic() {
     check_failure(&host, 2, &reply, 1, Reason::Security);
     assert_eq!(store(&mut host, &bad_mac), [0x69, 0x85]);
     // If the persistent write fails, the sequence allocation must roll back.
-    host.db.execute_batch("CREATE TRIGGER fail_result BEFORE INSERT ON notifications BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();
+    host.db
+        .fail_write_across_reopen(Fault::new(Write::Insert, "notifications"));
     let bad_signature = prepared(&mut host, &key, true);
     assert_eq!(store(&mut host, &bad_signature), [0x65, 0x81]);
     drop(host);
-    let db = Connection::open(&db_path).unwrap();
-    let counts:(u32,u32,u32)=db.query_row("SELECT seq,(SELECT count(*) FROM notifications),(SELECT count(*) FROM profiles) FROM card",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let db = Store::open(&db_path).unwrap();
+    let counts: (u32, u32, u32) = db
+        .query_row(card_records::READ_CARD_BY_ALL, [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
     assert_eq!(counts, (2, 2, 0));
     drop(db);
     fs::remove_file(db_path).unwrap();
@@ -344,9 +355,9 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
         parse_eid("89049032123451234512345678901235").unwrap(),
     )
     .unwrap();
-    Connection::open(&path)
+    Store::open(&path)
         .unwrap()
-        .execute("UPDATE card SET seq=?", [i64::MAX - 2])
+        .execute(card_records::SEED_NOTIFICATION_SEQUENCE, [i64::MAX - 2])
         .unwrap();
     let mut host = Host::open(&path, Some((&lab.join("identity"), ADDRESS))).unwrap();
     for free in [required - 1, required] {
@@ -582,7 +593,7 @@ fn service_metadata_install_query_and_reopen() {
     // The same transaction must persist even an instance never selected by a client.
     let installed: usize = host
         .db
-        .query_row("SELECT count(*) FROM applet_fields", [], |r| r.get(0))
+        .query_row(registry_records::COUNT_APPLET_FIELDS, [], |r| r.get(0))
         .unwrap();
     assert_eq!(installed, host.card.profiles()[0].image.applets.len());
     let expected = wrap(
@@ -690,14 +701,14 @@ fn service_metadata_install_query_and_reopen() {
             .rpm_update_metadata(&iccid, &[42, 3], &[3; 20], &fields)
             .unwrap();
         if !present {
-            host.db.execute_batch(
-                "CREATE TEMP TRIGGER keep_empty BEFORE DELETE ON profile_empty_notification_config
-                 BEGIN SELECT RAISE(IGNORE); END"
-            ).unwrap();
+            host.db.fail_write(Fault::new(
+                Write::Delete,
+                "profile_empty_notification_config",
+            ));
             let tx = host.db.transaction().unwrap();
             assert!(super::save_metadata(&tx, updated).is_err());
             tx.rollback().unwrap();
-            host.db.execute_batch("DROP TRIGGER keep_empty").unwrap();
+            host.db.clear_fault();
         }
         let tx = host.db.transaction().unwrap();
         super::save_metadata(&tx, updated).unwrap();
@@ -710,13 +721,18 @@ fn service_metadata_install_query_and_reopen() {
         );
         assert_eq!(
             host.db
-                .query_row("SELECT count(*) FROM subscriptions", [], |r| r
+                .query_row(profile_records::COUNT_SUBSCRIPTIONS, [], |r| r
                     .get::<_, usize>(0))
                 .unwrap(),
             0
         );
     }
-    assert!(host.db.execute("DELETE FROM applet_fields", []).unwrap() > 0);
+    assert!(
+        host.db
+            .execute(registry_records::REMOVE_APPLET_FIELDS_BY_ALL, [])
+            .unwrap()
+            > 0
+    );
     drop(host);
     assert!(
         matches!(Host::open(&path, None), Err(e) if e.to_string().contains("invalid stored applet state"))
@@ -785,8 +801,8 @@ fn installation_uses_terminal_capability_table_7() {
 }
 
 #[test]
-fn installation_rechecks_the_reserved_aid_in_sqlite() {
-    let db = Connection::open_in_memory().unwrap();
+fn installation_rechecks_the_reserved_aid_in_redb() {
+    let db = Store::in_memory().unwrap();
     crate::storage::schema::create(&db).unwrap();
     let fields = [wrap(0x5a, &[1; 10]), wrap(0x91, b"SP"), wrap(0x92, b"P")].concat();
     let meta = Metadata::parse(&wrap(0xbf25, &fields)).unwrap();
@@ -801,11 +817,7 @@ fn installation_rechecks_the_reserved_aid_in_sqlite() {
         .unwrap()
     };
     assert_eq!(check(aid), None);
-    db.execute(
-        "INSERT INTO profiles(iccid,aid,class,provider,name,upp) VALUES(?,?,2,'','',x'')",
-        params![[2u8; 10].as_slice(), aid.as_slice()],
-    )
-    .unwrap();
+    db.seed_profile(&[2; 10], &aid);
     assert_eq!(check(aid), Some(Reason::Profile));
     assert_eq!(
         check(vesta_card::isdp_aid(vesta_card::FIRST_ISDP_SLOT + 1).unwrap()),
@@ -815,13 +827,14 @@ fn installation_rechecks_the_reserved_aid_in_sqlite() {
 
 #[test]
 fn store_metadata_checks_owner_and_ppr1_before_accepting_profile_elements() {
-    let db = Connection::open_in_memory().unwrap();
+    let db = Store::in_memory().unwrap();
     crate::storage::schema::create(&db).unwrap();
     let rat: &[u8] = include_bytes!("../../../vesta-testkit/fixtures/ts48-ppr2-rat.der");
     // This test authorises both PPRs for the same owner.
     let mut both = rat.to_vec();
     both[10] = 0x60;
-    db.execute("UPDATE factory_rat SET der=?", [&both]).unwrap();
+    db.execute(card_records::SET_FACTORY_RAT_DER_BY_ALL, [&both])
+        .unwrap();
     let id = [0x98; 10];
     let owner = [
         0x80, 3, 0, 0xf1, 0x10, 0x81, 2, 0xff, 0xff, 0x82, 2, 0xff, 0xff,
@@ -853,18 +866,10 @@ fn store_metadata_checks_owner_and_ppr1_before_accepting_profile_elements() {
         check(Some(&owner[..5]), 0x20),
         Some(Reason::PolicyNotAllowed)
     );
-    db.execute(
-        "INSERT INTO profiles(iccid,aid,class,provider,name,upp) VALUES(x'01',x'01',2,'','',x'')",
-        [],
-    )
-    .unwrap();
+    db.seed_profile(&[1; 10], &[1]);
     assert_eq!(check(Some(&owner), 0x40), Some(Reason::PolicyNotAllowed));
     assert_eq!(check(Some(&owner), 0x20), None);
-    db.execute(
-        "INSERT INTO profiles(iccid,aid,class,provider,name,upp) VALUES(?,x'02',2,'','',x'')",
-        [id.as_slice()],
-    )
-    .unwrap();
+    db.seed_profile(&id, &[2]);
     assert_eq!(check(None, 0x20), Some(Reason::Duplicate));
 }
 
@@ -891,16 +896,18 @@ fn policy_change_after_store_metadata_uses_a_load_profile_elements_error() {
     let reference_upp = fs::read(lab.join("smdpp-data/upp/VESTA.der")).unwrap();
     let reference =
         crate::runtime::wire_iccid(&crate::runtime::profile_image(&reference_upp).unwrap());
-    host.db
-        .execute(
-            "INSERT INTO profiles(iccid,aid,upp,provider,name,class) VALUES(?,?,?,'SP','Ref',2)",
-            params![
-                reference.as_slice(),
-                vesta_card::FIRST_ISDP_AID.as_slice(),
-                reference_upp
-            ],
-        )
-        .unwrap();
+    let tx = host.db.transaction().unwrap();
+    crate::storage::packages::save_bytes(&tx, &reference, &reference_upp).unwrap();
+    tx.execute(
+        profile_records::INSERT_PROFILES_BY_ICCID_AID_UPP_PROVIDER,
+        fields![
+            reference.as_slice(),
+            vesta_card::FIRST_ISDP_AID.as_slice(),
+            reference_upp.len()
+        ],
+    )
+    .unwrap();
+    tx.commit().unwrap();
     let config = vesta_card::EnterpriseConfiguration::parse(
         &[
             wrap(0x80, &[42, 5]),
@@ -1060,14 +1067,16 @@ fn interpreter_warning_and_fatal_id_survive_signing_and_storage() {
     drop(handler);
     let stored: Vec<u8> = host
         .db
-        .query_row("SELECT result FROM notifications WHERE seq=1", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            card_records::NOTIFICATIONS_RESULT_BY_SEQ_VARIANT_2,
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(stored, result);
     let profiles: usize = host
         .db
-        .query_row("SELECT count(*) FROM profiles", [], |r| r.get(0))
+        .query_row(profile_records::COUNT_PROFILES, [], |r| r.get(0))
         .unwrap();
     assert_eq!(profiles, 0);
     let mut fields = next(&mut result.as_slice(), 0xbf37).unwrap().value;
@@ -1135,11 +1144,7 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
         metadata
     };
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER skip_signer BEFORE INSERT ON profile_signers
-         BEGIN SELECT RAISE(IGNORE); END",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Insert, "profile_signers"));
     assert!(host
         .card_transaction(|_, h| {
             let result = h.finish(
@@ -1154,15 +1159,9 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
         })
         .is_err());
     for table in ["profiles", "notifications", "profile_signers"] {
-        assert_eq!(
-            host.db
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
-                    .get::<_, usize>(0))
-                .unwrap(),
-            0
-        );
+        assert_eq!(host.db.record_count(table), 0);
     }
-    host.db.execute_batch("DROP TRIGGER skip_signer").unwrap();
+    host.db.clear_fault();
     let response = host
         .card_transaction(|_, h| {
             h.finish(
@@ -1188,7 +1187,7 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
         let raw: Vec<u8> = host
             .db
             .query_row(
-                "SELECT result FROM notifications WHERE event=? AND substr(result,1,1)=x'30'",
+                card_records::NOTIFICATIONS_RESULT_BY_EVENT_RESULT,
                 [event],
                 |r| r.get(0),
             )
@@ -1233,7 +1232,7 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
     assert_eq!(
         missing
             .db
-            .query_row("SELECT esim_port IS NOT NULL FROM profiles", [], |r| r
+            .query_row(profile_records::INSTALLED_PROFILE_RETAINS_ITS_NOTIFICATION_SIGNER_ACROSS_REOPEN_PROFILES, [], |r| r
                 .get::<_, u8>(0))
             .unwrap(),
         0

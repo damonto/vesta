@@ -1,5 +1,7 @@
 //! Installation-stage regression for Annex K v2 and v3 packages and controls.
 use super::*;
+use crate::storage::access::card as card_records;
+use crate::storage::access::profiles as profile_records;
 
 const CASES: &str = include_str!("../../../../../docs/design/annex-k-installation.tsv");
 const FILE_TRACES: &str = include_str!("../../../../vesta-testkit/fixtures/tca/file-traces.tsv");
@@ -40,8 +42,7 @@ fn check_installations(manifest: &str, version: usize, count: usize) {
         .concat(),
     );
 
-    let trace_tool =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vesta-testkit/tools/tca_file_traces.py");
+    let trace_tool = PathBuf::from("../vesta-testkit/tools/tca_file_traces.py");
     let mut file_cases = std::collections::BTreeSet::new();
     for row in FILE_TRACES.lines().skip(1) {
         let mut fields = row.split('\t');
@@ -132,16 +133,14 @@ fn check_installations(manifest: &str, version: usize, count: usize) {
         );
         let queued: Vec<u8> = reopened
             .db
-            .prepare("SELECT result FROM notifications")
-            .unwrap()
+            .request(card_records::NOTIFICATIONS_RESULT_BY_ALL_CHECK_INSTALLATIONS)
             .query_one([], |row| row.get(0))
             .unwrap();
         assert_eq!(queued, response, "{case}");
         if installed {
             let (class, stored): (u8, Vec<u8>) = reopened
                 .db
-                .prepare("SELECT class,upp FROM profiles")
-                .unwrap()
+                .request(profile_records::READ_PROFILES_BY_ALL)
                 .query_one([], |row| Ok((row.get(0)?, row.get(1)?)))
                 .unwrap();
             assert_eq!(class, 2, "{case}");

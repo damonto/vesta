@@ -1,4 +1,9 @@
 use super::*;
+use crate::storage::access::credentials as credential_records;
+use crate::storage::access::fixtures as fixture_records;
+use crate::storage::access::profiles as profile_records;
+#[cfg(test)]
+use crate::storage::testing::{Fault, Write};
 
 const NAF: &[u8] = b"naf.example\x01\x00\x00\x00\x02";
 const AVAILABLE: &[u8] = &[0x73, 3, 0x80, 1, 0xdb, 0x90, 0];
@@ -67,33 +72,32 @@ fn confirmation(hex: &str) -> Vec<u8> {
 
 #[test]
 fn personalisation_commits_the_requested_capacity_and_authorization_rules() {
-    let mut db = Connection::open_in_memory().unwrap();
+    let db = Store::in_memory().unwrap();
     gba::local::init(&db).unwrap();
     let tx = db.transaction().unwrap();
-    tx.execute_batch(
-        "DELETE FROM gba_local_policy;
-         CREATE TEMP TRIGGER skip_default BEFORE INSERT ON gba_local_policy BEGIN SELECT RAISE(IGNORE); END;"
-    ).unwrap();
+    tx.execute(fixture_records::REMOVE_GBA_LOCAL_POLICY, [])
+        .unwrap();
+    tx.fail_write(Fault::new(Write::Insert, "gba_local_policy"));
     assert!(gba::local::init(&tx).is_err());
     tx.rollback().unwrap();
+    db.clear_fault();
     let slots = std::num::NonZeroU8::new(2);
     let rules = [gba::local::Rule::parse("-", "aa", "bb").unwrap()];
-    let settings = |db: &Connection| -> (usize, usize) {
-        db.query_row(
-            "SELECT slots,(SELECT count(*) FROM gba_local_rule) FROM gba_local_policy",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+    let settings = |db: &Store| -> (usize, usize) {
+        db.query_row(credential_records::READ_GBA_LOCAL_POLICY, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .unwrap()
     };
-    for operation in ["UPDATE ON gba_local_policy", "INSERT ON gba_local_rule"] {
+    for operation in [
+        Fault::new(Write::Update, "gba_local_policy"),
+        Fault::new(Write::Insert, "gba_local_rule"),
+    ] {
         let tx = db.transaction().unwrap();
-        tx.execute_batch(&format!(
-            "CREATE TEMP TRIGGER skip_policy BEFORE {operation} BEGIN SELECT RAISE(IGNORE); END;"
-        ))
-        .unwrap();
+        tx.fail_write(operation.clone());
         assert!(gba::local::personalise(&tx, slots, &rules).is_err());
         tx.rollback().unwrap();
+        db.clear_fault();
         assert_eq!(settings(&db), (8, 0));
     }
     for _ in 0..2 {
@@ -164,28 +168,23 @@ fn key_centre_authorization_eviction_and_interrupted_replacement() {
     assert_eq!(derive(&mut host, NAF, 2, 2, FIRST), [0x98, 0x62]);
     // Record 2 is oldest. An incomplete establishment must also preserve
     // the parent NAF's last-use order, including failure during eviction.
-    let age = |db: &Connection| -> i64 {
-        db.query_row("SELECT last_use FROM gba_naf WHERE naf=?", [NAF], |row| {
+    let age = |db: &Store| -> i64 {
+        db.query_row(credential_records::GBA_NAF_LAST_USE, [NAF], |row| {
             row.get(0)
         })
         .unwrap()
     };
     let previous = age(&host.db);
-    for (operation, failure) in [
-        ("DELETE ON gba_local_key", "ABORT,'injected'"),
-        ("DELETE ON gba_local_key", "IGNORE"),
-        ("INSERT ON gba_local_key", "IGNORE"),
-        ("UPDATE ON gba_naf", "IGNORE"),
+    for operation in [
+        Fault::new(Write::Delete, "gba_local_key"),
+        Fault::new(Write::Insert, "gba_local_key"),
+        Fault::new(Write::Update, "gba_naf"),
     ] {
-        host.db
-            .execute_batch(&format!(
-            "CREATE TEMP TRIGGER fail_write BEFORE {operation} BEGIN SELECT RAISE({failure}); END;"
-        ))
-            .unwrap();
+        host.db.fail_write(operation.clone());
         assert_eq!(
             derive(&mut host, NAF, 3, 2, THIRD),
             [0x65, 0x81],
-            "{operation}"
+            "{operation:?}"
         );
         drop(host);
         host = Host::open(&path, None).unwrap();
@@ -200,11 +199,7 @@ fn key_centre_authorization_eviction_and_interrupted_replacement() {
     assert_eq!(available(&mut host, 1), AVAILABLE);
     assert_eq!(available(&mut host, 3), AVAILABLE);
     host.db
-        .execute_batch(
-            "CREATE TEMP TRIGGER skip_retirement BEFORE DELETE ON gba_local_key
-         BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
+        .fail_write(Fault::new(Write::Delete, "gba_local_key"));
     assert_eq!(
         derive(&mut host, NAF, 1, 0, "42b87de54cbd034056ce8a2862c37510"),
         [0x65, 0x81]
@@ -218,10 +213,12 @@ fn key_centre_authorization_eviction_and_interrupted_replacement() {
         confirmation("1f24c0947ccf1486e0e78999ad4c632d")
     );
     assert_eq!(available(&mut host, 1), [0x6a, 0x88]);
-    host.db.execute("DELETE FROM profiles", []).unwrap();
+    host.db
+        .execute(profile_records::REMOVE_PROFILES_BY_ALL, [])
+        .unwrap();
     let remaining: usize = host
         .db
-        .query_row("SELECT count(*) FROM gba_local_key", [], |r| r.get(0))
+        .query_row(credential_records::COUNT_GBA_LOCAL_KEY, [], |r| r.get(0))
         .unwrap();
     assert_eq!(remaining, 0);
     drop(host);
@@ -299,7 +296,7 @@ fn master_sa_block_retries_persistence_and_authenticated_termination() {
     let mut host = card(&path, &archived());
     let iccid: [u8; 10] = host
         .db
-        .query_row("SELECT iccid FROM profiles", [], |r| r.get(0))
+        .query_row(profile_records::PROFILES_ICCID, [], |r| r.get(0))
         .unwrap();
     let term = b"0123456789";
     let app = b"terminal";
@@ -322,14 +319,14 @@ fn master_sa_block_retries_persistence_and_authenticated_termination() {
     *older.last_mut().unwrap() = 0;
     host.db
         .execute(
-            "INSERT INTO gba_local_key(iccid,aid,identifier,key,counter_limit) VALUES(?,?,?,?,?)",
-            params![iccid, USIM, older, [0x72u8; 32], limit],
+            credential_records::INSERT_GBA_LOCAL_KEY_BY_ICCID_AID_IDENTIFIER_KEY,
+            fields![iccid, USIM, older, [0x72u8; 32], limit],
         )
         .unwrap();
     host.db
         .execute(
-            "INSERT INTO gba_local_key(iccid,aid,identifier,key,counter_limit) VALUES(?,?,?,?,?)",
-            params![iccid, USIM, identifier, psk, limit],
+            credential_records::INSERT_GBA_LOCAL_KEY_BY_ICCID_AID_IDENTIFIER_KEY,
+            fields![iccid, USIM, identifier, psk, limit],
         )
         .unwrap();
     let body = wrap(
@@ -367,7 +364,9 @@ fn master_sa_block_retries_persistence_and_authenticated_termination() {
     assert_eq!(host.transmit(&command(1, 0x80, &body)), [0x64, 0]);
     let remaining: usize = host
         .db
-        .query_row("SELECT count(*) FROM gba_master_sa", [], |row| row.get(0))
+        .query_row(credential_records::COUNT_GBA_MASTER_SA, [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(remaining, 0);
     drop(host);

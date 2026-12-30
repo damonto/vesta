@@ -3,8 +3,9 @@ use std::{path::Path, process::Command};
 use vesta_profile::{install, Applet};
 
 fn with_fixture(fixture: &[u8]) -> Vec<u8> {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip");
+    let archive = Path::new(
+        "../vesta-testkit/fixtures/standards/GSMA_TS48_eSIM_GTP_Profile_Package-v2.0.zip",
+    );
     let output = Command::new("unzip")
         .arg("-p")
         .arg(archive)
@@ -396,7 +397,7 @@ fn static_array_reassignment_preserves_aliases_across_transactions_and_restart()
             1, 0, 0, 0,
         ],
     );
-    // The SQLite replay test uses this same CAP, derived above from converter output.
+    // The redb replay test uses this same CAP, derived above from converter output.
     assert_eq!(
         fixture,
         include_bytes!("../../vesta-testkit/fixtures/javacard/static-array-reassignment.der")

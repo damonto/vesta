@@ -153,15 +153,15 @@ mod tests {
 
     #[test]
     fn unsupported_curve_fixtures_are_rejected() {
-        let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../vesta-testkit/fixtures/standards/SGP.26_v3.0.2-2026_files_v2.zip");
+        let archive =
+            Path::new("../vesta-testkit/fixtures/standards/SGP.26_v3.0.2-2026_files_v2.zip");
         for suffix in ["BRP192", "NIST192", "NIST_P384"] {
             let pattern = format!(
                 "*/Invalid Test Cases/FilesForInvalidCurves/Variant O/CI/CERT_CI_SIG_{suffix}.der"
             );
             let output = std::process::Command::new("unzip")
                 .arg("-p")
-                .arg(&archive)
+                .arg(archive)
                 .arg(pattern)
                 .output()
                 .unwrap();
