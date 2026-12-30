@@ -22,7 +22,7 @@ def execute(args, mode, sequence, work):
     assert sequence in checks(mode)
     port = MODES[mode]
     ports = [] if mode == 'SEP' else [f'--mep-{port}-ports', '2' if port == 'b' else '3']
-    db = work / 'card.db'
+    db = work / 'vesta.redb'
     subprocess.run(init_command(args.vesta, db, linux['EID'], *ports), check=True)
     iccid = switch['iccids'][0]
 

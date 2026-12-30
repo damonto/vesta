@@ -5,8 +5,6 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, WriteTran
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    fs::File,
-    io::Read,
     ops::Deref,
     path::Path,
 };
@@ -134,15 +132,6 @@ fn builder() -> redb::Builder {
     builder
 }
 
-fn check_header(path: &Path) -> Result<()> {
-    let mut header = [0; 16];
-    File::open(path)?.read_exact(&mut header)?;
-    if &header == b"SQLite format 3\0" {
-        return Err("SQLite card: open it with its matching older Vesta release".into());
-    }
-    Ok(())
-}
-
 fn pending_migrations<'steps>(
     read: &redb::ReadTransaction,
     steps: &'steps [Migration],
@@ -227,7 +216,6 @@ impl Store {
     }
 
     pub(crate) fn inspect_format(path: &Path) -> Result<&'static str> {
-        check_header(path)?;
         let snapshot = builder().open_read_only(path)?;
         pending_migrations(&snapshot.begin_read()?, MIGRATION_STEPS)?;
         Ok(FAMILY)
@@ -250,7 +238,6 @@ impl Store {
         steps: &[Migration],
         check: impl Fn(&Store) -> Result<T>,
     ) -> Result<(Self, T)> {
-        check_header(path)?;
         match builder().open_read_only(path) {
             Ok(snapshot) => {
                 if pending_migrations(&snapshot.begin_read()?, steps)?.is_empty() {

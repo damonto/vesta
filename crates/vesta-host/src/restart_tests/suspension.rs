@@ -10,7 +10,8 @@ mod terminal;
 const CAPABILITY: &str = "80aa000007a9058100830107";
 
 fn database(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("vesta-suspend-{name}-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-suspend-{name}-{}.redb", std::process::id()));
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),

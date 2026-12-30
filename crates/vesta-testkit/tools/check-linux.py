@@ -308,7 +308,7 @@ def main():
         server = ORDERS[order][0] if public else args.primary_dp or ORDERS[order][0]
         identity = args.public_identity if public else args.card_identity or args.lab / 'identity'
         ca = args.public_ca if order == 'sysmocom' else args.lab / 'smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem'
-        db = state / f'{index}-{order}.db'
+        db = state / f'{index}-{order}.redb'
         options = ['--rat', TOOLS.parent / 'fixtures/ts48-ppr2-rat.der'] if order == 'controlled-ppr2' else []
         if order in ('controlled-umpc', 'controlled-file-view', 'controlled-structure-file-view', 'controlled-file-termination'):
             options.extend(['--factory-env-classes', 'TA-HA'])
@@ -714,7 +714,7 @@ def main():
     for requested, name, order, extra in refusals:
         if not requested:
             continue
-        db = state / f'denied-{name}.db'
+        db = state / f'denied-{name}.redb'
         identity = args.lab / 'identity'
         ca = args.lab / 'smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem'
         run(*init_command(args.vesta, db, EID))

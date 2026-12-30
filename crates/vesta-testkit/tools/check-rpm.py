@@ -504,7 +504,7 @@ def main():
         subprocess.run(command, check=True)
 
     with tempfile.TemporaryDirectory() as temp:
-        db = Path(temp) / 'rpm.db'
+        db = Path(temp) / 'rpm.redb'
         profile = args.lab / 'smdpp-data/upp/VESTA.der'
         subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', Path(__file__).resolve().parents[1] / 'fixtures/ts48-ppr2-rat.der', '--factory-test-profile', profile), check=True)
         if args.device_change_only:

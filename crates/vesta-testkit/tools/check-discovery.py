@@ -273,7 +273,7 @@ def main():
             authorization = args.server
         args.signing_identity = identity
         args.peer_log = args.peer_log.resolve() if args.peer_log else work / 'dp.log'
-        db = work / 'card.db'
+        db = work / 'vesta.redb'
         subprocess.run(init_command(args.vesta, db, linux['EID'], '--root-ds', ROOT_DS), check=True)
         order = DiscoveryOrder(lab, linux['EID'], {'rspServerAddress': args.server, 'eventId': event})
         with (discovery_server(order, tls) as port, linux['local_smdpp'](args.smdpp.resolve(), work, int(args.server.split(':')[1]), args.peer_log),

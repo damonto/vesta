@@ -52,7 +52,7 @@ fn store(host: &mut Host, channel: u8, request: &str) -> Vec<u8> {
 
 #[test]
 fn single_port_get_eid_challenge_and_default_rat_sequences() {
-    let path = std::env::temp_dir().join(format!("vesta-sgp23-es10-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-sgp23-es10-{}.redb", std::process::id()));
     let rat = RulesAuthorisationTable::parse(&hex(DEFAULT_RAT)).unwrap();
     personalise(
         &path,
@@ -97,7 +97,7 @@ fn single_port_get_eid_challenge_and_default_rat_sequences() {
 
 #[test]
 fn empty_profile_list_and_memory_reset_sequences() {
-    let path = std::env::temp_dir().join(format!("vesta-sgp23-empty-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-sgp23-empty-{}.redb", std::process::id()));
     init(&path, parse_eid(EID1).unwrap()).unwrap();
     let mut host = Host::open(&path, None).unwrap();
     assert!(host.card.profiles().is_empty());
@@ -135,7 +135,7 @@ fn set_nickname_on_enabled_and_disabled_profiles() {
         (9, false, "Nickname 1", "Nickname 2", true),
     ] {
         let path = std::env::temp_dir().join(format!(
-            "vesta-sgp23-nickname-{sequence}-{}.db",
+            "vesta-sgp23-nickname-{sequence}-{}.redb",
             std::process::id()
         ));
         init(&path, parse_eid(EID1).unwrap()).unwrap();
@@ -220,7 +220,7 @@ fn store_two_blocks(host: &mut Host, channel: u8, request: &[u8]) -> Vec<u8> {
 fn nickname_character_limit_survives_segmented_store_and_reopen() {
     use crate::der::wrap;
 
-    let path = std::env::temp_dir().join(format!("vesta-nick-limit-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-nick-limit-{}.redb", std::process::id()));
     let iccid = hex("989209012143658709f5");
     init(&path, parse_eid(EID1).unwrap()).unwrap();
     let db = Store::open(&path).unwrap();
@@ -268,7 +268,7 @@ fn nickname_character_limit_survives_segmented_store_and_reopen() {
 #[test]
 fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
     use crate::der::wrap;
-    let path = std::env::temp_dir().join(format!("vesta-long-dp-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-long-dp-{}.redb", std::process::id()));
     let domain = [
         "a".repeat(63),
         "b".repeat(63),
@@ -395,7 +395,7 @@ fn mep_empty_memory_reset_on_the_command_port() {
         (MepMode::B, "030102", 1),
     ] {
         let path =
-            std::env::temp_dir().join(format!("vesta-sgp23-{mode:?}-{}.db", std::process::id()));
+            std::env::temp_dir().join(format!("vesta-sgp23-{mode:?}-{}.redb", std::process::id()));
         personalise(
             &path,
             parse_eid(EID1).unwrap(),
@@ -450,7 +450,7 @@ fn sep_case3_persists_profile_state_and_each_configured_notification() {
     let identity = (identity_dir.as_path(), "localhost:18443");
     let upp = std::fs::read(lab.join("smdpp-data/upp/VESTA.der")).unwrap();
     let iccid = wire_iccid(&profile_image(&upp).unwrap());
-    let path = std::env::temp_dir().join(format!("vesta-case3-events-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-case3-events-{}.redb", std::process::id()));
     init(&path, parse_eid(EID1).unwrap()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, false, &vesta_card::FIRST_ISDP_AID);
@@ -555,7 +555,7 @@ fn sep_memory_reset_for_operational_profiles_and_default_address() {
         (4, [5, 0xa0], true, true),
     ] {
         let path = std::env::temp_dir().join(format!(
-            "vesta-reset-sep-{sequence}-{}.db",
+            "vesta-reset-sep-{sequence}-{}.redb",
             std::process::id()
         ));
         personalise(

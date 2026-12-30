@@ -109,7 +109,7 @@ def main():
                         help='also verify PIN2 through Linux VHCI and the system pcscd')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='vesta-ccid-pin-') as temp:
-        db, pin = Path(temp) / 'card.db', Path(temp) / 'pin'
+        db, pin = Path(temp) / 'vesta.redb', Path(temp) / 'pin'
         pin.touch(mode=0o600)
         pin.write_text('9999\n')
         subprocess.run(init_command(args.vesta, db, LINUX['EID'], '--factory-test-profile',

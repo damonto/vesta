@@ -61,7 +61,7 @@ fn temp(s: &str) -> PathBuf {
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).unwrap();
     std::env::temp_dir().join(format!(
-        "vesta-aka-{s}-{:032x}.db",
+        "vesta-aka-{s}-{:032x}.redb",
         u128::from_be_bytes(nonce)
     ))
 }

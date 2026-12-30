@@ -94,7 +94,7 @@ def handshake(send, psk, encrypted):
 
 
 def exercise(vesta, lab, work):
-    db, endpoint = work / 'card.db', work / 'ecat.tsv'
+    db, endpoint = work / 'vesta.redb', work / 'ecat.tsv'
     subprocess.run(init_command(vesta, db, linux['EID'], '--factory-test-profile',
                     lab / 'smdpp-data/upp/VESTA.der'), check=True)
     endpoint.touch(mode=0o600)

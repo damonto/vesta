@@ -196,7 +196,7 @@ fn modem_reads_preinstalled_profile_iccid() {
 
 fn check_inventory(package: Option<&std::path::Path>, compat_enabled: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("card.db");
+    let path = dir.path().join("vesta.redb");
     let eid = vesta_card::Eid::EXAMPLE.into_bytes();
     let packages: Vec<_> = package.into_iter().collect();
     personalisation::personalise(
@@ -481,7 +481,7 @@ fn refresh_that_closes_isdr_invalidates_private_reads() {
 
 fn check_refresh(performed: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("card.db");
+    let path = dir.path().join("vesta.redb");
     personalisation::init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let package = include_bytes!("../../../vesta-testkit/fixtures/rsp/sgp23-operational1.der");
     let db = crate::storage::Store::open(&path).unwrap();

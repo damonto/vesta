@@ -31,7 +31,7 @@ def checks(mode):
 @contextmanager
 def reader(args, mode, work, rat=None, *, capability=7):
     from sgp23_sequences import DP1, MODES, linux, release, switch
-    db = work / 'card.db'
+    db = work / 'vesta.redb'
     port = MODES[mode]
     init = init_command(args.vesta, db, linux['EID'])
     if mode != 'SEP':

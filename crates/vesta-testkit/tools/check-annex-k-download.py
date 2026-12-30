@@ -201,7 +201,7 @@ def check_case(row, args, work, port, log, linux, rpm, download, exchange):
     assert hashlib.sha256(upp).hexdigest() == row['upp_sha256']
     ca = args.lab / 'smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem'
     signer = x509.load_der_x509_certificate((args.lab / 'identity/euicc.der').read_bytes()).public_key()
-    db = work / (case + '.db')
+    db = work / (case + '.redb')
     binding = x509.load_der_x509_certificate((args.lab / 'identity/dppb.der').read_bytes())
     san = binding.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     names, rest = rpm['field'](san.public_bytes(), 0x30)

@@ -168,7 +168,7 @@ mod tests {
     fn signed_distribution_points_and_persistent_lower_bound() {
         let issuer = X509::from_der(fixture!("ci.der")).unwrap();
         let dp = X509::from_der(fixture!("dp.der")).unwrap();
-        let path = std::env::temp_dir().join(format!("vesta-crl-{}.db", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vesta-crl-{}.redb", std::process::id()));
         let db = Store::create(&path).unwrap();
         db.execute(card_records::INSERT_RSP_CLOCK, []).unwrap();
         db.execute(card_records::SET_RSP_CLOCK_LOWER_TIME_BY_ALL, [])

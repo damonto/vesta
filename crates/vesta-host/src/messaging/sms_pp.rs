@@ -506,7 +506,8 @@ mod tests {
 
     #[test]
     fn native_sim_groups_resume_after_reopen_with_the_original_port_mode() {
-        let path = std::env::temp_dir().join(format!("vesta-native-sms-{}.db", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("vesta-native-sms-{}.redb", std::process::id()));
         for broadcast in [false, true] {
             let db = Store::create(&path).unwrap();
             db.seed_profile(&[0; 10], &[0; 10]);

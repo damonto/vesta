@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn short_read_after_one_blob_chunk_rolls_back_and_reopen_returns_previous_data() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("stage.db");
+        let path = dir.path().join("stage.redb");
         let db = Store::create(&path).unwrap();
         for size in [2501, BUFFER_BYTES * 2 + 1, BUFFER_BYTES + 1] {
             let mut source = Package::default();

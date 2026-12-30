@@ -489,7 +489,7 @@ def main():
             stack.enter_context(linux['local_smdpp'](args.smdpp.resolve(), dp, args.dp_port + index,
                                                      dp / 'server.log', address=address))
         for sequence in args.sequences or available:
-            db = work / f'{sequence}.db'
+            db = work / f'{sequence}.redb'
             subprocess.run(init_command(args.vesta, db, linux['EID']), check=True)
             with linux['mounted'](args, db, identity, ADDRESSES[0]):
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--client', str(sequence),

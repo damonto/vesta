@@ -482,7 +482,7 @@ fn stage_parameters(host: &mut Host) {
 
 fn factory_test_database(name: &str) -> std::path::PathBuf {
     let source = std::path::PathBuf::from(std::env::var_os("VESTA_TS48_DER").unwrap());
-    let path = std::env::temp_dir().join(format!("vesta-csim-{name}-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-csim-{name}-{}.redb", std::process::id()));
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),

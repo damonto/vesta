@@ -257,7 +257,7 @@ def main():
         client_options = ['--mep', args.mep]
     with linux['local_smdpp'](args.smdpp.resolve(), dp, args.dp_port, dp / 'server.log', address=ADDRESS):
         for name, clients in phases:
-            db = work / f'{name}.db'
+            db = work / f'{name}.redb'
             subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', rat, *card_options), check=True)
             for phase in clients:
                 with linux['mounted'](args, db, lab / 'identity', ADDRESS):

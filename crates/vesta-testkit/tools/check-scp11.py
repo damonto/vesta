@@ -293,7 +293,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='vesta-scp11-') as temp:
         for width in (8, 16):
             work = Path(temp)
-            db = work / f's{width}.db'
+            db = work / f's{width}.redb'
             ca, card_key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
             upp = work / 'domain.der'
             upp.write_bytes(package(source, ca, card_key, width))

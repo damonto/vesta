@@ -9,8 +9,8 @@ Download a Linux x86_64, Linux ARM64 or Windows x64 package from [GitHub Release
 Run these commands from the extracted release directory. For `rsp-v3`, add `--certification-data PLATFORM_LABEL DISCOVERY_BASE_URL` to `init` using your platform's DLOA information. [Certification settings](docs/configuration.md#certification-and-discovery)
 
 ```sh
-./vesta init card.db 89049032123451234512345678901235
-./vesta serve card.db --listen-address 127.0.0.1:3240
+./vesta init vesta.redb 89049032123451234512345678901235
+./vesta serve vesta.redb --listen-address 127.0.0.1:3240
 ```
 
 Use a new database path and a 32-digit EID. Leave Vesta running, then follow the [reader guide](docs/reader.md) to attach it and connect your LPA. A new card starts with an empty profile list.

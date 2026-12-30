@@ -73,7 +73,7 @@ pub(crate) fn database_with_upp(
     let mut nonce = [0; 8];
     platform_entropy(&mut nonce).unwrap();
     let path = std::env::temp_dir().join(format!(
-        "vesta-ota-{test}-{:016x}.db",
+        "vesta-ota-{test}-{:016x}.redb",
         u64::from_ne_bytes(nonce)
     ));
     personalise(

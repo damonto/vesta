@@ -66,7 +66,7 @@ fn power_loss_exposes_only_the_signed_interruption() {
         process::exit(73);
     }
 
-    let path = std::env::temp_dir().join(format!("vesta-rpm-loss-{}.db", process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-rpm-loss-{}.redb", process::id()));
     let profile = lab.join("smdpp-data/upp/VESTA.der");
     personalise(
         &path,

@@ -29,7 +29,7 @@ Locking the bound applet or terminating its application directory cancels an unf
 
 ## Linux reader
 
-For a database with the target Profile already installed, run `target/debug/vesta serve card.db --listen-address 127.0.0.1:3240 --ecat-endpoint client.tsv`. The [reader configuration](../../crates/vesta-host/src/cli/serve/ecat.rs) is independent of the RSP identity directory. It binds one endpoint after database recovery and before the reader starts listening. A malformed file, a missing application or a suspended card prevents the reader from starting.
+For a database with the target Profile already installed, run `target/debug/vesta serve vesta.redb --listen-address 127.0.0.1:3240 --ecat-endpoint client.tsv`. The [reader configuration](../../crates/vesta-host/src/cli/serve/ecat.rs) is independent of the RSP identity directory. It binds one endpoint after database recovery and before the reader starts listening. A malformed file, a missing application or a suspended card prevents the reader from starting.
 
 Keep `client.tsv` private to the service account. Supply one UTF-8 row without a header. Separate the following six fields with tabs.
 

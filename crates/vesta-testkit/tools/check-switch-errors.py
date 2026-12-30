@@ -267,7 +267,7 @@ def main():
             (dp / name).write_bytes(INFO['sample_png'](number))
     with linux['local_smdpp'](args.smdpp.resolve(), dp, args.dp_port, dp / 'server.log', address=INFO['ADDRESS']):
         for phase in ('ordinary', 'enable-policy', 'disable-policy'):
-            db = work / f'{phase}.db'
+            db = work / f'{phase}.redb'
             subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', args.fixtures / 'rat.der'), check=True)
             with linux['mounted'](args, db, lab / 'identity', INFO['ADDRESS']):
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--client', phase,

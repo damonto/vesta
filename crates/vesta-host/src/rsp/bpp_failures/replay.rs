@@ -23,7 +23,7 @@ fn replay() {
     let class = meta.class;
     let iccid = meta.iccid;
     let temporary = tempfile::tempdir().unwrap();
-    let path = temporary.path().join("replay.db");
+    let path = temporary.path().join("replay.redb");
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),

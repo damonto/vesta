@@ -293,7 +293,7 @@ fn cat_tp_operational_limits_survive_reopen_and_reject_invalid_sizes() {
     let size_offset = package.len() - 2;
     package.extend(remaining);
 
-    let path = std::env::temp_dir().join(format!("vesta-cat-tp-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-cat-tp-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let open_fixture = || Store::open(&path).unwrap();
     insert_profile(
@@ -334,7 +334,7 @@ fn toolkit_busy_on_first_command_allows_terminal_capability_retry() {
         "../../../vesta-testkit/fixtures/javacard/atr-event.der"
     ));
     upp.extend(end);
-    let path = std::env::temp_dir().join(format!("vesta-atr-busy-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-atr-busy-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -520,7 +520,7 @@ fn mms_transfer_status_survives_host_restart() {
 fn toolkit_restart_traces(order: &str, traces: [&str; 2]) {
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let upp = std::fs::read(Path::new(&lab).join(format!("smdpp-data/upp/{order}.der"))).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-{order}-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-{order}-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);

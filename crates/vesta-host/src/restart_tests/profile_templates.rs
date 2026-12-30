@@ -58,7 +58,8 @@ fn saip_implicit_selection_and_optional_inventory_survive_reopen() {
         vesta_profile::install(&build(0x54, 0x41)),
         Err(vesta_profile::Error::Encoding)
     ));
-    let path = std::env::temp_dir().join(format!("vesta-saip-implicit-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-saip-implicit-{}.redb", std::process::id()));
     let upp = path.with_extension("der");
     std::fs::write(&upp, build(0x42, 0x41)).unwrap();
     let sd = hex("f056455354d0");
@@ -150,7 +151,7 @@ fn csim_template_revisions_preserve_access_rules_and_replay() {
         Some(5)
     );
 
-    let path = std::env::temp_dir().join(format!("vesta-csim-v2-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-csim-v2-{}.redb", std::process::id()));
     let upp = path.with_extension("der");
     std::fs::write(&upp, build(false, &[2])).unwrap();
     for (ports, mode) in [
@@ -251,7 +252,7 @@ fn df5gs_versions_preserve_geometry_and_replay() {
         }
     }
 
-    let path = std::env::temp_dir().join(format!("vesta-df5gs-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-df5gs-{}.redb", std::process::id()));
     let upp = path.with_extension("der");
     std::fs::write(&upp, build(3, false)).unwrap();
     for (ports, mode) in [
@@ -292,7 +293,7 @@ fn df5gs_versions_preserve_geometry_and_replay() {
 fn iot_explicit_pins_override_global_administrative_and_local_defaults() {
     // TCA 3.3.1.2 §8.2.5.13. Global PIN/PUK precede PE-IoT, local PIN follows it.
     let package = include_bytes!("../../../vesta-testkit/fixtures/tca/iot-pin.der");
-    let path = std::env::temp_dir().join(format!("vesta-iot-pin-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-iot-pin-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, package, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -351,7 +352,7 @@ fn mf_do_not_create_preserves_default_ef_on_reopen() {
         }
         upp.extend(der::wrap(pe.tag, &fields));
     }
-    let path = std::env::temp_dir().join(format!("vesta-mf-defaults-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-mf-defaults-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let open_fixture = || Store::open(&path).unwrap();
     insert_profile(&open_fixture(), &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -369,7 +370,8 @@ fn mf_do_not_create_preserves_default_ef_on_reopen() {
 #[test]
 fn non_imsi_usim_selects_its_own_supi_and_rechecks_pin_after_reopen() {
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.12.6-v3.der");
-    let path = std::env::temp_dir().join(format!("vesta-non-imsi-supi-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-non-imsi-supi-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -483,7 +485,7 @@ fn iot_minimal_profile_preserves_pin_state_and_file_updates() {
     let image = profile_image(package).unwrap();
     vesta_card::Card::validate_pin_personalization(&image).unwrap();
     assert_eq!(image.iccid.as_slice(), hex("89019990001234567893"));
-    let path = std::env::temp_dir().join(format!("vesta-iot-5gs-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-iot-5gs-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, package, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -576,7 +578,7 @@ fn usim_33_template_revisions_replay_only_when_installed() {
             _ => package.extend(pe.raw),
         }
     }
-    let path = std::env::temp_dir().join(format!("vesta-usim-33-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-usim-33-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -660,7 +662,7 @@ fn snpn_and_prose_optional_files_survive_reopen() {
             }
         }
     }
-    let path = std::env::temp_dir().join(format!("vesta-snpn-prose-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-snpn-prose-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -729,7 +731,8 @@ fn iot_adm_is_generated_only_at_installation() {
 #[test]
 fn cold_open_requires_committed_iot_pin_state() {
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/iot-5gs.der");
-    let path = std::env::temp_dir().join(format!("vesta05-pin-snapshot-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta05-pin-snapshot-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let open_fixture = || Store::open(&path).unwrap();
     insert_profile(&open_fixture(), upp, 2, false, &vesta_card::FIRST_ISDP_AID);

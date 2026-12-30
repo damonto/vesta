@@ -49,7 +49,7 @@ def execute(args, mode, sequence, work):
     busy = int(section.split('.')[-1]) != SECTIONS[mode]
     # Reuse the enabled-profile setup for the conditional catBusy cases.
     number = (2 if mode == 'SEP' else 4) if busy else int(suffix)
-    db, rat = work / 'card.db', work / 'rat.der'
+    db, rat = work / 'vesta.redb', work / 'rat.der'
     rules = info['default_rat']()
     options = []
     if mode != 'SEP':

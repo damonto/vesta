@@ -277,7 +277,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         variants = [*CASES, 'Ov3'] if args.server_variants else 'ABC' if args.v3_server_cases else CASES
         for variant in variants:
-            card = Path(directory) / f'{variant}.db'
+            card = Path(directory) / f'{variant}.redb'
             lab = variant_lab(args.lab, variant)
             identity, server, flags = lab / 'identity', ADDRESS, []
             if args.server_variants or args.v3_server_cases:

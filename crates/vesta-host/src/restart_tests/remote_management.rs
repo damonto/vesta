@@ -474,7 +474,8 @@ fn rfm_pin_retry_and_replay_counter_commit_together() {
 #[test]
 #[ignore = "requires the TS.48 UPP in VESTA_TS48_DER"]
 fn reopen_rejects_rfm_referencing_an_absent_adf() {
-    let path = std::env::temp_dir().join(format!("vesta-rfm-absent-adf-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-rfm-absent-adf-{}.redb", std::process::id()));
     let mut upp = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
@@ -509,7 +510,7 @@ fn remote_file_watches_survive_reopen_before_any_ota_message() {
         "../../../vesta-testkit/fixtures/javacard/remote-file-event.der"
     ));
     package.extend(end);
-    let path = std::env::temp_dir().join(format!("vesta-remote-watch-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-remote-watch-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -536,7 +537,7 @@ fn remote_file_watches_survive_reopen_before_any_ota_message() {
 fn authenticated_sms_record_commits_only_supported_rfm_and_preserves_tpdu() {
     let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
     let package = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-OTA-RFM.der")).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-ota-record-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-ota-record-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);

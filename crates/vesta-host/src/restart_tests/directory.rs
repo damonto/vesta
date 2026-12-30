@@ -4,7 +4,7 @@ use crate::storage::access::profiles as profile_records;
 #[test]
 fn open_rejects_invalid_isdp_aids() {
     let package = OPERATIONAL_PROFILE_1;
-    let path = std::env::temp_dir().join(format!("vesta-isdp-invalid-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-isdp-invalid-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let open_fixture = || Store::open(&path).unwrap();
     let image = profile_image(package).unwrap();

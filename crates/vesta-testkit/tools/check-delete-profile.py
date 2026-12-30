@@ -111,7 +111,7 @@ def main():
         PEER['prepare_server'](args.lab, dp, 0, args.lab / 'identity', archive)
     for i in (1, 2, 3):
         shutil.copy(args.fixtures / 'dp' / f'profile_O{i}.png', dp)
-    master = state / 'master.db'
+    master = state / 'master.redb'
     subprocess.run(init_command(args.vesta, master, linux['EID'], '--rat', args.fixtures / 'rat.der'), check=True)
     def invoke(card, phase, number, case=4, sequence=1):
         with linux['mounted'](args, card, args.lab / 'identity', INFO['ADDRESS']):
@@ -125,7 +125,7 @@ def main():
             for case in (3, 4):
                 for sequence in sequences:
                     section = 1 + 2 * (case - 3) + int(number > 1)
-                    card = state / f'{section}-{sequence}.db'
+                    card = state / f'{section}-{sequence}.redb'
                     shutil.copy2(master, card)
                     for phase in ('exercise', 'reopen'):
                         invoke(card, phase, number, case, sequence)

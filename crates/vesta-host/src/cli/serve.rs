@@ -220,7 +220,7 @@ mod tests {
     fn vpcd_requires_its_own_reader_options() {
         let parse = |args: &[&str]| {
             Cli::try_parse_from(
-                ["vesta", "serve", "card.db"]
+                ["vesta", "serve", "vesta.redb"]
                     .into_iter()
                     .chain(args.iter().copied()),
             )
@@ -274,7 +274,7 @@ mod tests {
     fn requires_named_listener_and_complete_identity() {
         let parse = |args: &[&str]| {
             Cli::try_parse_from(
-                ["vesta", "serve", "card.db"]
+                ["vesta", "serve", "vesta.redb"]
                     .into_iter()
                     .chain(args.iter().copied()),
             )
@@ -323,7 +323,7 @@ mod tests {
         }
         let parse_with_listener = |args: &[&str]| {
             Cli::try_parse_from(
-                ["vesta", "serve", "card.db", "--listen-address", "addr"]
+                ["vesta", "serve", "vesta.redb", "--listen-address", "addr"]
                     .into_iter()
                     .chain(args.iter().copied()),
             )

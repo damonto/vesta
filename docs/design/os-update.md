@@ -34,7 +34,7 @@ Inspect the verified release metadata, stop the managed reader, apply the releas
 python3 "$manager" --verifier "$verifier" "$store" inspect /path/to/package
 python3 "$manager" --verifier "$verifier" "$store" apply /path/to/package
 python3 "$manager" --verifier "$verifier" "$store" status
-python3 "$manager" --verifier "$verifier" "$store" serve card.db --listen-address 127.0.0.1:3240 \
+python3 "$manager" --verifier "$verifier" "$store" serve vesta.redb --listen-address 127.0.0.1:3240 \
     --identity-dir /path/to/identity --smdp-address localhost:18443
 ```
 

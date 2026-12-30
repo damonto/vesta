@@ -202,7 +202,7 @@ def run(args, work, mode):
     identity = prepare_second_server(args.lab, work)
     reader = tool('check-annex-k-download.py')['card_reader']
     linux = tool('check-linux.py')
-    db = work / 'card.db'
+    db = work / 'vesta.redb'
     ports = [] if mode == 'sep' else [f'--mep-{mode}-ports', '3' if mode == 'a1' else '2']
     subprocess.run(init_command(args.vesta, db, linux['EID'], *ports), check=True)
 

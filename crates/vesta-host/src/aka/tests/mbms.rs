@@ -1,4 +1,4 @@
-//! MBMS SQL failure paths at the real APDU commit boundary.
+//! MBMS storage failures at the real APDU commit boundary.
 use super::*;
 use crate::storage::access::credentials as credential_records;
 use crate::storage::access::profiles as profile_records;

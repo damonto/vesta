@@ -14,7 +14,7 @@ fn legacy_server_receives_the_same_info2_as_the_lpa() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let identity = lab.join("identity");
     let path =
-        std::env::temp_dir().join(format!("vesta-legacy-download-{}.db", std::process::id()));
+        std::env::temp_dir().join(format!("vesta-legacy-download-{}.redb", std::process::id()));
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -269,7 +269,7 @@ fn peer_switch_binds_download_and_discovery_to_the_authenticated_server() {
         .unwrap()
         .to_string()
         .contains("duplicate RSP server"));
-    let path = std::env::temp_dir().join(format!("vesta-peers-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-peers-{}.redb", std::process::id()));
     init(&path, eid).unwrap();
     let mut host = Host::open(&path, Some((&dir, PRIMARY))).unwrap();
     host.power_on();
@@ -334,8 +334,10 @@ fn signing_key_selection_checks_the_list_and_keeps_the_key_for_the_session() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let dir = lab.join("multiple-signers/identity");
     let eid = parse_eid("89049032123451234512345678901235").unwrap();
-    let path =
-        std::env::temp_dir().join(format!("vesta-signing-selection-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "vesta-signing-selection-{}.redb",
+        std::process::id()
+    ));
     init(&path, eid).unwrap();
     let mut host = Host::open(&path, Some((&dir, PRIMARY))).unwrap();
     host.power_on();

@@ -440,7 +440,7 @@ fn host_queries_do_not_reset_channels_and_state_survives_reopening() {
     for protocol in [Protocol::T0, Protocol::T1] {
         for mode in [None, Some(MepMode::B), Some(MepMode::A1), Some(MepMode::A2)] {
             let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("card.db");
+            let path = directory.path().join("vesta.redb");
             personalise(
                 &path,
                 vesta_card::Eid::EXAMPLE.into_bytes(),

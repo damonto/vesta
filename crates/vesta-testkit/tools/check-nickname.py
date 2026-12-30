@@ -63,7 +63,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         for sequence in range(1, 10):
             source = args.enabled_card if 5 <= sequence <= 8 else args.disabled_card
-            card = Path(work) / f'{sequence}.db'
+            card = Path(work) / f'{sequence}.redb'
             shutil.copy2(source, card)
 
             def client(phase):

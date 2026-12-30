@@ -82,7 +82,7 @@ def execute(args, mode, sequence, work):
     port = MODES[mode]
     operation, n = checks(mode)[sequence]
     count, enabled = setup(operation, n, port)
-    db = work / 'card.db'
+    db = work / 'vesta.redb'
     init = init_command(args.vesta, db, linux['EID'])
     if port != 'sep':
         init.extend([f'--mep-{port}-ports', '2' if port == 'b' else '3'])

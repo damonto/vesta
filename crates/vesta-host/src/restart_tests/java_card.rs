@@ -96,7 +96,8 @@ fn reference_arguments_relink_and_keep_their_owner_across_calls() {
         "../../../vesta-testkit/fixtures/javacard/identity-client.der"
     ));
     upp.extend(end);
-    let path = std::env::temp_dir().join(format!("vesta-peer-identity-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-peer-identity-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -220,7 +221,8 @@ fn persisted_peer_reference_commits_with_the_client_snapshot() {
         "../../../vesta-testkit/fixtures/javacard/stored-counter-client.der"
     ));
     upp.extend(end);
-    let path = std::env::temp_dir().join(format!("vesta-stored-counter-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-stored-counter-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -260,7 +262,7 @@ fn imported_cap_requires_complete_instance_snapshots_on_reopen() {
     let optional = wrap(header.tag, &header.value[2..]); // Remove mandated NULL.
     package.extend(wrap(0xa8, &[optional.as_slice(), fields].concat()));
     package.extend(end);
-    let path = std::env::temp_dir().join(format!("vesta-imported-cap-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-imported-cap-{}.redb", std::process::id()));
     let upp = path.with_extension("der");
     std::fs::write(&upp, &package).unwrap();
     for (ports, mode) in [
@@ -309,7 +311,7 @@ fn optional_applet_event_package_keeps_its_committed_inventory_on_reopen() {
     let optional = der::wrap(header.tag, &header.value[2..]);
     upp.extend(der::wrap(0xa8, &[optional.as_slice(), fields].concat()));
     upp.extend(end);
-    let path = std::env::temp_dir().join(format!("vesta-uninstall-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-uninstall-{}.redb", std::process::id()));
     let source = path.with_extension("der");
     std::fs::write(&source, upp).unwrap();
     personalise(
@@ -333,7 +335,7 @@ fn optional_applet_event_package_keeps_its_committed_inventory_on_reopen() {
 fn random_applet_keeps_its_installation_nonce_across_restarts() {
     let lab = std::path::PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let upp = std::fs::read(lab.join("smdpp-data/upp/VESTA-RANDOM.der")).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-random-nonce-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-random-nonce-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     drop(Host::open(&path, None).unwrap());
     let open_fixture = || Store::open(&path).unwrap();
@@ -377,7 +379,7 @@ fn java_card_instances_are_scoped_and_recover_independent_fields() {
     upp.extend(pe);
     upp.extend(der::wrap(0xa8, &[header, second].concat()));
     upp.extend(end);
-    let path = std::env::temp_dir().join(format!("vesta-jc-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-jc-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     let isdp = vesta_card::FIRST_ISDP_AID;
@@ -449,7 +451,7 @@ fn package_static_image_commits_once_and_recovers_after_failed_write() {
     ));
     upp.extend(end);
     let path =
-        std::env::temp_dir().join(format!("vesta-static-recovery-{}.db", std::process::id()));
+        std::env::temp_dir().join(format!("vesta-static-recovery-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);

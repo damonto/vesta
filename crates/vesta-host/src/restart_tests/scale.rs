@@ -17,7 +17,7 @@ fn single_card_scale() {
     };
     for &size in sizes {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("card.db");
+        let path = dir.path().join("vesta.redb");
         let ids = seed(&path, &package, iccid, size);
         let last = ids.last().unwrap();
         let mut host = Host::open(&path, None).unwrap();

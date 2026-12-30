@@ -16,7 +16,7 @@ parser.add_argument('--port', default=3269, type=int)
 args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix='vesta-ccid-interface-') as directory:
     probe = Path(directory) / 'probe'
-    db = Path(directory) / 'card.db'
+    db = Path(directory) / 'vesta.redb'
     linux['run']('cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                  tools / 'ccid-interface.c', '-o', probe)
     linux['run'](*init_command(args.vesta, db, linux['EID']))

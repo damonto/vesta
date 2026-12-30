@@ -6,7 +6,7 @@ use vesta_profile::ProfileSource;
 #[test]
 fn local_rollback_preserves_prior_writes_and_the_next_commit() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("card.db");
+    let path = directory.path().join("vesta.redb");
     let store = Store::create(&path).unwrap();
     assert!(Store::open(&path).is_err());
     let tx = store.transaction().unwrap();
@@ -55,7 +55,7 @@ fn failed_cascade_inside_a_transaction_preserves_profiles_indexes_and_packages()
         testing::{Fault, Write},
     };
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cascade.db");
+    let path = directory.path().join("cascade.redb");
     let store = Store::create(&path).unwrap();
     let tx = store.transaction().unwrap();
     store.seed_profile(&[1; 10], &[1; 5]);
@@ -81,19 +81,14 @@ fn failed_cascade_inside_a_transaction_preserves_profiles_indexes_and_packages()
 }
 
 #[test]
-fn sqlite_family_and_its_sidecars_are_preserved() {
+fn opening_an_invalid_card_leaves_its_contents_intact() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("old.db");
-    let wal = directory.path().join("old.db-wal");
-    let shm = directory.path().join("old.db-shm");
-    fs::write(&path, b"SQLite format 3\0test").unwrap();
-    fs::write(&wal, b"WAL").unwrap();
-    fs::write(&shm, b"SHM").unwrap();
-    let error = Store::open(&path).err().unwrap().to_string();
-    assert!(error.contains("matching older Vesta"));
-    assert_eq!(fs::read(&path).unwrap(), b"SQLite format 3\0test");
-    assert_eq!(fs::read(wal).unwrap(), b"WAL");
-    assert_eq!(fs::read(shm).unwrap(), b"SHM");
+    let path = directory.path().join("vesta.redb");
+    let contents = b"not a card database";
+    fs::write(&path, contents).unwrap();
+    assert!(Store::inspect_format(&path).is_err());
+    assert!(Store::open(&path).is_err());
+    assert_eq!(fs::read(path).unwrap(), contents);
 }
 
 #[test]
@@ -188,7 +183,7 @@ fn interrupted_package_write_can_retry_inside_the_same_transaction() {
     }
 
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("package.db");
+    let path = directory.path().join("package.redb");
     let iccid = [2; 10];
     let store = Store::create(&path).unwrap();
     let tx = store.transaction().unwrap();
@@ -213,7 +208,7 @@ fn interrupted_package_write_can_retry_inside_the_same_transaction() {
 #[test]
 fn named_repair_and_completion_marker_commit_together_on_retry() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("repair.db");
+    let path = directory.path().join("repair.redb");
     let store = Store::create(&path).unwrap();
     let mut steps = [
         Migration {
@@ -258,7 +253,7 @@ fn named_repair_and_completion_marker_commit_together_on_retry() {
 #[test]
 fn open_validates_the_repaired_card_and_preserves_an_incompatible_current_card() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("compatibility.db");
+    let path = directory.path().join("compatibility.redb");
     drop(Store::create(&path).unwrap());
     let steps = [Migration {
         name: "restore-port-layout",

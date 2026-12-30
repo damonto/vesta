@@ -80,7 +80,7 @@ def main():
     linux = runpy.run_path(str(TOOLS / 'check-linux.py'))
     for seq, (initial, replacement) in enumerate([('', DP1), (DP1, DP2), (DP1, ''), ('', '')], 1):
         with tempfile.TemporaryDirectory() as directory:
-            card = Path(directory) / 'card.db'
+            card = Path(directory) / 'vesta.redb'
             command = init_command(args.vesta, card, linux['EID'], '--root-ds', ROOT)
             if initial:
                 command.extend(['--default-dp', initial])
@@ -97,7 +97,7 @@ def main():
             print(f'4.2.9.2.1 sequence {seq:02} passed, including cold readback.', flush=True)
 
     with tempfile.TemporaryDirectory() as directory:
-        card = Path(directory) / 'card.db'
+        card = Path(directory) / 'vesta.redb'
         subprocess.run(init_command(args.vesta, card, linux['EID'], '--root-ds', *ROOTS), check=True)
         for phase in ('set', 'clear', 'cleared'):
             with linux['mounted'](args, card, args.identity, server=None):

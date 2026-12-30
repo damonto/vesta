@@ -35,8 +35,8 @@ The [Variant O NIST test identity](sgp26-test-identity/) contains the eUICC, EUM
 From the repository root, create a new test card with the EID from the eUICC certificate. Replace `localhost:18443` with the address of your test SM-DP+.
 
 ```sh
-target/debug/vesta init sgp26-card.db 89049032123451234512345678901235
-target/debug/vesta serve sgp26-card.db \
+target/debug/vesta init sgp26-card.redb 89049032123451234512345678901235
+target/debug/vesta serve sgp26-card.redb \
   --listen-address 127.0.0.1:3240 \
   --identity-dir docs/references/gsma/sgp26-test-identity \
   --smdp-address localhost:18443

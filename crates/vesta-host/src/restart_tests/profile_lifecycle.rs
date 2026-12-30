@@ -9,7 +9,8 @@ use crate::storage::testing::{Fault, Write};
 #[ignore = "requires the TS.48 UPP in VESTA_TS48_DER"]
 fn stored_owner_must_match_the_original_profile_even_without_ppr() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-profile-owner-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-profile-owner-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     drop(Host::open(&path, None).unwrap());
     let open_fixture = || Store::open(&path).unwrap();
@@ -38,7 +39,7 @@ fn refresh_survives_host_restart_and_restores_operational_profile() {
     let package =
         std::fs::read(std::env::var_os("VESTA_TS48_DER").expect("expected VESTA_TS48_DER"))
             .unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-switch-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-switch-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
 
     let operational = vesta_card::FIRST_ISDP_AID;
@@ -166,7 +167,8 @@ fn refresh_switch_and_test_memory_reset_queue_signed_notifications() {
     let package = std::fs::read(lab.join("smdpp-data/upp/VESTA.der")).unwrap();
     let dir = lab.join("identity");
     let identity = (dir.as_path(), "localhost:18443");
-    let path = std::env::temp_dir().join(format!("vesta-notifications-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-notifications-{}.redb", std::process::id()));
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -406,7 +408,8 @@ fn refresh_switch_and_test_memory_reset_queue_signed_notifications() {
 
 #[test]
 fn stored_rpm_result_visibility_follows_the_rsp_edition() {
-    let path = std::env::temp_dir().join(format!("vesta-rpm-visibility-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-rpm-visibility-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     // Both builds use the same database format. Preserve the signed payload.
     let db = Store::open(&path).unwrap();
@@ -448,7 +451,7 @@ fn stored_rpm_result_visibility_follows_the_rsp_edition() {
 
 #[test]
 fn default_server_survives_restart_and_reset_clears_it() {
-    let path = std::env::temp_dir().join(format!("vesta-address-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-address-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let mut host = Host::open(&path, None).unwrap();
     open_isdr(&mut host);
@@ -541,7 +544,7 @@ fn memory_reset_commits_deletion_and_preserves_notification_sequence() {
 
 #[test]
 fn nickname_acknowledgement_requires_a_durable_update() {
-    let path = std::env::temp_dir().join(format!("vesta-nickname-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-nickname-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(
@@ -583,8 +586,10 @@ fn deleting_a_profile_rolls_back_partially_removed_recipients() {
     let lab = std::path::PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let identity_dir = lab.join("identity");
     let identity = (identity_dir.as_path(), "localhost");
-    let path =
-        std::env::temp_dir().join(format!("vesta-delete-recipients-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "vesta-delete-recipients-{}.redb",
+        std::process::id()
+    ));
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -657,7 +662,7 @@ fn deleting_a_profile_rolls_back_partially_removed_recipients() {
 fn failed_reset_markers_cannot_delete_a_profile_on_reopen() {
     use crate::storage::OptionalRecord;
 
-    let path = std::env::temp_dir().join(format!("vesta-reset-marker-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-reset-marker-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(
@@ -719,7 +724,7 @@ fn memory_reset_recovers_after_process_loss_and_cancels_on_storage_error() {
     }
     let eid = parse_eid("89049032123451234512345678901235").unwrap();
     let package = OPERATIONAL_PROFILE_1;
-    let path = std::env::temp_dir().join(format!("vesta-reset-loss-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-reset-loss-{}.redb", std::process::id()));
     personalise(
         &path,
         eid,
@@ -829,7 +834,7 @@ fn memory_reset_recovers_after_process_loss_and_cancels_on_storage_error() {
 fn memory_reset_recovers_each_mep_layout() {
     for mode in [MepMode::B, MepMode::A2, MepMode::A1] {
         let path =
-            std::env::temp_dir().join(format!("vesta-reset-{mode:?}-{}.db", std::process::id()));
+            std::env::temp_dir().join(format!("vesta-reset-{mode:?}-{}.redb", std::process::id()));
         personalise(
             &path,
             vesta_card::Eid::EXAMPLE.into_bytes(),
@@ -874,7 +879,7 @@ fn memory_reset_recovers_each_mep_layout() {
 #[ignore = "set VESTA_TS48_DER to the unpacked GSMA TS.48 v2.0 fixture"]
 fn refresh_state_change_closes_every_supplementary_channel_and_persists_the_switch() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-cat-complete-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-cat-complete-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let aid = vesta_card::isdp_aid(0x16).unwrap();
     let db = Store::open(&path).unwrap();
@@ -925,7 +930,8 @@ fn refresh_state_change_closes_every_supplementary_channel_and_persists_the_swit
 
 #[test]
 fn rsp_challenge_needs_no_identity_and_rejects_unexpected_fields() {
-    let path = std::env::temp_dir().join(format!("vesta-es10-challenge-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-es10-challenge-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let mut host = Host::open(&path, None).unwrap();
     open_isdr(&mut host);
@@ -956,7 +962,7 @@ fn rsp_challenge_needs_no_identity_and_rejects_unexpected_fields() {
 
 #[test]
 fn logical_and_memory_resets_apply_their_respective_rsp_session_scope() {
-    let path = std::env::temp_dir().join(format!("vesta-rsp-reset-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-rsp-reset-{}.redb", std::process::id()));
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
@@ -1053,7 +1059,7 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
     let fixture = std::fs::read(lab.join("smdpp-data/upp/VESTA.der")).unwrap();
     let identity_dir = lab.join("identity");
     let identity = (identity_dir.as_path(), "localhost:18443");
-    let path = std::env::temp_dir().join(format!("vesta-mep-notify-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-mep-notify-{}.redb", std::process::id()));
     personalise(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -1178,7 +1184,7 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
     let fixture = std::fs::read(lab.join("smdpp-data/upp/VESTA.der")).unwrap();
     let dir = lab.join("identity");
     let identity = (dir.as_path(), "localhost:18443");
-    let path = std::env::temp_dir().join(format!("vesta-rpm-switch-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-rpm-switch-{}.redb", std::process::id()));
     personalise(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -1315,7 +1321,7 @@ fn enterprise_reference_transfer_is_atomic_and_survives_reopen() {
     let other = with_iccid_suffix(&fixture, 0x58);
     let first = wire_iccid(&profile_image(&fixture).unwrap());
     let second = wire_iccid(&profile_image(&other).unwrap());
-    let path = std::env::temp_dir().join(format!("vesta-enterprise-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-enterprise-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let host = Host::open(&path, None).unwrap();
     insert_profile(&host.db, &fixture, 2, false, &vesta_card::FIRST_ISDP_AID);
@@ -1687,7 +1693,7 @@ fn cold_open_validates_switch_and_termination_markers_on_each_port() {
 #[ignore = "requires VESTA_TEST_LAB"]
 fn prepare_download_validates_der_before_returning_no_session() {
     let lab = std::path::PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
-    let path = std::env::temp_dir().join(format!("vesta-bf21-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-bf21-{}.redb", std::process::id()));
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),

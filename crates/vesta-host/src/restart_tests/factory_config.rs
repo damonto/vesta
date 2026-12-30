@@ -7,27 +7,10 @@ use crate::storage::access::registry as registry_records;
 use crate::storage::testing::{Fault, Write};
 
 #[test]
-fn legacy_sqlite_card_and_wal_survive_a_failed_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("card.db");
-    let wal = dir.path().join("card.db-wal");
-    let header = b"SQLite format 3\0legacy card";
-    std::fs::write(&path, header).unwrap();
-    std::fs::write(&wal, b"legacy WAL").unwrap();
-    assert!(Host::open(&path, None)
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("SQLite"));
-    assert_eq!(std::fs::read(path).unwrap(), header);
-    assert_eq!(std::fs::read(wal).unwrap(), b"legacy WAL");
-}
-
-#[test]
 fn factory_protection_profile_is_stable_across_reopen_with_identity() {
     for pp_version in [None, Some([1, 2, 3])] {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("card.db");
+        let path = dir.path().join("vesta.redb");
         personalise(
             &path,
             parse_eid("89049032123451234512345678901235").unwrap(),
@@ -54,7 +37,7 @@ fn factory_protection_profile_is_stable_across_reopen_with_identity() {
 fn environmental_classes_survive_reopen_in_each_port_layout() {
     for mode in PORT_MODES {
         let path = std::env::temp_dir().join(format!(
-            "vesta-env-classes-{mode:?}-{}.db",
+            "vesta-env-classes-{mode:?}-{}.redb",
             std::process::id()
         ));
         personalise(
@@ -78,7 +61,7 @@ fn environmental_classes_survive_reopen_in_each_port_layout() {
 
 #[test]
 fn factory_umpc_reserves_the_last_two_bytes_across_reopen() {
-    let path = std::env::temp_dir().join(format!("vesta-umpc-rfu-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-umpc-rfu-{}.redb", std::process::id()));
     for value in [[30, 10, 1, 1, 0], [30, 10, 1, 0, 1]] {
         assert!(personalise(
             &path,
@@ -111,8 +94,8 @@ fn factory_umpc_reserves_the_last_two_bytes_across_reopen() {
 fn factory_umpc_survives_reopen_in_each_port_layout() {
     for mode in PORT_MODES {
         for factory in [None, Some([30, 10, 1, 0, 0])] {
-            let path =
-                std::env::temp_dir().join(format!("vesta-umpc-{mode:?}-{}.db", std::process::id()));
+            let path = std::env::temp_dir()
+                .join(format!("vesta-umpc-{mode:?}-{}.redb", std::process::id()));
             personalise(
                 &path,
                 vesta_card::Eid::EXAMPLE.into_bytes(),
@@ -147,7 +130,7 @@ fn factory_umpc_combines_only_the_selected_ports_timeout() {
     let upp = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
     for timeout in [10, 90] {
         let path = std::env::temp_dir().join(format!(
-            "vesta-port-umpc-{timeout}-{}.db",
+            "vesta-port-umpc-{timeout}-{}.redb",
             std::process::id()
         ));
         personalise(
@@ -191,7 +174,7 @@ fn factory_umpc_combines_only_the_selected_ports_timeout() {
 fn annex_m_values_on_the_isdr_interface() {
     let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
     let identity = Path::new(&lab).join("variant-c-card/identity");
-    let path = std::env::temp_dir().join(format!("vesta-annex-m-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-annex-m-{}.redb", std::process::id()));
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -253,7 +236,7 @@ fn annex_m_values_on_the_isdr_interface() {
 
 #[test]
 fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
-    let path = std::env::temp_dir().join(format!("vesta-tre-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-tre-{}.redb", std::process::id()));
     let label = "1.3.6.1.4.1.32473/TRE rev B";
     for (tre, bits, reference) in [
         (None, None, None),
@@ -322,7 +305,7 @@ fn factory_certification_data_survives_each_layout_and_validates_on_reopen() {
     let url = "https://registrar.example/dloa?type=card";
     for mode in PORT_MODES {
         let path = std::env::temp_dir().join(format!(
-            "vesta-certification-{mode:?}-{}.db",
+            "vesta-certification-{mode:?}-{}.redb",
             std::process::id()
         ));
         let init = |label, url| {
@@ -374,7 +357,7 @@ fn factory_certification_data_survives_each_layout_and_validates_on_reopen() {
 #[test]
 fn missing_factory_certification_is_checked_at_creation_and_reopen_by_edition() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("card.db");
+    let path = dir.path().join("vesta.redb");
     let eid = vesta_card::Eid::EXAMPLE.into_bytes();
     let result = personalise(&path, eid, Personalisation::default());
     if vesta_card::RSP_V3 {
@@ -427,7 +410,7 @@ fn tre_product_reference_uses_dloa_platform_label_syntax() {
 
 #[test]
 fn sas_number_round_trips_unicode_and_empty_values() {
-    let path = std::env::temp_dir().join(format!("vesta-sas-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-sas-{}.redb", std::process::id()));
     let number = "测".repeat(64);
     let create = |number, ports| {
         personalise(
@@ -471,7 +454,7 @@ fn sas_number_round_trips_unicode_and_empty_values() {
 
 #[test]
 fn euicc_info2_advertises_csim_and_java_card() {
-    let path = std::env::temp_dir().join(format!("vesta-uicc-cap-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-uicc-cap-{}.redb", std::process::id()));
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -498,7 +481,7 @@ fn euicc_info2_advertises_csim_and_java_card() {
 
 #[test]
 fn additional_euicc_info_survives_reopen_and_only_appears_in_info2() {
-    let path = std::env::temp_dir().join(format!("vesta-eum-info-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-eum-info-{}.redb", std::process::id()));
     let create = |info| {
         personalise(
             &path,
@@ -548,7 +531,7 @@ fn additional_euicc_info_survives_reopen_and_only_appears_in_info2() {
 
 #[test]
 fn factory_default_dp_and_ci_restore_after_clear_and_restart() {
-    let path = std::env::temp_dir().join(format!("vesta-factory-dp-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-factory-dp-{}.redb", std::process::id()));
     let key = [0x42; 20];
     let server = "factory.example";
     personalise(
@@ -638,8 +621,10 @@ fn factory_default_dp_and_ci_restore_after_clear_and_restart() {
 fn factory_preload_file_view_captures_the_configured_mf() {
     let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
     let source = Path::new(&lab).join("smdpp-data/upp/VESTA-FILE-VIEW.der");
-    let db =
-        std::env::temp_dir().join(format!("vesta-factory-file-view-{}.db", std::process::id()));
+    let db = std::env::temp_dir().join(format!(
+        "vesta-factory-file-view-{}.redb",
+        std::process::id()
+    ));
     personalise(
         &db,
         vesta_card::Eid::EXAMPLE.into_bytes(),
@@ -679,7 +664,7 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let source = Path::new(&lab).join("smdpp-data/upp/VESTA-STRUCTURE-FILE-VIEW.der");
     let package = std::fs::read(&source).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-factory-test-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-factory-test-{}.redb", std::process::id()));
     assert!(personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
@@ -815,7 +800,7 @@ fn environment_classes_are_platform_owned_across_install_and_reopen() {
         Some([0xff, 0x42].as_slice())
     );
 
-    let path = std::env::temp_dir().join(format!("vesta-env-classes-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-env-classes-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let open_fixture = || Store::open(&path).unwrap();
     insert_profile(&open_fixture(), &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -857,7 +842,7 @@ fn environment_classes_are_platform_owned_across_install_and_reopen() {
 
 #[test]
 fn configured_root_ds_order_survives_reopen() {
-    let path = std::env::temp_dir().join(format!("vesta-ds-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-ds-{}.redb", std::process::id()));
     assert!(personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),

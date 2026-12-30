@@ -25,7 +25,7 @@ def reopen(args, mode, work, assignments, *, capability=7):
     from sgp23_mep import select_port
     from sgp23_sequences import DP1, MODES as ports, linux, release, rpm, switch
 
-    with release['reader'](args.vesta, work / 'card.db', args.lab, linux, address=DP1) as send:
+    with release['reader'](args.vesta, work / 'vesta.redb', args.lab, linux, address=DP1) as send:
         switch['initialize_ports'](send, ports[mode], capability=capability)
         store = rpm['select_isdr'](send)
         query = asn1_v3.encode('ProfileInfoListRequest', dict(tagList=bytes.fromhex('5a9f70')))

@@ -160,7 +160,7 @@ def main():
         PEER['prepare_server'](args.lab, dp, 0, args.lab / 'identity', archive)
     for icon in (args.fixtures / 'dp').glob('profile_O*.png'):
         shutil.copy(icon, dp)
-    master = work / 'master.db'
+    master = work / 'master.redb'
     rat = args.fixtures / 'rat.der'
     card_options = []
     client_options = []
@@ -187,7 +187,7 @@ def main():
         if args.mep:
             from sgp23_mep import MODES
             for sequence in range(6):
-                card = work / f'sequence-{sequence}.db'
+                card = work / f'sequence-{sequence}.redb'
                 shutil.copy2(master, card)
                 invoke(card, sequence, 'configure', 'exercise')
                 invoke(card, sequence, 'reopen')
@@ -199,7 +199,7 @@ def main():
                 invoke(master, sequence, 'first')
             if sequence == 1:
                 invoke(master, sequence, 'third')
-            card = work / f'sequence-{sequence}.db'
+            card = work / f'sequence-{sequence}.redb'
             shutil.copy2(master, card)
             if sequence == 2:
                 invoke(card, sequence, 'enable')
@@ -208,7 +208,7 @@ def main():
             case = f'1/{sequence:02d}' if sequence else '2/02'
             print(f'4.2.24.2.{case} passed including cold readback', flush=True)
             if sequence == 2:
-                busy = work / 'cat-busy.db'
+                busy = work / 'cat-busy.redb'
                 shutil.copy2(master, busy)
                 invoke(busy, sequence, 'second', 'enable', 'configure', 'busy')
                 invoke(busy, sequence, 'busy-reopen')

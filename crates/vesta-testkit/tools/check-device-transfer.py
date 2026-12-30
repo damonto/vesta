@@ -173,7 +173,7 @@ def transfer(args, work):
         alias.mkdir(parents=True)
         for name in ('dpauth.der', 'dppb.der'):
             shutil.copyfile(identity / name, alias / name)
-    old, new = work / 'old.db', work / 'new.db'
+    old, new = work / 'old.redb', work / 'new.redb'
     subprocess.run(init_command(args.vesta, old, OLD_EID), check=True)
     subprocess.run(init_command(args.vesta, new, linux['EID']), check=True)
     second_iccid = '89000123456789012358'

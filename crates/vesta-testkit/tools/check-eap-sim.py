@@ -199,7 +199,7 @@ def main():
         'bb48eb534d985414ceed0d9a8ed33c387c9dfdab92ffbdf240fcecf65a2c93b9'), 'RFC 4186 A.5'
     with tempfile.TemporaryDirectory(prefix='vesta-eap-sim-') as tmp:
         work = Path(tmp)
-        db, profile = work / 'card.db', work / 'eap.der'
+        db, profile = work / 'vesta.redb', work / 'eap.der'
         profile.write_bytes(profile_with_eap((args.lab / 'smdpp-data/upp/VESTA.der').read_bytes()))
         identity_dir = shutil.copytree(args.lab / 'identity', work / 'identity')
         binding = identity_dir / 'eap-sim.tsv'

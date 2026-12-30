@@ -69,7 +69,7 @@ fn check_restart(variant: &str, rfm_count: usize) {
     let bertlv = variant.starts_with("BERTLV");
     let package = fixture(variant);
     let temporary = tempfile::tempdir().unwrap();
-    let path = temporary.path().join("ts48.db");
+    let path = temporary.path().join("ts48.redb");
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 0, false, &vesta_card::FIRST_ISDP_AID);

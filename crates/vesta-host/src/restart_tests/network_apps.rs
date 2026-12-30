@@ -168,7 +168,8 @@ fn multiple_csim_instances_survive_reopen() {
 #[ignore = "requires the TS.48 UPP in VESTA_TS48_DER"]
 fn csim_equipment_id_is_scoped_to_the_verified_application_and_survives_restart() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-csim-equipment-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-csim-equipment-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -462,7 +463,7 @@ fn csim_nam_lock_masks_terminal_writes_and_survives_reopen() {
     assert!(matches.next().is_none());
     package[offset + initial.len() - 1] = 3;
     add_csim_file_alias(&mut package, 0x6ffe, 0x6f35, 12);
-    let path = std::env::temp_dir().join(format!("vesta-csim-namlock-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-csim-namlock-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -698,7 +699,7 @@ pub(crate) fn issuer_directory() -> std::path::PathBuf {
     ] {
         std::fs::copy(lab.join("identity").join(file), dir.join(file)).unwrap();
     }
-    let path = dir.join("card.db");
+    let path = dir.join("vesta.redb");
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -709,7 +710,7 @@ pub(crate) fn issuer_directory() -> std::path::PathBuf {
 
 fn issuer_card(package: &[u8]) -> std::path::PathBuf {
     let dir = issuer_directory();
-    let db = Store::open(&dir.join("card.db")).unwrap();
+    let db = Store::open(&dir.join("vesta.redb")).unwrap();
     insert_profile(&db, package, 2, true, &vesta_card::FIRST_ISDP_AID);
     bind_download_signers(&db, (&dir, "localhost"));
     drop(db);
@@ -722,7 +723,7 @@ fn issuer_card(package: &[u8]) -> std::path::PathBuf {
 fn isim_digest_uses_issuer_credentials_on_each_open() {
     let dir = issuer_card(&lab_package("VESTA-ISIM-DIGEST.der"));
     let identity = (dir.as_path(), "localhost");
-    let path = dir.join("card.db");
+    let path = dir.join("vesta.redb");
     let file = dir.join("isim-digest.tsv");
     let mut request = hex("008800823f");
     request.extend(b"\x12testrealm@host.com\x22dcd98b7102dd2f0e8b11d0f600bfb0c093\x080a4f113b\x00");
@@ -762,7 +763,7 @@ fn bdn_uses_issuer_comparison_on_each_open() {
     package[pos + cmi.len() - 1] = 0x42;
     let dir = issuer_card(&package);
     let identity = (dir.as_path(), "localhost");
-    let path = dir.join("card.db");
+    let path = dir.join("vesta.redb");
     let file = dir.join("bdn.tsv");
     let check = |call_reply, ss_reply| {
         let mut host = Host::open(&path, Some(identity)).unwrap();
@@ -833,7 +834,7 @@ pub(crate) fn eap_package(method: u8) -> Vec<u8> {
 fn eap_md5_status_follows_issuer_session_and_resets_on_application_selection() {
     let package = eap_package(4);
     let dir = issuer_card(&package);
-    let path = dir.join("card.db");
+    let path = dir.join("vesta.redb");
     let file = dir.join("eap-md5.tsv");
     let open = || {
         let mut host = Host::open(&path, Some((&dir, "localhost"))).unwrap();
@@ -961,7 +962,7 @@ fn eap_sim_linux_uses_profile_triplets_and_discards_failed_sessions_on_reopen() 
     let start = hex("008800811001010010120a00000f0200020001000000");
     let mut previous = Vec::new();
     for _ in 0..2 {
-        let mut host = Host::open(&dir.join("card.db"), Some((&dir, "localhost"))).unwrap();
+        let mut host = Host::open(&dir.join("vesta.redb"), Some((&dir, "localhost"))).unwrap();
         host.power_on();
         for cmd in [
             "00a4040c0ca0000000871002ff49ff0589",
@@ -1004,7 +1005,7 @@ fn eap_sim_reauth_state_is_bound_to_the_subscription_and_transaction() {
     use vesta_card::{EapSimReauth, EapSimState, NetworkBackend};
 
     let dir = issuer_card(&eap_package(18));
-    let db = dir.join("card.db");
+    let db = dir.join("vesta.redb");
     let identity = dir.join("eap-sim.tsv");
     let binding = "89000123456789012341\ta0000000871002ff49ff0589\t6d34\t81\t";
     let bind = |name| std::fs::write(&identity, format!("{binding}{name}\n")).unwrap();
@@ -1105,7 +1106,7 @@ fn mandatory_eap_aka_uses_the_usim_with_generic_files_after_restart() {
     }
     let dir = issuer_card(&valid);
     for _ in 0..2 {
-        let mut host = Host::open(&dir.join("card.db"), Some((&dir, "localhost"))).unwrap();
+        let mut host = Host::open(&dir.join("vesta.redb"), Some((&dir, "localhost"))).unwrap();
         host.power_on();
         assert_ne!(host.card.uicc_capabilities()[1] & 4, 0);
         for cmd in ["00a4040c0ca0000000871002ff49ff0589", "00a4000c026d34"] {

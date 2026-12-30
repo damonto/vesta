@@ -118,7 +118,7 @@ def main():
     args = parser.parse_args()
     linux = runpy.run_path(str(TOOLS / 'check-linux.py'))
     with tempfile.TemporaryDirectory() as directory:
-        card = Path(directory) / 'card.db'
+        card = Path(directory) / 'vesta.redb'
         rat = Path(directory) / 'default-rat.der'
         rat.write_bytes(asn1_v3.encode('GetRatResponse', default_rat()))
         subprocess.run(init_command(args.vesta, card, linux['EID'], '--rat', rat, '--integrated-tre-remote-memory',

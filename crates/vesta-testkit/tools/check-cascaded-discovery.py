@@ -335,7 +335,7 @@ def main():
         shutil.copyfile(identity / 'ci.der', anchor / 'ci.der')
         args.signing_identity = identity
         args.ca = work / 'smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem'
-        db = work / 'card.db'
+        db = work / 'vesta.redb'
         subprocess.run(init_command(args.vesta, db, eid, '--root-ds', ROOT), check=True)
         root = EventDirectory(args.lab, eid, ROOT)
         with serve(root, work, 'root') as root_port:

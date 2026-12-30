@@ -6,7 +6,7 @@ Select one reader entry point: `--listen-address LOOPBACK:PORT` for USB/IP, `--v
 
 ## Personalize a new card
 
-Use a fresh database path. After an incompatible format change, preserve the original database and initialize a new one.
+Use a new database path for each card you initialize.
 
 | Option | Effect |
 | --- | --- |
@@ -26,7 +26,7 @@ Use a fresh database path. After an incompatible format change, preserve the ori
 - `--sas-accreditation-number NUMBER` writes the EUM's SAS-UP accreditation number to EUICCInfo2 for LPA queries and mutual authentication. It accepts up to 64 Unicode characters and defaults to an empty string.
 - `--additional-euicc-info HEX` supplies up to 32 bytes of EUM personalization data as two hexadecimal digits per byte. With `rsp-v3`, an empty string returns a zero-length `additionalEuiccInfo` in EUICCInfo2. Omitting the option omits the field. [SGP.22 §4.3](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf)
 - `--default-dp FQDN` sets the factory default SM-DP+. Optionally set its CI public key identifier with `--default-dp-ci HEX` (20 bytes, 40 hexadecimal digits). Changes the LPA makes to the address survive ordinary resets and host restarts. The `resetDefaultSmdpAddress` bit of eUICCMemoryReset restores the factory address and CI identifier together. [SGP.22 §§5.7.3–4 and 5.7.19](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf)
-- `--root-ds FQDN [FQDN ...]` provisions Root SM-DS addresses. For a removable card, use `vesta init card.db EID --removable --root-ds root.example`. This form factor requires at least one valid root address, a single port, and a discrete TRE. The optional `ds-address` and `dsauth.der` in the identity directory specify a lab SM-DS address and signing certificate for mutual authentication and ES10a.VerifySmdsResponse.
+- `--root-ds FQDN [FQDN ...]` provisions Root SM-DS addresses. For a removable card, use `vesta init vesta.redb EID --removable --root-ds root.example`. This form factor requires at least one valid root address, a single port, and a discrete TRE. The optional `ds-address` and `dsauth.der` in the identity directory specify a lab SM-DS address and signing certificate for mutual authentication and ES10a.VerifySmdsResponse.
 
 ## Download identities
 

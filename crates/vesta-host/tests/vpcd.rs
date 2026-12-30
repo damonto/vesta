@@ -74,7 +74,7 @@ fn receive(stream: &mut TcpStream) -> Vec<u8> {
 fn client_reconnects_with_fresh_channels_and_exits_on_sigterm() {
     for protocol in ["t0", "t1"] {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("card.db");
+        let path = directory.path().join("vesta.redb");
         init(&path);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -124,7 +124,7 @@ fn client_reconnects_with_fresh_channels_and_exits_on_sigterm() {
 #[test]
 fn initial_connection_failure_exits_instead_of_retrying() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("card.db");
+    let path = directory.path().join("vesta.redb");
     init(&path);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();

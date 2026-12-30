@@ -35,8 +35,8 @@ In another terminal, create a card and export the reader.
 
 ```sh
 lab=/tmp/vesta-lab
-target/debug/vesta init "$lab/card.db" 89049032123451234512345678901235
-target/debug/vesta serve "$lab/card.db" --listen-address 127.0.0.1:3240 \
+target/debug/vesta init "$lab/vesta.redb" 89049032123451234512345678901235
+target/debug/vesta serve "$lab/vesta.redb" --listen-address 127.0.0.1:3240 \
   --identity-dir "$lab/identity" --smdp-address 127.0.0.1:18443
 ```
 
@@ -56,8 +56,8 @@ Install and configure vpcd using the [reader guide](../reader.md#connect-through
 
 ```sh
 lab=/tmp/vesta-lab
-target/debug/vesta init "$lab/vpcd-t0.db" 89049032123451234512345678901235
-target/debug/vesta serve "$lab/vpcd-t0.db" --vpcd 127.0.0.1:35963 --vpcd-protocol t0 \
+target/debug/vesta init "$lab/vpcd-t0.redb" 89049032123451234512345678901235
+target/debug/vesta serve "$lab/vpcd-t0.redb" --vpcd 127.0.0.1:35963 --vpcd-protocol t0 \
   --identity-dir "$lab/identity" --smdp-address 127.0.0.1:18443
 ```
 
@@ -86,8 +86,8 @@ certs="$PYSIM/smdpp-data/certs"
 cp -R "$lab/identity" "$lab/sysmocom-identity"
 cp "$certs/DPauth/CERT_S_SM_DPauth_ECDSA_NIST.der" "$lab/sysmocom-identity/dpauth.der"
 cp "$certs/DPpb/CERT_S_SM_DPpb_ECDSA_NIST.der" "$lab/sysmocom-identity/dppb.der"
-target/debug/vesta init "$lab/public.db" 89049032123451234512345678901235
-target/debug/vesta serve "$lab/public.db" --listen-address 127.0.0.1:3240 \
+target/debug/vesta init "$lab/public.redb" 89049032123451234512345678901235
+target/debug/vesta serve "$lab/public.redb" --listen-address 127.0.0.1:3240 \
   --identity-dir "$lab/sysmocom-identity" --smdp-address smdpp.test.rsp.sysmocom.de
 ```
 

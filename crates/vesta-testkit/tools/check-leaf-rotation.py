@@ -139,7 +139,7 @@ def main():
         shutil.copyfile(args.lab / 'ds-test-key.pem', ds / 'SK_S_SM_DSauth_ECDSA_NIST.pem')
         args.ca = certs / 'DPtls/CERT_S_SM_DP_TLS_NIST.pem'
         args.signing_identity = identity
-        db = work / 'card.db'
+        db = work / 'vesta.redb'
         subprocess.run(init_command(args.vesta, db, linux['EID']), check=True)
         client = [sys.executable, linux['PCSC'], sys.executable, __file__, '--client', work,
                   '--lab', args.lab, '--smdpp', args.smdpp, '--phase']

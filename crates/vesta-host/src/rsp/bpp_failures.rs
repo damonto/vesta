@@ -204,7 +204,8 @@ fn interpreter_response_preserves_additional_information_on_warning_and_abort() 
 #[ignore = "set VESTA_TEST_LAB to the output of prepare-lab.py"]
 fn authenticated_bpp_errors_are_signed_and_atomic() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").expect("set VESTA_TEST_LAB"));
-    let db_path = std::env::temp_dir().join(format!("vesta-bpp-failure-{}.db", std::process::id()));
+    let db_path =
+        std::env::temp_dir().join(format!("vesta-bpp-failure-{}.redb", std::process::id()));
     let eid = parse_eid("89049032123451234512345678901235").unwrap();
     init(&db_path, eid).unwrap();
     let dir = lab.join("identity");
@@ -349,7 +350,7 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
     let required =
         (upp.len() + vendor_size) as u32 + image.file_tree().file_growth() + charge.nonvolatile;
     let path =
-        std::env::temp_dir().join(format!("vesta-{case}-capacity-{}.db", std::process::id()));
+        std::env::temp_dir().join(format!("vesta-{case}-capacity-{}.redb", std::process::id()));
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -429,7 +430,7 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
 #[cfg(feature = "rsp-v3")]
 fn service_metadata_install_query_and_reopen() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
-    let path = std::env::temp_dir().join(format!("vesta-services-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-services-{}.redb", std::process::id()));
     let eid = parse_eid("89049032123451234512345678901235").unwrap();
     init(&path, eid).unwrap();
     let identity = lab.join("identity");
@@ -877,7 +878,7 @@ fn store_metadata_checks_owner_and_ppr1_before_accepting_profile_elements() {
 #[ignore = "set VESTA_TEST_LAB to the output of prepare-lab.py"]
 fn policy_change_after_store_metadata_uses_a_load_profile_elements_error() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
-    let path = std::env::temp_dir().join(format!("vesta-late-policy-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-late-policy-{}.redb", std::process::id()));
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -960,7 +961,8 @@ fn policy_change_after_store_metadata_uses_a_load_profile_elements_error() {
 #[ignore = "requires the generated VESTA-TERMINAL-CAPABILITY UPP"]
 fn rel17_staged_install_exposes_the_terminal_capability_to_the_installer() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
-    let path = std::env::temp_dir().join(format!("vesta-rel17-install-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-rel17-install-{}.redb", std::process::id()));
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -1012,7 +1014,7 @@ fn rel17_staged_install_exposes_the_terminal_capability_to_the_installer() {
 #[ignore = "set VESTA_TEST_LAB to the output of prepare-lab.py"]
 fn interpreter_warning_and_fatal_id_survive_signing_and_storage() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
-    let path = std::env::temp_dir().join(format!("vesta-ppi-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-ppi-{}.redb", std::process::id()));
     let eid = parse_eid("89049032123451234512345678901235").unwrap();
     init(&path, eid).unwrap();
     let mut host = Host::open(&path, Some((&lab.join("identity"), ADDRESS))).unwrap();
@@ -1109,7 +1111,7 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let dir = lab.join("multiple-signers/identity");
     let path = std::env::temp_dir().join(format!(
-        "vesta-notification-signer-{}.db",
+        "vesta-notification-signer-{}.redb",
         std::process::id()
     ));
     let eid = parse_eid("89049032123451234512345678901235").unwrap();
@@ -1251,7 +1253,7 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
 fn mandatory_eap_checks_the_installed_subscription_and_signs_the_header_offset() {
     use crate::restart_tests::{eap_package, enable_and_check_file_trace, issuer_directory};
     let dir = issuer_directory();
-    let path = dir.join("card.db");
+    let path = dir.join("vesta.redb");
     let file = dir.join("eap-md5.tsv");
     // An executable SIM client sets the capability but cannot satisfy the MD5 Profile.
     fs::write(

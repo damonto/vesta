@@ -30,7 +30,7 @@ def exercise(image, work):
     public.write_bytes(fixture_crypto.run('ec-key', 0, key, '--public-pem'))
     manager = [sys.executable, MANAGER, '--verifier', image, store]
     subprocess.run([*manager, 'init', public], check=True)
-    db = work / 'card.db'
+    db = work / 'vesta.redb'
     subprocess.run(init_command(image, db, LINUX['EID']), check=True)
     family = subprocess.check_output([image, 'database-format', db], text=True).strip()
 

@@ -82,7 +82,7 @@ fn check_installations(manifest: &str, version: usize, count: usize) {
             _ => panic!("invalid expected result for {case}"),
         };
         let db_path = std::env::temp_dir().join(format!(
-            "vesta-annex-k-v{version}-{}-{case}.db",
+            "vesta-annex-k-v{version}-{}-{case}.redb",
             std::process::id()
         ));
         init(&db_path, eid).unwrap();

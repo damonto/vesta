@@ -7,7 +7,7 @@ use crate::storage::testing::{Fault, Write};
 #[ignore = "set VESTA_TS48_DER to the unpacked GSMA TS.48 v2.0 fixture"]
 fn pin_counters_and_replacement_survive_restart_but_verification_expires() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-pins-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-pins-{}.redb", std::process::id()));
     let usim = [0xa0, 0, 0, 0, 0x87, 0x10, 2, 0xff, 0x49, 0xff, 5, 0x89];
     fn select(host: &mut Host, aid: &[u8]) {
         let mut c = vec![0, 0xa4, 4, 12, aid.len() as u8];
@@ -124,7 +124,7 @@ fn ber_tlv_completed_writes_survive_reopen_and_interrupted_objects_disappear() {
         .output()
         .unwrap();
     assert!(fixture.status.success());
-    let path = std::env::temp_dir().join(format!("vesta-ber-reopen-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-ber-reopen-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     let mut package = fixture.stdout;
@@ -219,7 +219,7 @@ fn reopen_checks_resize_metadata_before_accepting_changed_record_counts() {
     let dir = image.entry(&[], 0x2f00).unwrap();
     let width = usize::from(dir.descriptor[3]);
     let resized = vec![0xff; dir.data.len() + width];
-    let path = std::env::temp_dir().join(format!("vesta-ef-size-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-ef-size-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let open_fixture = || Store::open(&path).unwrap();
     insert_profile(&open_fixture(), &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -258,7 +258,8 @@ fn reopen_checks_resize_metadata_before_accepting_changed_record_counts() {
 
 #[test]
 fn uicc_get_challenge_uses_host_rng_on_open_channels() {
-    let path = std::env::temp_dir().join(format!("vesta-get-challenge-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-get-challenge-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let mut host = Host::open(&path, None).unwrap();
     host.power_on();
@@ -285,7 +286,7 @@ fn uicc_get_challenge_uses_host_rng_on_open_channels() {
 #[ignore = "set VESTA_TS48_DER to the unpacked TS.48 profile"]
 fn partial_adf_selection_uses_channel_cursor_and_persistent_last_activation() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-occurrences-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-occurrences-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -351,7 +352,7 @@ fn restart_preserves_created_ef_and_reusing_its_fid_discards_old_overlays() {
         .unwrap();
     let run = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
     let path =
-        std::env::temp_dir().join(format!("vesta-create-ef-{}-{run}.db", std::process::id()));
+        std::env::temp_dir().join(format!("vesta-create-ef-{}-{run}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -438,7 +439,8 @@ fn terminal_file_administration_checks_access_and_persists_recursive_deletion() 
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-STRUCTURE-FILE-VIEW.der"))
         .unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-terminal-admin-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-terminal-admin-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -551,7 +553,7 @@ fn terminal_resize_respects_sharing_and_persists_the_new_size() {
     let upp =
         std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-ADMIN-FILE-VIEW.der")).unwrap();
     let path =
-        std::env::temp_dir().join(format!("vesta-terminal-resize-{}.db", std::process::id()));
+        std::env::temp_dir().join(format!("vesta-terminal-resize-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -643,7 +645,7 @@ fn terminal_adf_deletion_recreation_and_recovery() {
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let upp =
         std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-ADF-LIFECYCLE.der")).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-terminal-adf-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-terminal-adf-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     let isdp = vesta_card::FIRST_ISDP_AID;
@@ -784,7 +786,7 @@ fn terminal_adf_deletion_recreation_and_recovery() {
 fn inline_file_rules_survive_reopen_and_require_fresh_adm() {
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-TERMINATION.der")).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-inline-rules-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-inline-rules-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -852,7 +854,7 @@ fn inline_file_rules_survive_reopen_and_require_fresh_adm() {
 fn termination_persists_and_blocks_using_old_selections() {
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-TERMINATION.der")).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-termination-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-termination-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -1055,7 +1057,7 @@ fn ber_file_limits_reserve_space_across_channels_and_survive_reopen() {
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-STRUCTURE-FILE-VIEW.der"))
         .unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-terminal-ber-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-terminal-ber-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -1179,7 +1181,7 @@ fn admin_view_ber_resize_restores_objects_on_abort_and_persists_on_commit() {
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let upp =
         std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-ADMIN-FILE-VIEW.der")).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-admin-ber-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-admin-ber-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);
@@ -1231,8 +1233,10 @@ fn admin_view_ber_resize_restores_objects_on_abort_and_persists_on_commit() {
 fn applet_delete_adf_respects_sessions_and_restores_views_on_abort() {
     let lab = std::env::var_os("VESTA_TEST_LAB").expect("run prepare-lab.py");
     let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-TERMINATION.der")).unwrap();
-    let path =
-        std::env::temp_dir().join(format!("vesta-applet-delete-adf-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "vesta-applet-delete-adf-{}.redb",
+        std::process::id()
+    ));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);

@@ -882,7 +882,7 @@ def main():
         for curve in ([args.curve] if args.curve else ('NIST', 'BRP')):
             directory = Path(tmp) / curve
             identity(directory, curve)
-            db = directory / 'card.db'
+            db = directory / 'vesta.redb'
             rat = directory / 'rat.der'
             rules = runpy.run_path(str(TOOLS / 'check-info-v3.py'))['default_rat']()
             rat.write_bytes(encode('GetRatResponse', rules))

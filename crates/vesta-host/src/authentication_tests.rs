@@ -110,7 +110,10 @@ fn check_configured_roots(scenario: &str, primary: &str, v3: bool, verification_
         verification.contains(&signing),
         verification_certs.contains(&"ci.der")
     );
-    let db = std::env::temp_dir().join(format!("vesta-{scenario}-roots-{}.db", std::process::id()));
+    let db = std::env::temp_dir().join(format!(
+        "vesta-{scenario}-roots-{}.redb",
+        std::process::id()
+    ));
     init(&db, parse_eid("89049032123451234512345678901235").unwrap()).unwrap();
     let mut host = Host::open(&db, Some((&dir, primary))).unwrap();
     host.power_on();

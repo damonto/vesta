@@ -211,7 +211,7 @@ def execute(args, mode, sequence, work):
     from sgp23_sequences import change_profile, info, linux, release, rpm, switch
     assert sequence in checks(mode)
     family, number = CASES[sequence]
-    db, rat = work / 'card.db', work / 'rat.der'
+    db, rat = work / 'vesta.redb', work / 'rat.der'
     rat.write_bytes(asn1_v3.encode('GetRatResponse', info['default_rat']()))
     subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', rat), check=True)
     iccid, address = switch['iccids'][0], switch['addresses'][0]

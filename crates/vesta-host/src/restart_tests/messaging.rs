@@ -749,7 +749,7 @@ fn broadcast_receiver_keeps_one_page_per_usim_across_reopen_and_deletion() {
         .unwrap();
     assert!(fixture.status.success());
     let other = with_iccid_suffix(&fixture.stdout, 0x58);
-    let path = std::env::temp_dir().join(format!("vesta-cb-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-cb-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     let test = vesta_card::isdp_aid(0x11).unwrap();
@@ -810,7 +810,8 @@ fn broadcast_receiver_keeps_one_page_per_usim_across_reopen_and_deletion() {
 #[ignore = "set VESTA_TS48_DER to the unpacked TS.48 profile"]
 fn cell_broadcast_delivery_is_atomic_scoped_and_persistent() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-cell-broadcast-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("vesta-cell-broadcast-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 0, true, &vesta_card::FIRST_ISDP_AID);
@@ -860,7 +861,7 @@ fn cell_broadcast_delivery_is_atomic_scoped_and_persistent() {
 #[ignore = "set VESTA_TS48_DER to the unpacked TS.48 profile"]
 fn sms_pp_delivery_commits_before_acknowledgement() {
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-sms-pp-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-sms-pp-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 0, true, &vesta_card::FIRST_ISDP_AID);
@@ -918,7 +919,7 @@ fn sms_reassembly_handles_packing_reference_width_and_final_write_failure() {
     }
 
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
-    let path = std::env::temp_dir().join(format!("vesta-sms-concat-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-sms-concat-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &package, 0, true, &vesta_card::FIRST_ISDP_AID);
@@ -1023,7 +1024,7 @@ fn unformatted_cell_broadcast_resumes_delivery_to_all_subscribers() {
     let upp =
         std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-BROADCAST-EVENT.der")).unwrap();
     let path =
-        std::env::temp_dir().join(format!("vesta-broadcast-event-{}.db", std::process::id()));
+        std::env::temp_dir().join(format!("vesta-broadcast-event-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let db = Store::open(&path).unwrap();
     insert_profile(&db, &upp, 2, true, &vesta_card::FIRST_ISDP_AID);

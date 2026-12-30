@@ -8,8 +8,5 @@ __pycache__/
 # Unnecessary files
 docs/design/audits
 
-# Local card databases and SQLite sidecars
-*.db
-*.db-journal
-*.db-shm
-*.db-wal
+# Local card databases
+*.redb

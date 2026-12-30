@@ -67,7 +67,7 @@ def main():
         if reported != f"vesta {args.version} (SGP.22 {sgp_version})":
             raise RuntimeError(f"Unexpected package version: {reported}")
         subprocess.run([binary, "--help"], check=True)
-        database = work / "card.db"
+        database = work / "vesta.redb"
         subprocess.run([binary, "init", database, "89049032123451234512345678901235",
                         "--certification-data", "1.3.6.1.4.1.32473/Package test", ""], check=True)
         check_reader(binary, database)

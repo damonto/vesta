@@ -20,15 +20,15 @@ sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf vesta-v0.1.0-x86_64-unknown-linux-gnu-rsp-v2.tar.gz
 cd vesta-v0.1.0-x86_64-unknown-linux-gnu-rsp-v2
 ./vesta --version
-./vesta init card.db 89049032123451234512345678901235
-./vesta serve card.db --listen-address 127.0.0.1:3240
+./vesta init vesta.redb 89049032123451234512345678901235
+./vesta serve vesta.redb --listen-address 127.0.0.1:3240
 ```
 
 On Windows use `Get-FileHash -Algorithm SHA256` to compare the downloaded archive with its entry in `SHA256SUMS`, extract the ZIP and run these commands in PowerShell from the extracted directory. Use a private directory on NTFS for the card database.
 
 ```powershell
-.\vesta.exe init card.db 89049032123451234512345678901235
-.\vesta.exe serve card.db --listen-address 127.0.0.1:3240
+.\vesta.exe init vesta.redb 89049032123451234512345678901235
+.\vesta.exe serve vesta.redb --listen-address 127.0.0.1:3240
 ```
 
 On Apple Silicon, build Vesta locally and use a private directory on APFS for the card database. [Native desktop builds](development/releases.md#build-a-desktop-release-locally)
@@ -41,8 +41,8 @@ For Windows or macOS, see [native desktop builds](development/releases.md#build-
 
 ```sh
 cargo build --locked --workspace
-target/debug/vesta init card.db 89049032123451234512345678901235
-target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
+target/debug/vesta init vesta.redb 89049032123451234512345678901235
+target/debug/vesta serve vesta.redb --listen-address 127.0.0.1:3240
 ```
 
 The default feature is `rsp-v2` (SGP.22 v2.5). Select exactly one RSP edition per binary. Build v3.1 in a separate target directory to keep both executables. When initializing a v3.1 database, pass `--certification-data PLATFORM_LABEL DISCOVERY_BASE_URL` with the platform's DLOA information. [Factory configuration](configuration.md) · [Card protocol differences](design/rsp-editions.md)
@@ -61,9 +61,9 @@ To try a download, create a card whose EID matches the test certificate and star
 
 ## Card files and upgrades
 
-Each card occupies a private redb file. Stop the reader before copying the file or inspecting it with `vesta database-format card.db`. Both RSP editions use the `vesta.card.redb` family. Opening a card applies any pending named redb repairs. Back up a stopped card before upgrading. An older binary rejects a card with an unfamiliar repair.
+Vesta stores a card’s profiles and persistent state in a single redb file, `vesta.redb` in these examples. Stop the reader before copying the file for a backup or running `vesta database-format vesta.redb`. Both RSP editions report `vesta.card.redb`. If the card uses signing credentials, also back up the directory passed to `--identity-dir`. [Download identities](configuration.md#download-identities)
 
-**SQLite cards require their original Vesta release.** This release has no SQLite importer or converter. Preserve the old database and its sidecars. To start with redb, run `vesta init` with a fresh path and provision the profiles again.
+Opening a card applies pending redb layout repairs. Back up the card before upgrading. An older binary rejects a card with an unfamiliar repair.
 
 ## Debug logging
 
@@ -72,5 +72,5 @@ By default, `serve` reports the listening address and reader connections on stde
 Save a trace to `vesta.log`:
 
 ```sh
-target/debug/vesta serve card.db --listen-address 127.0.0.1:3240 --debug 2>vesta.log
+target/debug/vesta serve vesta.redb --listen-address 127.0.0.1:3240 --debug 2>vesta.log
 ```

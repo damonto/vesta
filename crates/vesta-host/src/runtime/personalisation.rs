@@ -286,7 +286,7 @@ fn publish(
     let staging = parent.join(format!(".vesta-init-{:032x}", u128::from_be_bytes(nonce)));
     private_fs::create_private_directory(&staging)?;
     let result = (|| -> Result<(), Error> {
-        let source = staging.join("card.db");
+        let source = staging.join("vesta.redb");
         let file = private_fs::create_private_file(&source)?;
         let db = Store::create(&source)?;
         let tx = db.transaction()?;
@@ -383,7 +383,7 @@ mod tests {
     fn failed_init_can_be_retried_and_concurrent_initialisers_cannot_replace_a_card() {
         let parent = std::env::temp_dir().join(format!("vesta-publish-{}", std::process::id()));
         fs::create_dir(&parent).unwrap();
-        let target = parent.join("card.db");
+        let target = parent.join("vesta.redb");
         assert!(publish(&target, |db| {
             db.execute(card_records::INSERT_FACTORY_RAT, [])?;
             assert!(!target.exists());

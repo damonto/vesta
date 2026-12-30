@@ -7,7 +7,7 @@ Vesta connects your LPA to a virtual smart-card reader through USB/IP or, on Lin
 Install or build Vesta and initialize a card database following the [running guide](running.md). These examples use a source build; for a release archive, replace `target/debug/vesta` with `./vesta`. Start the exporter from the repository root, using the path to that database.
 
 ```sh
-target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
+target/debug/vesta serve vesta.redb --listen-address 127.0.0.1:3240
 ```
 
 Leave the exporter running. On Windows and macOS use a USB/IP **import** client for your system. List the devices at `127.0.0.1:3240`, attach bus ID `1-1`, then select the resulting smart-card reader in your PC/SC client. Use the import client to detach it when finished. The [interoperability record](design/interoperability.md#recorded-results) lists the platforms on which PC/SC and LPA operation have been exercised.
@@ -74,13 +74,13 @@ Install the [Virtual Smart Card reader driver](https://frankmorgner.github.io/vs
 After [initializing a card database](running.md), connect Vesta to the configured slot:
 
 ```sh
-target/debug/vesta serve card.db --vpcd 127.0.0.1:35963
+target/debug/vesta serve vesta.redb --vpcd 127.0.0.1:35963
 ```
 
 T=1 is the default and requires a client that requests T=1, such as `scriptor -u -p T=1`. The PC/SC driver in lpac 2.3.0 requests T=0 only. For that client, or another client that requires T=0, start Vesta with:
 
 ```sh
-target/debug/vesta serve card.db --vpcd 127.0.0.1:35963 --vpcd-protocol t0
+target/debug/vesta serve vesta.redb --vpcd 127.0.0.1:35963 --vpcd-protocol t0
 ```
 
 On the PC/SC machine, check the virtual reader and query the card with `pcsc_scan -r` and `lpac profile list`. Select the virtual reader in clients when multiple readers are present. An empty database returns an empty Profile list. Downloads and eUICC information queries use the same [identity options](configuration.md#download-identities) as other reader connections. See the [vpcd interoperability procedure](design/interoperability.md#vpcd-through-pcsc) for a controlled download.
@@ -104,7 +104,7 @@ Use `--uim-remote-transport` to choose how Vesta opens the device.
 Once the modem accepts the initial offer, Vesta reconnects using the same transport even if the proxy starts or stops. If the initial connection, service allocation or offer fails, Vesta exits with an error.
 
 ```sh
-target/debug/vesta serve card.db --uim-remote /dev/cdc-wdm0 --uim-remote-transport proxy --slot 1
+target/debug/vesta serve vesta.redb --uim-remote /dev/cdc-wdm0 --uim-remote-transport proxy --slot 1
 ```
 
 The message `Remote UIM available` means the modem accepted the offer. The same line identifies the selected transport (`qmi-proxy` or `direct`). When the modem connects, Vesta returns the card's current ATR and processes its T=0 commands. In Sigmo, check the active slot's card type, then open its eSIM profiles and compare the EID and ICCIDs with those of the served database. For a first test, use a card with an enabled test USIM profile. To query eUICCInfo2 or perform a download, supply the usual [download identity options](configuration.md#download-identities).
@@ -126,7 +126,7 @@ When shutting down a shared setup, close the client's logical channels before st
 Some modems truncate long responses during automatic GET RESPONSE. This can prevent Sigmo from listing profiles or retrieving a pending notification. With a version of Sigmo that supports Vesta's private APDU protocol, add `--uim-remote-compat` when starting the Remote UIM reader.
 
 ```sh
-target/debug/vesta serve card.db --uim-remote /dev/cdc-wdm0 --uim-remote-transport proxy --slot 1 --uim-remote-compat
+target/debug/vesta serve vesta.redb --uim-remote /dev/cdc-wdm0 --uim-remote-transport proxy --slot 1 --uim-remote-compat
 ```
 
 Sigmo detects the additional application identifier (AID) and negotiates the protocol on that logical channel. Clients selecting the standard ISD-R AID keep the usual card behavior and can still encounter the modem's length limit. The option is off by default, requires `--uim-remote` and applies only to the current run. Restart without it to disable the private AID.

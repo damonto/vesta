@@ -85,7 +85,7 @@ def main():
     args.server = checks['LAB_SERVER']
     args.ca = args.lab / 'smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem'
     with tempfile.TemporaryDirectory() as tmp:
-        db = Path(tmp) / 'card.db'
+        db = Path(tmp) / 'vesta.redb'
         subprocess.run(init_command(args.vesta, db, linux['EID']), check=True)
         card_fixture.run(args.vesta, db, 'notification-sequence', str(FIRST_WIDE - 1))
         with linux['mounted'](args, db, identity, args.server):

@@ -36,7 +36,7 @@ def switch(port, iccid):
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
-    db = root / "card.db"
+    db = root / "vesta.redb"
     first = args.lab / "smdpp-data/upp/VESTA.der"
     second = root / "second.der"
     contents = first.read_bytes()
@@ -141,7 +141,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     # MEP-A2 reserves port 0 for the ISD-R and returns the assigned Profile
     # port in EnableProfileResponse. Reopen between the two transport passes.
-    a2_db = root / "a2.db"
+    a2_db = root / "a2.redb"
     subprocess.run(init_command(args.vesta, a2_db, linux["EID"], "--mep-a2-ports", "3",
                     "--factory-test-profile", first, "--factory-test-profile", second), check=True)
     serve = [args.vesta, "serve", a2_db, "--listen-address", f"127.0.0.1:{args.port}"]
@@ -178,7 +178,7 @@ with tempfile.TemporaryDirectory() as temp:
             raise AssertionError(f"incorrect MEP-A2 assignments: {ports}")
         print(f"{protocol}: MEP-A2 dedicated ISD-R, automatic assignment and port reuse passed")
 
-    metadata_db = root / "a2-metadata.db"
+    metadata_db = root / "a2-metadata.redb"
     owner = first.with_name("VESTA-DOMAIN-OWNER.der")
     subprocess.run(init_command(args.vesta, metadata_db, linux["EID"], "--mep-a2-ports", "2",
                     "--factory-test-profile", owner, "--factory-test-profile", second), check=True)
@@ -188,7 +188,7 @@ with tempfile.TemporaryDirectory() as temp:
     print("MEP-A2 Profile metadata update, dedicated-port REFRESH and ICCID passed")
 
     # The LPA supplies the target in A1, even if another port is empty.
-    a1_db = root / "a1.db"
+    a1_db = root / "a1.redb"
     subprocess.run(init_command(args.vesta, a1_db, linux["EID"], "--mep-a1-ports", "3",
                     "--factory-test-profile", first, "--factory-test-profile", second), check=True)
     serve = [args.vesta, "serve", a1_db, "--listen-address", f"127.0.0.1:{args.port}"]

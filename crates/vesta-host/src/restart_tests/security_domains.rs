@@ -74,7 +74,7 @@ fn domain_process_data_restores_capabilities_and_identifiers() {
 #[ignore = "requires the TS.48 UPP in VESTA_TS48_DER"]
 fn ara_clients_registration_conflicts_and_restart() {
     use crate::der::wrap;
-    let path = std::env::temp_dir().join(format!("vesta-ara-clients-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-ara-clients-{}.redb", std::process::id()));
     let input = path.with_extension("ber");
     let package = std::fs::read(std::env::var_os("VESTA_TS48_DER").unwrap()).unwrap();
     let image = profile_image(&package).unwrap();
@@ -262,7 +262,7 @@ fn ara_clients_registration_conflicts_and_restart() {
 
 #[test]
 fn offline_card_ara_import_is_atomic_and_survives_reopen() {
-    let path = std::env::temp_dir().join(format!("vesta-card-ara-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-card-ara-{}.redb", std::process::id()));
     let input = path.with_extension("ber");
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let policy = include_bytes!("../../../vesta-testkit/fixtures/ara-omapi-policy.ber");
@@ -331,7 +331,7 @@ fn factory_ara_refresh_survives_reopen_and_identical_offline_import() {
     let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
     let source = Path::new(&lab).join("smdpp-data/upp/VESTA-ARA.der");
     let policy = Path::new("../vesta-testkit/fixtures/ara-policy.ber");
-    let path = std::env::temp_dir().join(format!("vesta-factory-ara-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-factory-ara-{}.redb", std::process::id()));
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
@@ -389,7 +389,7 @@ fn gp_records_commit_with_snapshots_and_survive_reopen() {
         "../../../vesta-testkit/fixtures/security-domain.der"
     ));
     upp.extend(end);
-    let path = std::env::temp_dir().join(format!("vesta-gp-records-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-gp-records-{}.redb", std::process::id()));
     let isdp = vesta_card::FIRST_ISDP_AID;
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     let mut host = Host::open(&path, None).unwrap();
@@ -1831,7 +1831,7 @@ fn deleting_a_managed_load_reclaims_its_record_atomically() {
         &[0x5f, 0x20, 3, b'V', b'S', b'T'],
     ]
     .concat();
-    let path = std::env::temp_dir().join(format!("vesta-gp-remove-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-gp-remove-{}.redb", std::process::id()));
     init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).unwrap();
     drop(Host::open(&path, None).unwrap());
     let db = Store::open(&path).unwrap();

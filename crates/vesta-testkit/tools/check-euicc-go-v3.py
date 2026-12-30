@@ -41,7 +41,7 @@ def main():
         assert not config['default_smdp_address'] and 'allowed_ci_key_id' not in config, config
 
     with tempfile.TemporaryDirectory(prefix='euicc-go-v3-') as temp:
-        card = Path(temp) / 'card.db'
+        card = Path(temp) / 'vesta.redb'
         subprocess.run(init_command(args.vesta, card, eid, '--root-ds', root), check=True)
         with harness['mounted'](args, card, args.identity, server):
             cleared()
@@ -62,7 +62,7 @@ def main():
             cleared()
         if args.test_profile:
             for mode, port in [('a1', '1'), ('a2', None), ('b', '1')]:
-                db = Path(temp) / f'mep-{mode}.db'
+                db = Path(temp) / f'mep-{mode}.redb'
                 subprocess.run(init_command(args.vesta, db, eid, '--mep-' + mode + '-ports', '3',
                                 '--factory-test-profile', args.test_profile), check=True)
                 selection = ['--mep', mode]

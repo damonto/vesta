@@ -25,7 +25,7 @@ fn eid_checksum_accepts_leading_zeroes_and_rejects_transposed_digits() {
 
 #[test]
 fn invalid_eids_are_rejected_at_personalisation_and_reopen() {
-    let path = std::env::temp_dir().join(format!("vesta-invalid-eid-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-invalid-eid-{}.redb", std::process::id()));
     let valid = parse_eid("00909231222999923581290365443008").unwrap();
     let mut non_decimal = valid;
     non_decimal[0] = 0xf0;
@@ -48,7 +48,7 @@ fn invalid_eids_are_rejected_at_personalisation_and_reopen() {
 
 #[test]
 fn database_reopens_and_rejects_concurrent_cards() {
-    let path = std::env::temp_dir().join(format!("vesta-reopen-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vesta-reopen-{}.redb", std::process::id()));
     let eid = parse_eid("89001012012341234012345678901224").unwrap();
     init(&path, eid).unwrap();
     assert!(init(&path, vesta_card::Eid::EXAMPLE.into_bytes()).is_err());

@@ -219,7 +219,7 @@ mod tests {
 
     fn parse(options: &[&str]) -> Result<Init, clap::Error> {
         let mut matches = Init::augment_args(Command::new("init")).try_get_matches_from(
-            ["init", "card.db", "89049032123451234512345678901235"]
+            ["init", "vesta.redb", "89049032123451234512345678901235"]
                 .into_iter()
                 .chain(options.iter().copied()),
         )?;

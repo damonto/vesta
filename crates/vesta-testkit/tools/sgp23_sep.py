@@ -39,7 +39,7 @@ def execute(args, mode, sequence, work):
         rat.write_bytes(switches['POLICY']['additional_rat']())
     else:
         rat.write_bytes(asn1_v3.encode('GetRatResponse', info['default_rat']()))
-    db = work / 'card.db'
+    db = work / 'vesta.redb'
     subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', rat), check=True)
     with release['reader'](args.vesta, db, args.lab, linux, address=DP1) as send:
         connection = Connection(send)

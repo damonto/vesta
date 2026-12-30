@@ -63,4 +63,4 @@ if __name__ == '__main__':
     args.lab = args.lab.resolve(strict=True)
     with tempfile.TemporaryDirectory(dir=args.state_dir) as work:
         for mode in ('sep', 'a1', 'a2', 'b'):
-            exercise(args, Path(work) / f'{mode}.db', mode)
+            exercise(args, Path(work) / f'{mode}.redb', mode)

@@ -108,7 +108,7 @@ mod tests {
     #[ignore = "requires the SGP.26 identity and test Profile in VESTA_TEST_LAB"]
     fn signed_device_change_retries_after_disable_and_orders_delete_notifications() {
         let lab = std::path::PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
-        let path = std::env::temp_dir().join(format!("vesta-dc-{}.db", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vesta-dc-{}.redb", std::process::id()));
         let eid = parse_eid("89049032123451234512345678901235").unwrap();
         personalise(
             &path,

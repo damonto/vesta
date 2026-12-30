@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn ara_keys_accepts_a_keyset_with_or_without_client_aid() {
-        let base = ["vesta", "ara-keys", "card.db", "iccid"];
+        let base = ["vesta", "ara-keys", "vesta.redb", "iccid"];
         for (opts, expected) in [
             (&[][..], None),
             (&["--client-aid", "aabbcc"], Some("aabbcc")),
@@ -246,7 +246,7 @@ mod tests {
         let args = [
             "vesta",
             "usim-group-cmac",
-            "card.db",
+            "vesta.redb",
             "iccid",
             "aid",
             "vgcs",

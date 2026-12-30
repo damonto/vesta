@@ -25,7 +25,7 @@ fn inspect_prints_the_same_result_with_debug_on_either_side_of_the_command() {
 fn debug_records_storage_rollback_during_failed_init() {
     let dir = std::env::temp_dir().join(format!("vesta-log-rollback-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let db = dir.join("card.db");
+    let db = dir.join("vesta.redb");
     let eid = "89049032123451234512345678901235";
     for debug in [false, true] {
         let mut command = vesta();

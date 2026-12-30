@@ -78,7 +78,7 @@ def main():
         return
     linux = runpy.run_path(str(tools / 'check-linux.py'))
     with tempfile.TemporaryDirectory() as tmp:
-        db = Path(tmp) / 'card.db'
+        db = Path(tmp) / 'vesta.redb'
         one = args.lab / 'smdpp-data/upp/VESTA.der'
         two = Path(tmp) / 'second.der'
         image = one.read_bytes()

@@ -108,7 +108,7 @@ def main():
         ca.write_text(ssl.DER_cert_to_PEM_cert((lab / 'identity/ci.der').read_bytes()))
         rat = work / 'rat.der'
         rat.write_bytes(additional_rat())
-        card = work / 'card.db'
+        card = work / 'vesta.redb'
         subprocess.run(init_command(args.vesta, card, linux['EID'], '--rat', rat), check=True)
         dp = work / 'dp'
         with ZipFile(TOOLS.parent / 'fixtures/standards/SGP.26_v3.0.2-2026_files_v2.zip') as archive:

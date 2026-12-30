@@ -95,7 +95,7 @@ def apply(store, package, verifier):
                 raise ValueError('EUM or card database format mismatch')
         # Exercise the actual candidate executable without opening a user's card.
         with tempfile.TemporaryDirectory(dir=store) as work:
-            db = Path(work) / 'card.db'
+            db = Path(work) / 'vesta.redb'
             subprocess.run([staged / 'vesta', 'init', db, '89049032123451234512345678901235',
                             '--certification-data', '1.3.6.1.4.1.32473/Update test', ''], check=True)
             family = subprocess.check_output([staged / 'vesta', 'database-format', db], text=True).strip()

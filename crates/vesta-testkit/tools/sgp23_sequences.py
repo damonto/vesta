@@ -336,7 +336,7 @@ def check_profiles(args, port, sequence, work, session):
 
 def execute(args, mode, sequence, work):
     port = MODES[mode]
-    db = work / 'card.db'
+    db = work / 'vesta.redb'
     for suite in SUITES:
         if sequence in suite.checks(mode):
             return suite.execute(args, mode, sequence, work)
@@ -459,7 +459,7 @@ def download_suite(args, mode, curve, work, passed):
     directory = work / 'identity'
     suite['identity'](directory, curve)
     port = MODES[mode]
-    db = work / 'card.db'
+    db = work / 'vesta.redb'
     rat = work / 'rat.der'
     rules = info['default_rat']()
     ports = []
