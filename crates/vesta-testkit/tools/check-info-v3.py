@@ -12,6 +12,8 @@ from osmocom.tlv import bertlv_parse_one_rawtag
 from pySim.esim.rsp import asn1_v3
 from sgp23 import initialize
 
+from lab_card import CERT_LABEL, CERT_REGISTRAR, init_command
+
 TOOLS = Path(__file__).resolve().parent
 PLATFORM = '1.3.6.1.4.1.32473/Vesta integration test'
 
@@ -74,6 +76,7 @@ def verify(sequence):
     assert bytes.fromhex('020301') <= second['baseProfilePackageVersion'] < bytes.fromhex('030000')
     assert second['additionalProfilePackageVersions'] == [bytes.fromhex('030301')]
     assert second['globalplatformVersion'] >= bytes.fromhex('020300')
+    assert second['certificationDataObject'] == {'platformLabel': CERT_LABEL, 'discoveryBaseURL': CERT_REGISTRAR}
     # This CI-trusted configuration supports all conditional options in
     # 4.2.13.2.8 except OS update. Bit 1 is the deprecated LoadCRL command.
     rsp = bits(second['euiccRspCapability'])
@@ -118,8 +121,8 @@ def main():
         card = Path(directory) / 'card.db'
         rat = Path(directory) / 'default-rat.der'
         rat.write_bytes(asn1_v3.encode('GetRatResponse', default_rat()))
-        subprocess.run([args.vesta, 'init', card, linux['EID'], '--rat', rat, '--integrated-tre-remote-memory',
-                        PLATFORM], check=True)
+        subprocess.run(init_command(args.vesta, card, linux['EID'], '--rat', rat, '--integrated-tre-remote-memory',
+                        PLATFORM), check=True)
         with linux['mounted'](args, card, args.identity, server=None):
             subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--client'], check=True)
 

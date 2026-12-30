@@ -47,8 +47,8 @@ fn card_with(der: &[u8], transport: ApduTransport) -> Card {
         image,
         enabled: true,
         class: 2,
-        name: "Test USIM".into(),
-        provider: String::new(),
+        name: Some("Test USIM".into()),
+        provider: Some(String::new()),
         nickname: String::new(),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
     })

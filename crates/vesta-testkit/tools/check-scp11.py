@@ -17,6 +17,8 @@ from pySim.global_platform import GpCardKeyset
 from pySim.global_platform.scp import SCP03, Scp03SessionKeys
 from delegated_management import TOKEN_KEY
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 USB = runpy.run_path(str(TOOLS / 'check-annex-k-download.py'))
 LINUX = runpy.run_path(str(TOOLS / 'check-linux.py'))
@@ -295,7 +297,7 @@ def main():
             ca, card_key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
             upp = work / 'domain.der'
             upp.write_bytes(package(source, ca, card_key, width))
-            subprocess.run([args.vesta, 'init', db, LINUX['EID'], '--factory-test-profile', upp], check=True)
+            subprocess.run(init_command(args.vesta, db, LINUX['EID'], '--factory-test-profile', upp), check=True)
             with USB['card_reader'](args.vesta, db, args.lab, LINUX) as send:
                 send(bytes.fromhex('80aa000005a903830107'))
                 send(bytes.fromhex('0070000001'))

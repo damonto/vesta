@@ -443,7 +443,7 @@ fn host_queries_do_not_reset_channels_and_state_survives_reopening() {
                 vesta_card::Eid::EXAMPLE.into_bytes(),
                 Personalisation {
                     ports: mode.map(|mode| (1, mode)),
-                    ..Default::default()
+                    ..Personalisation::for_test()
                 },
             )
             .unwrap();

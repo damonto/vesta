@@ -39,7 +39,7 @@ impl Card {
 
     /// Set the DLOA platform label and optional discovery base URL. SGP.22
     /// encodes an absent alternate registrar as an empty UTF8String.
-    /// Cards omit certification data until explicitly configured.
+    /// SGP.22 v3.1 requires this configuration to produce EUICCInfo2.
     pub fn set_certification_data(&mut self, label: &str, discovery_url: &str) -> Result<()> {
         if !valid_platform_label(label) || !valid_discovery_url(discovery_url) {
             return Err(Sw::DATA);

@@ -478,7 +478,7 @@ fn factory_test_database(name: &str) -> std::path::PathBuf {
         vesta_card::Eid::EXAMPLE.into_bytes(),
         Personalisation {
             factory_tests: &[&source],
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();

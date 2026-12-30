@@ -21,6 +21,8 @@ from euicc_peer_tls import local_tls, proxy_to_peer
 from pySim.esim import rsp
 from pySim.esim.x509_cert import CertAndPrivkey, oid
 
+from lab_card import init_command
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -294,7 +296,7 @@ def main():
             args.lab, source, old_id, harness["EID"], iccid, "1$dp.vesta.test$BAD", "dp.vesta.test", True
         )
         db = tmp / "card.db"
-        subprocess.run([args.vesta, "init", db, harness["EID"]], check=True)
+        subprocess.run(init_command(args.vesta, db, harness["EID"]), check=True)
 
         def cli(*command, interactive=False):
             env = dict(
@@ -370,8 +372,8 @@ def main():
                     assert json.loads(cli("profile", "list", "--json"))[0]["state"] == "disabled"
                 old = tmp / "source.db"
                 new = tmp / "target.db"
-                subprocess.run([args.vesta, "init", old, old_id], check=True)
-                subprocess.run([args.vesta, "init", new, harness["EID"]], check=True)
+                subprocess.run(init_command(args.vesta, old, old_id), check=True)
+                subprocess.run(init_command(args.vesta, new, harness["EID"]), check=True)
                 mount = harness["mounted"]
                 with mount(args, old, source, "dp.vesta.test"):
                     role = "source"
@@ -414,7 +416,7 @@ def main():
                     assert restored["iccid"] == iccid
                     assert not list((tmp / "state").rglob("*.json"))
                 stored = tmp / "stored.db"
-                subprocess.run([args.vesta, "init", stored, old_id], check=True)
+                subprocess.run(init_command(args.vesta, stored, old_id), check=True)
                 with mount(args, stored, source, "dp.vesta.test"):
                     role = "stored"
                     cli("profile", "download", "--activation-code", "1$dp.vesta.test$STORED")

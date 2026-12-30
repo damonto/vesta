@@ -14,7 +14,7 @@ CREATE TABLE card_ports(
 );
 CREATE TABLE profiles(
     iccid BLOB PRIMARY KEY, aid BLOB UNIQUE NOT NULL,
-    provider TEXT NOT NULL, name TEXT NOT NULL, class INTEGER NOT NULL, upp BLOB NOT NULL,
+    provider TEXT, name TEXT, class INTEGER NOT NULL, upp BLOB NOT NULL,
     nickname TEXT NOT NULL DEFAULT '',
     policy INTEGER NOT NULL DEFAULT 0 CHECK(policy IN (0,32,64,96,160,192,224)),
     esim_port INTEGER UNIQUE REFERENCES card_ports(port)

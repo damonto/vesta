@@ -43,8 +43,8 @@ pub(super) struct Init {
     #[command(flatten, next_help_heading = "Tamper Resistant Element")]
     tre: Tre,
 
-    /// Set the eUICC certification label and discovery URL.
-    #[arg(long, num_args = 2, value_names = ["PLATFORM_LABEL", "DISCOVERY_BASE_URL"], action = ArgAction::Set, help_heading = "Certification")]
+    /// Set the DLOA platform label and discovery URL (required for SGP.22 v3.1).
+    #[arg(long, required = vesta_card::RSP_V3, num_args = 2, value_names = ["PLATFORM_LABEL", "DISCOVERY_BASE_URL"], action = ArgAction::Set, help_heading = "Certification")]
     certification_data: Vec<String>,
     /// Set the SAS accreditation number.
     #[arg(long, value_name = "NUMBER", help_heading = "Certification")]
@@ -251,6 +251,21 @@ mod tests {
     }
 
     #[test]
+    fn certification_arguments_follow_the_rsp_edition() {
+        if vesta_card::RSP_V3 {
+            assert_eq!(
+                parse(&[]).unwrap_err().kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
+        } else {
+            assert!(parse(&[]).unwrap().certification_data.is_empty());
+        }
+        let label = "1.3.6.1.4.1.32473/CLI test";
+        let args = parse(&["--certification-data", label, ""]).unwrap();
+        assert_eq!(args.certification_data, [label, ""]);
+    }
+
+    #[test]
     fn rejects_conflicting_and_incomplete_options() {
         for options in [
             &["--mep-b-ports", "2", "--mep-a2-ports", "2"][..],
@@ -258,16 +273,11 @@ mod tests {
             &["--additional-euicc-info", "--removable"],
             &["--gba-local-key-rule", "-", "-", "--root-ds", "one.example"],
             &["--root-ds", "one.example", "--root-ds", "two.example"],
-            &[
-                "--certification-data",
-                "a",
-                "b",
-                "--certification-data",
-                "c",
-                "d",
-            ],
+            &["--certification-data", "c", "d"],
         ] {
-            assert!(parse(options).is_err(), "{options:?}");
+            let mut args = vec!["--certification-data", "a", "b"];
+            args.extend_from_slice(options);
+            assert!(parse(&args).is_err(), "{options:?}");
         }
     }
 }

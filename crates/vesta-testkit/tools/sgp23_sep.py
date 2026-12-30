@@ -8,6 +8,8 @@ from sgp23_lists import assert_profiles
 from sgp23 import initialize, profile_icon
 from sgp23_reset import Connection
 
+from lab_card import init_command
+
 switches = runpy.run_path(str(Path(__file__).with_name('check-switch-errors.py')))
 ADDITIONAL = '4.2.27.2.1/02'
 FORBIDDEN = '5.2.2.2.1/01'
@@ -38,7 +40,7 @@ def execute(args, mode, sequence, work):
     else:
         rat.write_bytes(asn1_v3.encode('GetRatResponse', info['default_rat']()))
     db = work / 'card.db'
-    subprocess.run([args.vesta, 'init', db, linux['EID'], '--rat', rat], check=True)
+    subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', rat), check=True)
     with release['reader'](args.vesta, db, args.lab, linux, address=DP1) as send:
         connection = Connection(send)
         initialize(connection, send)

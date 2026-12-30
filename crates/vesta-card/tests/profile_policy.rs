@@ -67,9 +67,9 @@ fn fixture_profile(
         isdp_aid: profile_aid(slot_offset).to_vec(),
         class,
         enabled,
-        name: String::new(),
+        name: Some(String::new()),
         nickname: String::new(),
-        provider: String::new(),
+        provider: Some(String::new()),
     }
 }
 
@@ -257,8 +257,8 @@ fn native_installation_preserves_profile_info_bounds() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     let at_limits = || {
         let mut profile = new_profile(&upp, 1, 2, false, 0);
-        profile.provider = "供".repeat(32);
-        profile.name = "名".repeat(64);
+        profile.provider = Some("供".repeat(32));
+        profile.name = Some("名".repeat(64));
         profile.nickname = "称".repeat(64);
         profile.details.icon_type = Some(1);
         profile.details.icon = Some((0..=255).cycle().take(1024).collect());
@@ -275,8 +275,8 @@ fn native_installation_preserves_profile_info_bounds() {
         |p| p.details.owner = Some(vec![0x80, 3, 0xab, 0xf3, 0x54]),
         |p| p.details.owner = Some(vec![0x80, 3, 0xee, 0xee, 0xee]),
         |p| p.details.subscriptions.push((0x10, "https://bad".into())),
-        |p| p.provider.push('a'),
-        |p| p.name.push('a'),
+        |p| p.provider.as_mut().unwrap().push('a'),
+        |p| p.name.as_mut().unwrap().push('a'),
         |p| p.nickname.push('a'),
         |p| p.details.icon_type = Some(2),
         |p| p.details.icon_type = None,
@@ -296,9 +296,9 @@ fn native_installation_preserves_profile_info_bounds() {
     ];
     expected.extend_from_slice(profile.nickname.as_bytes());
     expected.extend([0x91, 0x60]);
-    expected.extend_from_slice(profile.provider.as_bytes());
+    expected.extend_from_slice(profile.provider.as_ref().unwrap().as_bytes());
     expected.extend([0x92, 0x81, 0xc0]);
-    expected.extend_from_slice(profile.name.as_bytes());
+    expected.extend_from_slice(profile.name.as_ref().unwrap().as_bytes());
     expected.extend([0x93, 1, 1, 0x94, 0x82, 4, 0]);
     expected.extend_from_slice(profile.details.icon.as_ref().unwrap());
     card.add_profile(profile).unwrap();
@@ -595,6 +595,8 @@ fn mep_a1_checks_profile_policy_before_requesting_cross_port_refresh() {
 #[test]
 fn rat_and_forbidden_rules_track_installed_operational_profiles() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.set_certification_data("1.3.6.1.4.1.32473/Lab eUICC", "")
+        .unwrap();
     card.signing_ids.push([0x23; 20]);
     card.power_on();
     assert_eq!(

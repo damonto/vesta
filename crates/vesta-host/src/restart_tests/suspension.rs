@@ -12,7 +12,7 @@ fn database(name: &str) -> std::path::PathBuf {
         vesta_card::Eid::EXAMPLE.into_bytes(),
         Personalisation {
             factory_umpc: Some([30, 10, 2, 0, 0]),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();

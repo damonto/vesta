@@ -94,8 +94,8 @@ impl From<UpdateMetadataError> for Sw {
 }
 
 enum Edit {
-    Provider(String),
-    Name(String),
+    Provider(Option<String>),
+    Name(Option<String>),
     IconType(Option<u8>),
     Icon(Option<Vec<u8>>),
     Policy(ProfilePolicyRules),
@@ -274,6 +274,13 @@ fn edits(
     }
     let mut edits = Vec::new();
     let mut updated = MetadataTags::default();
+    let name = |value: Option<&[u8]>, limit| match value {
+        Some([]) if legacy_es6 => Ok(None),
+        Some(bytes) => profile_metadata_text(bytes, limit)
+            .map(|text| Some(String::from(text)))
+            .map_err(|_| CommandError),
+        None => Err(DeleteNotAllowed),
+    };
     for (tag, value) in changes {
         // §5.4.1: deleting an absent optional object is silently ignored.
         // In particular this must not add its tag to a later ES6 REFRESH.
@@ -281,16 +288,8 @@ fn edits(
             continue;
         }
         let edit = match tag {
-            0x91 => Edit::Provider(
-                profile_metadata_text(value.ok_or(DeleteNotAllowed)?, 32)
-                    .map_err(|_| CommandError)?
-                    .into(),
-            ),
-            0x92 => Edit::Name(
-                profile_metadata_text(value.ok_or(DeleteNotAllowed)?, 64)
-                    .map_err(|_| CommandError)?
-                    .into(),
-            ),
+            0x91 => Edit::Provider(name(value, 32)?),
+            0x92 => Edit::Name(name(value, 64)?),
             0x93 => Edit::IconType(match value {
                 Some([v @ 0..=1]) => Some(*v),
                 Some([]) if legacy_es6 => None,

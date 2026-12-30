@@ -13,6 +13,8 @@ import tempfile
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.cmac import CMAC
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 transport = runpy.run_path(str(TOOLS / 'check-annex-k-download.py'))
 linux = runpy.run_path(str(TOOLS / 'check-linux.py'))
@@ -93,8 +95,8 @@ def handshake(send, psk, encrypted):
 
 def exercise(vesta, lab, work):
     db, endpoint = work / 'card.db', work / 'ecat.tsv'
-    subprocess.run([vesta, 'init', db, linux['EID'], '--factory-test-profile',
-                    lab / 'smdpp-data/upp/VESTA.der'], check=True)
+    subprocess.run(init_command(vesta, db, linux['EID'], '--factory-test-profile',
+                    lab / 'smdpp-data/upp/VESTA.der'), check=True)
     endpoint.touch(mode=0o600)
     previous = None
     # Interrupt a live encrypted channel and reopen the same database with

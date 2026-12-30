@@ -73,7 +73,7 @@ fn saip_implicit_selection_and_optional_inventory_survive_reopen() {
             Personalisation {
                 factory_tests: &[&upp],
                 ports: Some((ports, mode)),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -160,10 +160,10 @@ fn csim_template_revisions_preserve_access_rules_and_replay() {
         personalise(
             &path,
             vesta_card::Eid::EXAMPLE.into_bytes(),
-            crate::runtime::personalisation::Personalisation {
+            Personalisation {
                 factory_tests: &[&upp],
                 ports: Some((ports, mode)),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -261,10 +261,10 @@ fn df5gs_versions_preserve_geometry_and_replay() {
         personalise(
             &path,
             vesta_card::Eid::EXAMPLE.into_bytes(),
-            crate::runtime::personalisation::Personalisation {
+            Personalisation {
                 factory_tests: &[&upp],
                 ports: Some((ports, mode)),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -704,8 +704,8 @@ fn iot_adm_is_generated_only_at_installation() {
         image,
         details: Default::default(),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
-        provider: String::new(),
-        name: String::new(),
+        provider: Some(String::new()),
+        name: Some(String::new()),
         nickname: String::new(),
         class: 0,
         enabled: false,

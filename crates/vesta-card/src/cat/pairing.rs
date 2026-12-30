@@ -112,9 +112,9 @@ mod tests {
             isdp_aid: crate::FIRST_ISDP_AID.to_vec(),
             enabled: true,
             class: 0,
-            name: Default::default(),
+            name: Some(Default::default()),
             nickname: Default::default(),
-            provider: Default::default(),
+            provider: Some(Default::default()),
         })
         .unwrap();
         card.power_on();
@@ -153,8 +153,8 @@ mod tests {
                 class: 0,
                 isdp_aid: crate::FIRST_ISDP_AID.to_vec(),
                 nickname: Default::default(),
-                name: Default::default(),
-                provider: Default::default(),
+                name: Some(Default::default()),
+                provider: Some(Default::default()),
             })
             .unwrap();
             card.power_on();

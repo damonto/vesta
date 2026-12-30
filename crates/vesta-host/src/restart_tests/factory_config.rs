@@ -1,20 +1,34 @@
 use super::*;
 
 #[test]
-fn previous_database_format_is_rejected_before_reading_factory_settings() {
+fn previous_database_format_is_rejected_without_checkpointing_the_wal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("card.db");
+    let wal = dir.path().join("card.db-wal");
     let previous = crate::storage::schema::VERSION - 1;
-    Connection::open(&path)
-        .unwrap()
-        .pragma_update(None, "user_version", previous)
-        .unwrap();
-    let original = std::fs::read(&path).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+    db.pragma_update(None, "user_version", previous).unwrap();
+    drop(db);
+    let database_bytes = std::fs::read(&path).unwrap();
+    let wal_bytes = std::fs::read(&wal).unwrap();
     let err = Host::open(&path, None).err().expect("old card must fail");
     assert!(err
         .to_string()
         .contains(&format!("unsupported card database version {previous}")));
-    assert!(std::fs::read(&path).unwrap() == original);
+    assert!(
+        std::fs::read(path).unwrap() == database_bytes,
+        "rejected card changed"
+    );
+    assert!(
+        std::fs::read(wal).is_ok_and(|bytes| bytes == wal_bytes),
+        "rejected card's WAL changed"
+    );
 }
 
 #[test]
@@ -27,7 +41,7 @@ fn factory_protection_profile_is_stable_across_reopen_with_identity() {
             parse_eid("89049032123451234512345678901235").unwrap(),
             Personalisation {
                 pp_version,
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -57,7 +71,7 @@ fn environmental_classes_survive_reopen_in_each_port_layout() {
             Personalisation {
                 ports: mode.map(|m| (1, m)),
                 factory_env_classes: Some(b"TA-HA"),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -79,7 +93,7 @@ fn factory_umpc_reserves_the_last_two_bytes_across_reopen() {
             vesta_card::Eid::EXAMPLE.into_bytes(),
             Personalisation {
                 factory_umpc: Some(value),
-                ..Default::default()
+                ..Personalisation::for_test()
             }
         )
         .is_err());
@@ -89,7 +103,7 @@ fn factory_umpc_reserves_the_last_two_bytes_across_reopen() {
         vesta_card::Eid::EXAMPLE.into_bytes(),
         Personalisation {
             factory_umpc: Some([30, 10, 1, 0, 0]),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -113,7 +127,7 @@ fn factory_umpc_survives_reopen_in_each_port_layout() {
                 Personalisation {
                     ports: mode.map(|m| (1, m)),
                     factory_umpc: factory,
-                    ..Default::default()
+                    ..Personalisation::for_test()
                 },
             )
             .unwrap();
@@ -150,7 +164,7 @@ fn factory_umpc_combines_only_the_selected_ports_timeout() {
             Personalisation {
                 ports: Some((1, MepMode::B)),
                 factory_umpc: Some([30, timeout, 1, 0, 0]),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -267,7 +281,7 @@ fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
             parse_eid("89049032123451234512345678901235").unwrap(),
             Personalisation {
                 tre: tre.as_ref(),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -283,7 +297,7 @@ fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
                 let mut actual = Vec::new();
                 while !fields.is_empty() {
                     let field = der::take(&mut fields).unwrap();
-                    if matches!(field.tag, 0xac | 0x8d | 0x8e | 0x90) {
+                    if matches!(field.tag, 0x8d | 0x8e | 0x90) {
                         actual.push((field.tag, field.value));
                     }
                 }
@@ -368,6 +382,36 @@ fn factory_certification_data_survives_each_layout_and_validates_on_reopen() {
 }
 
 #[test]
+fn missing_factory_certification_is_checked_at_creation_and_reopen_by_edition() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("card.db");
+    let eid = vesta_card::Eid::EXAMPLE.into_bytes();
+    let result = personalise(&path, eid, Personalisation::default());
+    if vesta_card::RSP_V3 {
+        assert!(result.unwrap_err().to_string().contains("DLOA"));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        init(&path, eid).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+        assert_eq!(
+            db.execute("DELETE FROM factory_certification", []).unwrap(),
+            1
+        );
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+        let err = Host::open(&path, None).err().unwrap();
+        assert!(err.to_string().contains("DLOA"));
+        assert!(
+            std::fs::read(path).unwrap() == before,
+            "rejected card changed"
+        );
+    } else {
+        result.unwrap();
+        Host::open(&path, None).unwrap();
+    }
+}
+
+#[test]
 fn tre_product_reference_uses_dloa_platform_label_syntax() {
     assert!(TreInfo::new(None, true).is_err());
     for invalid in [
@@ -401,7 +445,7 @@ fn sas_number_round_trips_unicode_and_empty_values() {
             Personalisation {
                 sas_accreditation_number: number,
                 ports,
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
     };
@@ -470,7 +514,7 @@ fn additional_euicc_info_survives_reopen_and_only_appears_in_info2() {
             parse_eid("89049032123451234512345678901235").unwrap(),
             Personalisation {
                 additional_euicc_info: info,
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
     };
@@ -519,10 +563,10 @@ fn factory_default_dp_and_ci_restore_after_clear_and_restart() {
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::runtime::personalisation::Personalisation {
+        Personalisation {
             roots: &["discovery.example"],
             factory_dp: Some((server, Some(key))),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -610,7 +654,7 @@ fn factory_preload_file_view_captures_the_configured_mf() {
         Personalisation {
             factory_tests: &[&source],
             factory_env_classes: Some(b"TA-HA"),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -647,9 +691,9 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
     assert!(personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::runtime::personalisation::Personalisation {
+        Personalisation {
             factory_tests: &[&source, &source],
-            ..Default::default()
+            ..Personalisation::for_test()
         }
     )
     .is_err());
@@ -657,10 +701,10 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::runtime::personalisation::Personalisation {
+        Personalisation {
             factory_tests: &[&source],
             factory_dp: Some(("factory.example", Some([0x42; 20]))),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -823,9 +867,9 @@ fn configured_root_ds_order_survives_reopen() {
     assert!(personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::runtime::personalisation::Personalisation {
+        Personalisation {
             roots: &["ds.test", "DS.TEST."],
-            ..Default::default()
+            ..Personalisation::for_test()
         }
     )
     .is_err());
@@ -833,9 +877,9 @@ fn configured_root_ds_order_survives_reopen() {
     personalise(
         &path,
         vesta_card::Eid::EXAMPLE.into_bytes(),
-        crate::runtime::personalisation::Personalisation {
+        Personalisation {
             roots: &["first.test", "second.test", "third.test"],
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();

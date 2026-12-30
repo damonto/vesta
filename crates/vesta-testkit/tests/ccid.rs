@@ -127,8 +127,8 @@ fn usim_status_after_ccid_speed_negotiation() {
             image,
             isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
             class: 0,
-            name: "IoT".into(),
-            provider: String::new(),
+            name: Some("IoT".into()),
+            provider: Some(String::new()),
             nickname: String::new(),
             enabled: true,
         })

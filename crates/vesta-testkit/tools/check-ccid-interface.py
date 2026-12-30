@@ -6,6 +6,8 @@ import runpy
 import sys
 import tempfile
 
+from lab_card import init_command
+
 tools = Path(__file__).resolve().parent
 linux = runpy.run_path(str(tools / 'check-linux.py'))
 parser = argparse.ArgumentParser(description=__doc__)
@@ -17,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='vesta-ccid-interface-') as directory:
     db = Path(directory) / 'card.db'
     linux['run']('cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                  tools / 'ccid-interface.c', '-o', probe)
-    linux['run'](args.vesta, 'init', db, linux['EID'])
+    linux['run'](*init_command(args.vesta, db, linux['EID']))
     with linux['mounted_exporter'](args.port, [args.vesta, 'serve', db, '--listen-address',
                                              f'127.0.0.1:{args.port}']) as node:
         linux['run'](probe, node)

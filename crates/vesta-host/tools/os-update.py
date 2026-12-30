@@ -101,8 +101,8 @@ def apply(store, package):
         # Exercise the actual candidate executable without opening a user's card.
         with tempfile.TemporaryDirectory(dir=store) as work:
             db = Path(work) / 'card.db'
-            subprocess.run([staged / 'vesta', 'init', db, '89049032123451234512345678901235'],
-                           check=True)
+            subprocess.run([staged / 'vesta', 'init', db, '89049032123451234512345678901235',
+                            '--certification-data', '1.3.6.1.4.1.32473/Update test', ''], check=True)
             with sqlite3.connect(db) as card:
                 if card.execute('PRAGMA user_version').fetchone() != (info['databaseFormat'],):
                     raise ValueError('candidate database format differs from the signed manifest')

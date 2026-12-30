@@ -51,7 +51,7 @@ fn power_loss_exposes_only_the_signed_interruption() {
             free_ram_bytes: host.card.free_ram_bytes,
         };
         handler.load_rpm_package(&mut host.card, &input).unwrap();
-        assert_eq!(host.card.profiles()[0].name, "second");
+        assert_eq!(host.card.profiles()[0].name.as_deref(), Some("second"));
         assert_eq!(
             host.db
                 .query_row("SELECT name FROM profiles", [], |r| r.get::<_, String>(0))
@@ -68,7 +68,7 @@ fn power_loss_exposes_only_the_signed_interruption() {
         eid,
         crate::runtime::personalisation::Personalisation {
             factory_tests: &[&profile],
-            ..Default::default()
+            ..crate::runtime::personalisation::Personalisation::for_test()
         },
     )
     .unwrap();

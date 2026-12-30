@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from pySim.esim.rsp import asn1_v3
 from smartcard.scard import SCARD_RESET_CARD
 
+from lab_card import init_command
+
 reset = runpy.run_path(str(Path(__file__).with_name('check-memory-reset.py')))
 SECTIONS = {'SEP': 1, 'MEP-A1': 3, 'MEP-A2': 5, 'MEP-B': 7}
 
@@ -54,8 +56,8 @@ def execute(args, mode, sequence, work):
         rules['rat'][0]['pprIds'] = (bytes([0x20]), 3)
         options = [f'--mep-{port}-ports', '2' if port == 'b' else '3']
     rat.write_bytes(asn1_v3.encode('GetRatResponse', rules))
-    subprocess.run([args.vesta, 'init', db, linux['EID'], '--rat', rat,
-                    '--root-ds', reset['ROOT_DS'], *options], check=True)
+    subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', rat,
+                    '--root-ds', reset['ROOT_DS'], *options), check=True)
 
     def install(index, iccid):
         metadata = switch['operational_metadata'](index, iccid, args.icons)

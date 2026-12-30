@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from lab_card import init_command
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -40,7 +42,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix='euicc-go-v3-') as temp:
         card = Path(temp) / 'card.db'
-        subprocess.run([args.vesta, 'init', card, eid, '--root-ds', root], check=True)
+        subprocess.run(init_command(args.vesta, card, eid, '--root-ds', root), check=True)
         with harness['mounted'](args, card, args.identity, server):
             cleared()
             config = addresses()
@@ -61,8 +63,8 @@ def main():
         if args.test_profile:
             for mode, port in [('a1', '1'), ('a2', None), ('b', '1')]:
                 db = Path(temp) / f'mep-{mode}.db'
-                subprocess.run([args.vesta, 'init', db, eid, '--mep-' + mode + '-ports', '3',
-                                '--factory-test-profile', args.test_profile], check=True)
+                subprocess.run(init_command(args.vesta, db, eid, '--mep-' + mode + '-ports', '3',
+                                '--factory-test-profile', args.test_profile), check=True)
                 selection = ['--mep', mode]
                 if port is not None:
                     selection.extend(['--port', port])

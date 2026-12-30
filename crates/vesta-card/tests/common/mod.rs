@@ -43,9 +43,9 @@ pub fn card_with_image(image: vesta_profile::InstalledProfile) -> Card {
         image,
         enabled: true,
         class: 2,
-        name: String::new(),
+        name: Some(String::new()),
         nickname: String::new(),
-        provider: String::new(),
+        provider: Some(String::new()),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
     })
     .unwrap();

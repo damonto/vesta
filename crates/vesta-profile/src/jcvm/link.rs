@@ -828,49 +828,19 @@ impl Program {
                             u16::from_be_bytes([p, 6]),
                             dispatcher::Method::Construct,
                         ),
-                        [6, p, 1, 0] if Some(p) == imports.suci_package => {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, 1]))
-                        }
-                        [6, p, 3, 0] if Some(p) == imports.geo_package => {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, 3]))
-                        }
-                        [6, p, 4, 0] if Some(p) == imports.geo_package => {
-                            Op::ConstructEmptyHelper(u16::from_be_bytes([p, 4]))
-                        }
-                        [6, p, 2, 0]
-                            if Some(p) == imports.sim_access || Some(p) == imports.uicc_access =>
-                        {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, 2]))
-                        }
-                        [6, p, 7, 1] if Some(p) == imports.sim_toolkit => {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, 7]))
-                        }
-                        [6, p, class, 0]
-                            if (Some(p) == imports.uicc_admin && class == 1)
-                                || (Some(p) == imports.uicc_system && class == 4)
-                                || (Some(p) == imports.suspend_resume && class == 2)
-                                || (Some(p) == imports.time && class == 0) =>
+                        [6, p, class, token]
+                            if imports.reason_constructor_token(p, class) == Some(token) =>
                         {
                             Op::ConstructReasonException(u16::from_be_bytes([p, class]))
                         }
-                        [6, p, 13, 0] if Some(p) == imports.toolkit => {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, 13]))
-                        }
-                        [6, p, 7, 0] if Some(p) == imports.framework_service => {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, 7]))
+                        [6, p, 4, 0] if Some(p) == imports.geo_package => {
+                            Op::ConstructEmptyHelper(u16::from_be_bytes([p, 4]))
                         }
                         [6, p, token @ (0 | 2), 0] if Some(p) == imports.math => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, token]))
                         }
                         [6, p, token @ (0 | 1), 0] if Some(p) == imports.tlv => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, token]))
-                        }
-                        [6, p, c, 0]
-                            if (Some(p) == imports.string && c == 0)
-                                || (Some(p) == imports.array_logic && c == 1)
-                                || (Some(p) == imports.tlv && c == 6) =>
-                        {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, c]))
                         }
                         [6, p, token @ (2 | 4), 0] if Some(p) == imports.tlv => Op::TlvObject(
                             u16::from_be_bytes([p, token]),
@@ -886,12 +856,6 @@ impl Program {
                         [6, p, 15, 0] if p == framework => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, 15]))
                         }
-                        [6, p, token @ (4 | 5 | 7 | 11 | 12 | 13 | 14), 0]
-                        | [6, p, token @ 15, 1]
-                            if p == framework =>
-                        {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, token]))
-                        }
                         [6, p, 6, 0] if p == framework => {
                             Op::ConstructAid(u16::from_be_bytes([p, 6]))
                         }
@@ -903,9 +867,6 @@ impl Program {
                         }
                         [6, p, t @ 1, 1] | [6, p, t @ 3, 0] if Some(p) == imports.crypto => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, t]))
-                        }
-                        [6, p, 12, 0] if Some(p) == imports.security => {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, 12]))
                         }
                         [6, p, 16, token @ 0..=1] if Some(p) == imports.security => {
                             Op::UnavailableKeyPairConstructor {

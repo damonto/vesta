@@ -23,6 +23,8 @@ from pySim.esim.x509_cert import CertAndPrivkey, CertificateSet
 from sgp23_enterprise import check_enterprise_downloads
 from sgp23 import initialize, make_operational_package, profile_icon
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 ADDRESS = 'testsmdpplus1.example.com'
 DISCOVERY = 'testrootsmds.example.com'
@@ -887,7 +889,7 @@ def main():
             rat = directory / 'rat.der'
             rules = runpy.run_path(str(TOOLS / 'check-info-v3.py'))['default_rat']()
             rat.write_bytes(encode('GetRatResponse', rules))
-            subprocess.run([args.vesta, 'init', db, linux['EID'], '--rat', rat], check=True)
+            subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', rat), check=True)
             with linux['mounted'](args, db, directory, ADDRESS):
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__,
                                 '--client', curve, '--identity', directory,

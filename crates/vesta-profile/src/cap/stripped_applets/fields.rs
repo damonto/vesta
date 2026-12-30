@@ -44,8 +44,7 @@ pub(super) fn recover(
         scan_locals(code, end, &mut targets, &mut parameters)?;
         let mut value = None;
         let mut allocation = None;
-        let mut helper = None;
-        let mut aid_args = None;
+        let mut constructor_args = None;
         let mut prev = None;
         let mut rest = code;
         while !rest.is_empty() {
@@ -55,8 +54,7 @@ pub(super) fn recover(
             if targets.contains(&pc) {
                 value = None;
                 allocation = None;
-                helper = None;
-                aid_args = None;
+                constructor_args = None;
                 prev = None;
             }
             let entry = match args {
@@ -107,7 +105,7 @@ pub(super) fn recover(
                 }
                 (0x8c, Some(&[6, 0, hi, lo])) => {
                     let target = usize::from(u16::from_be_bytes([hi, lo]));
-                    helper.and_then(|(class, words)| {
+                    constructor_args.and_then(|(class, words)| {
                         if access.callers.get(&target) != Some(&(class, true)) {
                             return None;
                         }
@@ -117,12 +115,21 @@ pub(super) fn recover(
                         };
                         // Include the receiver in nargs. A matching constructor
                         // must leave the original reference below the arguments.
-                        (sig.arguments.len() == words && !sig.arguments.contains(&MethodType::Int))
-                            .then_some(FieldType::Helper(class))
+                        (sig.arguments.len() == words + 1
+                            && !sig.arguments.contains(&MethodType::Int))
+                        .then_some(FieldType::Helper(class))
                     })
                 }
-                (0x8c, Some(&[6, p, 6, 0])) if p == imports.framework && aid_args == Some(3) => {
+                (0x8c, Some(&[6, package, 6, 0]))
+                    if package == imports.framework && constructor_args == Some((aid_class, 3)) =>
+                {
                     Some(FieldType::Aid)
+                }
+                (0x8c, Some(&[6, package, class, token]))
+                    if imports.reason_constructor_token(package, class) == Some(token) =>
+                {
+                    let class = u16::from_be_bytes([package, class]);
+                    (constructor_args == Some((class, 1))).then_some(FieldType::Helper(class))
                 }
                 (0x90, _) => match args {
                     [10] => Some(FieldType::BooleanArray),
@@ -195,29 +202,21 @@ pub(super) fn recover(
                 },
                 _ => None,
             };
-            // JCVM §7.5.17, §7.5.55. After new AID and dup, count the
-            // words above the two copies. AID.<init>(byte[], short, byte)
-            // consumes three arguments and one copy. The verifier checks types.
-            aid_args = match op {
-                0x3d if prev == Some(0x8f) && allocation == Some(aid_class) => Some(0usize),
-                0x02..=0x08
+            // JCVM §§7.5.17, 7.5.55. Count argument words above the duplicated
+            // receiver until invokespecial. The verifier checks their types.
+            constructor_args = match op {
+                0x3d => allocation.map(|class| (class, 0usize)),
+                0x01..=0x08
                 | 0x10..=0x11
                 | 0x15..=0x16
                 | 0x18..=0x1f
                 | 0x7b..=0x7d
-                | 0xad..=0xaf => aid_args.map(|n| n + 1),
-                0x25 | 0x41 | 0x43 => aid_args.filter(|&n| n >= 2).map(|n| n - 1),
-                0x5b | 0x92 => aid_args.filter(|&n| n >= 1),
-                _ => None,
-            };
-            // Every instruction between dup and invokespecial must add
-            // exactly one word without consuming either copy of the receiver.
-            helper = match op {
-                0x3d => allocation
-                    .filter(|&class| class < 0x8000)
-                    .map(|class| (class, 1usize)),
-                0xad | 0x01..=0x08 | 0x10..=0x11 | 0x15..=0x16 | 0x18..=0x1f => {
-                    helper.map(|(class, words)| (class, words + 1))
+                | 0xad..=0xaf => constructor_args.map(|(class, words)| (class, words + 1)),
+                0x25 | 0x41 | 0x43 => constructor_args
+                    .filter(|&(_, words)| words >= 2)
+                    .map(|(class, words)| (class, words - 1)),
+                0x5b | 0x83..=0x85 | 0x92 | 0xa9..=0xab => {
+                    constructor_args.filter(|&(_, words)| words >= 1)
                 }
                 _ => None,
             };
@@ -359,6 +358,53 @@ mod tests {
             field(&[0x03, 0x60, 6, 0x8f, 0, 0, 0x3d, 0xad, 4, 3, 4], init),
             None
         );
+    }
+
+    #[test]
+    fn exception_fields_accept_a_reason_loaded_from_an_instance_or_static_field() {
+        let inferred = |setup: &[u8], constructor| {
+            let methods = [
+                &[0, 3, 0x10, 0x8f, 0, 0][..],
+                setup,
+                &[0x8c, 0, 1, 0xb5, 4, 0x7a],
+            ]
+            .concat();
+            let pool = [
+                [1, 0x81, 13, 0],
+                constructor,
+                [2, 0, 20, 0],
+                [5, 0, 0, 2],
+                [2, 0, 20, 1],
+            ];
+            recover(
+                &methods,
+                &[(1, Entry::Constructor)],
+                &pool,
+                &MemberAccess::default(),
+                Imports {
+                    toolkit: Some(0x81),
+                    ..Imports::default()
+                },
+                20,
+                &mut [(2, FieldType::Short)],
+            )
+            .unwrap()
+            .get(&(20, 1))
+            .copied()
+        };
+        let constructor = [6, 0x81, 13, 0];
+        for setup in [
+            &[0x3d, 0xaf, 2][..],
+            &[0x3d, 0x18, 0x85, 2],
+            &[0x3d, 0x7d, 0, 3],
+        ] {
+            assert_eq!(
+                inferred(setup, constructor),
+                Some(FieldType::Helper(0x810d))
+            );
+            assert_eq!(inferred(&setup[1..], constructor), None);
+            assert_eq!(inferred(setup, [6, 0x81, 13, 1]), None);
+        }
     }
 
     #[test]

@@ -473,29 +473,33 @@ impl Package {
                     || Some(id) == toolkit_constants
                     || (Some(id) == usat_constants && toolkit_constants.is_some()))
         };
-        if (helper_classes.values().any(|info| {
-            if info.extends_applet {
-                !owners.contains(&info.offset) || info.parent.is_some()
-            } else {
-                Some(info.declared_parent) != java_lang.map(|p| u16::from_be_bytes([p, 0]))
-                    || info.interfaces.references.iter().any(|reference| {
-                        let id = u16::from_be_bytes(*reference);
-                        info.interfaces
-                            .declared
-                            .get(&id)
-                            .is_none_or(|slots| !constant_marker(id, slots))
-                    })
-                    || info.remote.is_some()
-            }
-        }) || (stripped.is_some() && !applet_ancestors.is_empty())
-            || interfaces.declared.iter().any(|(&id, slots)| {
-                !interface_ids.contains(&id)
-                    && !constant_marker(id, slots)
-                    && !imported_callbacks
-                        .iter()
-                        .any(|&(interface, _)| interface == id)
-            }))
-            && components[11].is_none()
+        if stripped.is_some()
+            && (!applet_ancestors.is_empty()
+                || helper_classes.values().any(|info| {
+                    if info.extends_applet {
+                        !owners.contains(&info.offset) || info.parent.is_some()
+                    } else {
+                        let known_parent = Some(info.declared_parent)
+                            == java_lang.map(|p| u16::from_be_bytes([p, 0]))
+                            || (info.parent.is_none() && info.extends_card_exception);
+                        !known_parent
+                            || info.interfaces.references.iter().any(|reference| {
+                                let id = u16::from_be_bytes(*reference);
+                                info.interfaces
+                                    .declared
+                                    .get(&id)
+                                    .is_none_or(|slots| !constant_marker(id, slots))
+                            })
+                            || info.remote.is_some()
+                    }
+                })
+                || interfaces.declared.iter().any(|(&id, slots)| {
+                    !interface_ids.contains(&id)
+                        && !constant_marker(id, slots)
+                        && !imported_callbacks
+                            .iter()
+                            .any(|&(interface, _)| interface == id)
+                }))
         {
             return Err(Error::Unsupported);
         }
@@ -580,7 +584,7 @@ impl Package {
         let mut linked = Shared::<InterfaceTable>::default();
         let interface_table = Shared::get_mut(&mut linked).expect("unpublished interface table");
         let table = &mut *interface_table;
-        let (mut field_types, mut static_fields, member_access, mut helper_fields) =
+        let (mut field_types, static_fields, member_access, mut helper_fields) =
             if let Some(descriptor) = components[11] {
                 let types = check_descriptors(
                     descriptor,
@@ -715,41 +719,47 @@ impl Package {
                                 .unwrap_or_default()
                         });
                     }
-                    table.helper_field_ranges.insert(id, 0..fields.len());
                     helper_fields.insert(id, fields);
                 }
-                (
-                    {
-                        stripped_instance_fields(
-                            class_offset,
-                            (field_count, first_ref..first_ref + ref_count),
-                            scalar_int,
-                            entries,
-                            methods,
-                            narrow,
-                            wide,
-                        )?
-                    },
-                    stripped_static_fields(image_size, &image, entries, methods, wide, true)?,
-                    access,
-                    helper_fields,
-                )
+                let mut instance = stripped_instance_fields(
+                    class_offset,
+                    (field_count, first_ref..first_ref + ref_count),
+                    scalar_int,
+                    entries,
+                    methods,
+                    narrow,
+                    wide,
+                )?;
+                let mut statics =
+                    stripped_static_fields(image_size, &image, entries, methods, wide, true)?;
+                if modules.len() == 1 {
+                    stripped_applets::FieldLayouts {
+                        instance: instance.as_deref_mut(),
+                        statics: &mut statics,
+                        helpers: &mut helper_fields,
+                    }
+                    .recover(
+                        methods,
+                        &mut starts,
+                        entries,
+                        &access,
+                        imported,
+                        class_offset,
+                    )?;
+                }
+                // CAP field tokens index the declared fields. Place the native reason
+                // before them in the heap once inference has finished using those tokens.
+                for (&id, fields) in &mut helper_fields {
+                    let inherits_reason = helper_classes[&id].extends_card_exception;
+                    if inherits_reason {
+                        fields.insert(0, FieldType::Short);
+                    }
+                    table
+                        .helper_field_ranges
+                        .insert(id, usize::from(inherits_reason)..fields.len());
+                }
+                (instance, statics, access, helper_fields)
             };
-        if stripped.is_some() && modules.len() == 1 {
-            stripped_applets::FieldLayouts {
-                instance: field_types.as_deref_mut(),
-                statics: &mut static_fields,
-                helpers: &mut helper_fields,
-            }
-            .recover(
-                methods,
-                &mut starts,
-                entries,
-                &member_access,
-                imported,
-                class_offset,
-            )?;
-        }
         if let Some(package) = framework_service {
             let class = u16::from_be_bytes([package, 7]);
             if entries.contains(&[1, package, 6, 0]) {

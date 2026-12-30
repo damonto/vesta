@@ -8,6 +8,8 @@ import tempfile
 
 from pySim.esim.rsp import asn1_v3
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 switch = runpy.run_path(str(TOOLS / 'check-switch-notifications.py'))
 free_memory = switch['tool']('check-memory-reset.py')['free_memory']
@@ -17,7 +19,7 @@ linux = switch['tool']('check-linux.py')
 
 def exercise(args, db, mode):
     ports = [] if mode == 'sep' else [f'--mep-{mode}-ports', '2' if mode == 'b' else '3']
-    subprocess.run([args.vesta, 'init', db, linux['EID'], *ports], check=True)
+    subprocess.run(init_command(args.vesta, db, linux['EID'], *ports), check=True)
     identity = args.lab / 'identity'
     query = switch['notifications']['exchange']
     with reader(args.vesta, db, args.lab, linux, address=switch['addresses'][0]) as send:

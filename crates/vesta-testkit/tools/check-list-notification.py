@@ -21,6 +21,8 @@ from pySim.esim.rsp import asn1_v3
 from sgp23 import fetch_refresh, initialize
 from sgp23_fixtures import prepare_notification_orders, profile_icon
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 ADDRESSES = ('testsmdpplus1.example.com', 'testsmdpplus2.example.com')
 ICCIDS = ('8929901012345678905', '8929901023456789019')
@@ -488,7 +490,7 @@ def main():
                                                      dp / 'server.log', address=address))
         for sequence in args.sequences or available:
             db = work / f'{sequence}.db'
-            subprocess.run([args.vesta, 'init', db, linux['EID']], check=True)
+            subprocess.run(init_command(args.vesta, db, linux['EID']), check=True)
             with linux['mounted'](args, db, identity, ADDRESSES[0]):
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--client', str(sequence),
                                 '--operation', args.operation, '--lpac', args.lpac, '--lab', args.lab,

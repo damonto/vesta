@@ -16,6 +16,8 @@ from sgp23 import fetch_refresh, initialize, make_operational_package, proactive
 from sgp23_fixtures import profile_icon
 import sgp23_mep as mep
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 FIXTURES = TOOLS.parent / 'fixtures'
 
@@ -202,7 +204,7 @@ def run(args, work, mode):
     linux = tool('check-linux.py')
     db = work / 'card.db'
     ports = [] if mode == 'sep' else [f'--mep-{mode}-ports', '3' if mode == 'a1' else '2']
-    subprocess.run([args.vesta, 'init', db, linux['EID'], *ports], check=True)
+    subprocess.run(init_command(args.vesta, db, linux['EID'], *ports), check=True)
 
     @contextmanager
     def session():

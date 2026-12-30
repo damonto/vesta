@@ -46,7 +46,7 @@ target/debug/vesta init card.db 89049032123451234512345678901235
 target/debug/vesta serve card.db --listen-address 127.0.0.1:3240
 ```
 
-The default feature is `rsp-v2` (SGP.22 v2.5). Select exactly one RSP edition per binary. Build v3.1 in a separate target directory to keep both executables. [Card protocol differences](design/rsp-editions.md)
+The default feature is `rsp-v2` (SGP.22 v2.5). Select exactly one RSP edition per binary. Build v3.1 in a separate target directory to keep both executables. When initializing a v3.1 database, pass `--certification-data PLATFORM_LABEL DISCOVERY_BASE_URL` with the platform's DLOA information. [Factory configuration](configuration.md) · [Card protocol differences](design/rsp-editions.md)
 
 ```sh
 cargo build --locked -p vesta-host --no-default-features --features rsp-v3 --target-dir target/rsp-v3

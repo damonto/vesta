@@ -13,6 +13,8 @@ import sys
 import tempfile
 import time
 
+from lab_card import CERT_LABEL, CERT_REGISTRAR, init_command
+
 TOOLS = Path(__file__).resolve().parent
 CHECK = TOOLS / 'check-controlled.py'
 checks = runpy.run_path(str(CHECK))
@@ -189,9 +191,7 @@ def mounted_exporter(port, command):
 # SGP.22 §4.3 factory parameters for the controlled-public-owner order.
 TRE_REFERENCE = '1.3.6.1.4.1.32473/Vesta lab'
 EUM_INFO = bytes.fromhex('0056ff')
-CERT_LABEL = '1.3.6.1.4.1.32473/Vesta field test'
 SAS_NUMBER = 'Vesta lab test number'
-CERT_REGISTRAR = 'https://dloa.example.test/discovery'
 
 
 def check_ecasd_eid():
@@ -322,13 +322,13 @@ def main():
             options.extend(['--factory-umpc', '1e0a020000'])
         if order == 'controlled-public-owner':
             options.extend(['--additional-euicc-info', EUM_INFO.hex(), '--integrated-tre-remote-memory', TRE_REFERENCE,
-                            '--certification-data', CERT_LABEL, CERT_REGISTRAR, '--sas-accreditation-number', SAS_NUMBER])
+                            '--sas-accreditation-number', SAS_NUMBER])
         if order == 'controlled-memory-reset':
             from cryptography import x509
             ci = x509.load_der_x509_certificate((identity / 'ci.der').read_bytes())
             key_id = ci.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest
             options.extend(['--default-dp', 'factory.example', '--default-dp-ci', key_id.hex()])
-        run(args.vesta, 'init', db, EID, *options)
+        run(*init_command(args.vesta, db, EID, *options))
         phases = [('install', ['--ca', ca]), ('reopen', ['--euicc-go-reader', args.euicc_go_reader])]
         if suspension:
             phases.insert(1, ('resume-t0', []))
@@ -768,7 +768,7 @@ def main():
         db = state / f'denied-{name}.db'
         identity = args.lab / 'identity'
         ca = args.lab / 'smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem'
-        run(args.vesta, 'init', db, EID)
+        run(*init_command(args.vesta, db, EID))
         for phase_args in ([], ['--reopen']):
             with mounted(args, db, identity, ORDERS[order][0]):
                 run(sys.executable, CHECK, '--order', order, '--lpac', args.lpac,

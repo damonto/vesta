@@ -91,8 +91,8 @@ fn check(variant: &str) {
         image: restored,
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
         class: 2,
-        name: "TS.48 v7.0".into(),
-        provider: String::new(),
+        name: Some("TS.48 v7.0".into()),
+        provider: Some(String::new()),
         nickname: String::new(),
         enabled: true,
     })

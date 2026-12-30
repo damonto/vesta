@@ -61,6 +61,8 @@ pub(crate) fn load(
     if let Some((label, url)) = certification {
         card.set_certification_data(&label, &url)
             .map_err(|_| "invalid stored certification data")?;
+    } else if vesta_card::RSP_V3 {
+        return Err("card lacks the DLOA certification data required by SGP.22 v3.1".into());
     }
     let classes: Option<Vec<u8>> = db
         .query_row(

@@ -227,6 +227,8 @@ fn exercise_signed_session(
         eid,
         info2: {
             let mut card = Card::new(vesta_card::Eid::try_from(eid).unwrap());
+            card.set_certification_data("1.3.6.1.4.1.32473/Lab eUICC", "")
+                .unwrap();
             let signer = id.signers.primary().id();
             if signer.v3 {
                 card.signing_ids_v3.push(signer.ci);

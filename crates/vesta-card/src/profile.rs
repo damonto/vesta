@@ -68,8 +68,10 @@ pub struct CardProfile {
     pub details: ProfileDetails,
     pub image: InstalledProfile,
     pub isdp_aid: Vec<u8>,
-    pub name: String,
-    pub provider: String,
+    /// Profile name (92). A v2 ES6 deletion removes the object, even if it was empty.
+    pub name: Option<String>,
+    /// Service provider name (91), including an explicitly stored empty string.
+    pub provider: Option<String>,
     pub nickname: String,
     pub class: u8,
     pub enabled: bool,
@@ -167,8 +169,14 @@ impl Card {
         Self::validate_profile_aids(&profile.image, &profile.isdp_aid)?;
         // All installation paths must produce encodable ProfileInfo (§5.7.15),
         // including native callers that do not use ES8+.StoreMetadata.
-        if profile.provider.chars().count() > 32
-            || profile.name.chars().count() > 64
+        if profile
+            .provider
+            .as_deref()
+            .is_some_and(|s| s.chars().count() > 32)
+            || profile
+                .name
+                .as_deref()
+                .is_some_and(|s| s.chars().count() > 64)
             || profile.nickname.chars().count() > 64
             || profile.details.icon_type.is_some_and(|kind| kind > 1)
             || profile

@@ -8,6 +8,8 @@ from pySim.sms import SMS_SUBMIT
 
 from sgp23 import PROFILE_STATE_CHANGE, initialize, profile_icon, proactive_response
 
+from lab_card import init_command
+
 CASE_NUMBERS = {
     1: (1, 2, 3, 5, 6, 7, 8, 9, 12, 13),
     3: (1, 2),
@@ -211,7 +213,7 @@ def execute(args, mode, sequence, work):
     family, number = CASES[sequence]
     db, rat = work / 'card.db', work / 'rat.der'
     rat.write_bytes(asn1_v3.encode('GetRatResponse', info['default_rat']()))
-    subprocess.run([args.vesta, 'init', db, linux['EID'], '--rat', rat], check=True)
+    subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', rat), check=True)
     iccid, address = switch['iccids'][0], switch['addresses'][0]
     expected = dict(serviceProviderName='SP Name 1', profileName='Operational Profile Name 1',
                     iconType=1, icon=profile_icon(args.icons, 1), profilePolicyRules=(bytes([0x60]), 3))

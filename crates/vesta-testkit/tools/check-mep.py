@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from lab_card import init_command
+
 linux = runpy.run_path(str(Path(__file__).with_name("check-linux.py")))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--lab", type=Path, required=True)
@@ -48,8 +50,8 @@ with tempfile.TemporaryDirectory() as temp:
     if contents.count(power) != 1:
         raise ValueError("expected one TS.48 EF.UMPC fillFileContent")
     second.write_bytes(contents.replace(power, bytes.fromhex("83053c14000000")))
-    subprocess.run([args.vesta, "init", db, linux["EID"], "--mep-b-ports", "2", "--factory-umpc", "1e1e010000",
-                    "--factory-test-profile", first, "--factory-test-profile", second], check=True)
+    subprocess.run(init_command(args.vesta, db, linux["EID"], "--mep-b-ports", "2", "--factory-umpc", "1e1e010000",
+                    "--factory-test-profile", first, "--factory-test-profile", second), check=True)
     serve = [args.vesta, "serve", db, "--listen-address", f"127.0.0.1:{args.port}"]
     # A fresh challenge binds a session to its port. Only the challenge value is random.
     challenge = "81E2910003BF2E0000"
@@ -141,8 +143,8 @@ with tempfile.TemporaryDirectory() as temp:
     # MEP-A2 reserves port 0 for the ISD-R and returns the assigned Profile
     # port in EnableProfileResponse. Reopen between the two transport passes.
     a2_db = root / "a2.db"
-    subprocess.run([args.vesta, "init", a2_db, linux["EID"], "--mep-a2-ports", "3",
-                    "--factory-test-profile", first, "--factory-test-profile", second], check=True)
+    subprocess.run(init_command(args.vesta, a2_db, linux["EID"], "--mep-a2-ports", "3",
+                    "--factory-test-profile", first, "--factory-test-profile", second), check=True)
     serve = [args.vesta, "serve", a2_db, "--listen-address", f"127.0.0.1:{args.port}"]
     a2_config = ("807C04000980010290010291010200", "800102900202029101029000")
 
@@ -180,8 +182,8 @@ with tempfile.TemporaryDirectory() as temp:
 
     metadata_db = root / "a2-metadata.db"
     owner = first.with_name("VESTA-DOMAIN-OWNER.der")
-    subprocess.run([args.vesta, "init", metadata_db, linux["EID"], "--mep-a2-ports", "2",
-                    "--factory-test-profile", owner, "--factory-test-profile", second], check=True)
+    subprocess.run(init_command(args.vesta, metadata_db, linux["EID"], "--mep-a2-ports", "2",
+                    "--factory-test-profile", owner, "--factory-test-profile", second), check=True)
     with linux["mounted_exporter"](args.port, [args.vesta, "serve", metadata_db, "--listen-address", f"127.0.0.1:{args.port}"]):
         subprocess.run([sys.executable, linux["PCSC"], sys.executable,
                         linux["TOOLS"] / "check-security-domain.py", "--a2-metadata"], check=True)
@@ -189,8 +191,8 @@ with tempfile.TemporaryDirectory() as temp:
 
     # The LPA supplies the target in A1, even if another port is empty.
     a1_db = root / "a1.db"
-    subprocess.run([args.vesta, "init", a1_db, linux["EID"], "--mep-a1-ports", "3",
-                    "--factory-test-profile", first, "--factory-test-profile", second], check=True)
+    subprocess.run(init_command(args.vesta, a1_db, linux["EID"], "--mep-a1-ports", "3",
+                    "--factory-test-profile", first, "--factory-test-profile", second), check=True)
     serve = [args.vesta, "serve", a1_db, "--listen-address", f"127.0.0.1:{args.port}"]
     a1_config = ("807C04000980010290010191010200", "800102900201019101029000")
     management = ("807C0000", "9000")

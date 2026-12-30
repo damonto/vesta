@@ -10,7 +10,7 @@ use crate::{
     storage::{ports, profiles, registry, rfm_chain, rpm_switch, schema, suspension},
     Error,
 };
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{config::DbConfig, Connection, OpenFlags};
 use std::path::Path;
 use vesta_card::lsi::{LsiBase, MepMode};
 
@@ -55,6 +55,7 @@ impl Host {
         log::debug!("Opening card database {}", path.display());
         let lock = CardLock::acquire(path)?;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         // Keep the per-Profile recovery queries and common APDU statements
         // resident together, independently of the size of the directory.
         db.set_prepared_statement_cache_capacity(64);
@@ -64,9 +65,6 @@ impl Host {
         if !allow_multiple_ports && highest_port != 0 {
             return Err("serving a multi-port card requires an rsp-v3 build".into());
         }
-        db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;",
-        )?;
         aka::validate_saved_test_keys(&db)?;
         // The SQLite schema allows several rows, but all port and notification state
         // belongs to a single card identity.
@@ -110,6 +108,10 @@ impl Host {
                 .map_err(|_| "invalid MEP configuration")?,
             )
         };
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;",
+        )?;
         let mut host = Self {
             base,
             card,

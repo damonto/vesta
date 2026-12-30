@@ -14,6 +14,8 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from pySim.esim.rsp import asn1_v3
 from smartcard.System import readers
 
+from lab_card import init_command
+
 FIRST_WIDE = 1 << 32
 
 
@@ -84,7 +86,7 @@ def main():
     args.ca = args.lab / 'smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem'
     with tempfile.TemporaryDirectory() as tmp:
         db = Path(tmp) / 'card.db'
-        subprocess.run([args.vesta, 'init', db, linux['EID']], check=True)
+        subprocess.run(init_command(args.vesta, db, linux['EID']), check=True)
         with sqlite3.connect(db) as conn:
             conn.execute('UPDATE card SET seq=?', (FIRST_WIDE - 1,))
         with linux['mounted'](args, db, identity, args.server):

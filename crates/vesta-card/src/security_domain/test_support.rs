@@ -97,8 +97,8 @@ pub(super) fn card_profile(image: vesta_profile::InstalledProfile) -> CardProfil
         details: Default::default(),
         isdp_aid: crate::FIRST_ISDP_AID.to_vec(),
         enabled: true,
-        name: Default::default(),
-        provider: Default::default(),
+        name: Some(Default::default()),
+        provider: Some(Default::default()),
         nickname: Default::default(),
         class: 2,
     }

@@ -21,6 +21,8 @@ from zipfile import ZipFile
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 DISCOVERY = runpy.run_path(str(TOOLS / 'check-discovery.py'))
 ROOT = 'testrootsmds.example.com'
@@ -334,7 +336,7 @@ def main():
         args.signing_identity = identity
         args.ca = work / 'smdpp-data/certs/DPtls/CERT_S_SM_DP_TLS_NIST.pem'
         db = work / 'card.db'
-        subprocess.run([args.vesta, 'init', db, eid, '--root-ds', ROOT], check=True)
+        subprocess.run(init_command(args.vesta, db, eid, '--root-ds', ROOT), check=True)
         root = EventDirectory(args.lab, eid, ROOT)
         with serve(root, work, 'root') as root_port:
             upstream = ManagementClient(ROOT, root_port, ALT_OID, tls_client(work, 'alt'))

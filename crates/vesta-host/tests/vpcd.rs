@@ -22,6 +22,7 @@ fn init(path: &Path) {
         .arg("init")
         .arg(path)
         .arg("89049032123451234512345678901235")
+        .args(["--certification-data", "1.3.6.1.4.1.32473/vpcd test", ""])
         .status()
         .unwrap()
         .success());

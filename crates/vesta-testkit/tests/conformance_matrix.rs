@@ -146,13 +146,13 @@ fn base_profile() -> Vec<u8> {
     output.stdout
 }
 
-fn package(base: &[u8], program: &str, descriptor: &str) -> Vec<u8> {
+fn package(base: &[u8], pe: &[u8], descriptor: &str) -> Vec<u8> {
     let mut upp = base.to_vec();
     let end = upp.split_off(upp.len() - 9);
     assert_eq!(end[0], 0xaa, "expected public fixture PE-End");
     match descriptor {
-        "present" => upp.extend(fixture(program)),
-        "stripped" => upp.extend(strip_descriptor(fixture(program))),
+        "present" => upp.extend(pe),
+        "stripped" => upp.extend(strip_descriptor(pe)),
         _ => panic!("unknown descriptor {descriptor}"),
     }
     upp.extend(end);
@@ -277,7 +277,7 @@ fn run_case(base: &[u8], row: &[String]) {
         },
         _ => unreachable!(),
     };
-    let upp = package(base, program, descriptor);
+    let upp = package(base, fixture(program), descriptor);
     let install = || {
         install_with_entropy(&upp, transport, |_| {
             panic!("fixture must not request entropy")
@@ -356,6 +356,39 @@ fn generated_profile_lifecycle() {
     for row in cases(values) {
         eprintln!("CONFORMANCE_CASE {}", row.join("/"));
         run_case(&base, &row);
+    }
+}
+
+#[test]
+fn toolkit_exception_subclass_survives_installation_and_restore_without_descriptor() {
+    let base = base_profile();
+    let pe = include_bytes!("../fixtures/javacard/toolkit-exception.der");
+    let transport = ApduTransport::T1 {
+        nad: 0,
+        ifsc: 32,
+        ifsd: 254,
+    };
+    for descriptor in ["present", "stripped"] {
+        let upp = package(&base, pe, descriptor);
+        let image = install_with_entropy(&upp, transport, |_| panic!("unexpected entropy request"))
+            .unwrap_or_else(|err| panic!("Descriptor {descriptor}: {err:?}"));
+        let [app] = image.applets.as_slice() else {
+            panic!("expected one installed ToolkitExceptionApplet");
+        };
+        let command = |app: &Applet, ins, p1, p2| send(app, transport, &[0x80, ins, p1, p2, 6]);
+        assert_eq!(command(app, 0x40, 0, 0), [0x13, 0x57, 0x24, 0x68, 0x7e, 1]);
+        assert_eq!(
+            command(app, 0x41, 0xfe, 0xdc),
+            [0xfe, 0xdc, 0x24, 0x68, 0x7e, 1]
+        );
+        // The applet catches and rethrows the subclass, then reads its own marker field.
+        let expected = [0xfe, 0xdc, 0x80, 0, 0x7e, 1];
+        assert_eq!(command(app, 0x42, 0x80, 0), expected);
+        assert_eq!(command(app, 0x43, 0xff, 0xff), expected);
+        let mut snapshots = Snapshots::default();
+        snapshots.capture(&image);
+        let restored = snapshots.restore(&upp, transport);
+        assert_eq!(command(&restored.applets[0], 0x40, 0, 0), expected);
     }
 }
 

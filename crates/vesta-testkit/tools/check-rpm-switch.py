@@ -13,6 +13,8 @@ from smartcard.System import readers
 
 from sgp23_rpm_package import signed_switch
 
+from lab_card import init_command
+
 tools = Path(__file__).resolve().parent
 rpm = runpy.run_path(str(tools / 'check-rpm.py'))
 field = rpm['field']
@@ -84,8 +86,8 @@ def main():
             assert image.count(old) == 1
             image = image.replace(old, new)
         two.write_bytes(image)
-        subprocess.run([args.vesta, 'init', db, linux['EID'], '--mep-b-ports', '2',
-                        '--factory-test-profile', one, '--factory-test-profile', two], check=True)
+        subprocess.run(init_command(args.vesta, db, linux['EID'], '--mep-b-ports', '2',
+                        '--factory-test-profile', one, '--factory-test-profile', two), check=True)
         with linux['mounted'](args, db, args.lab / 'identity', 'localhost'):
             linux['checks']['check_sequence']([('0070000001', '019000')])
         config = asn1_v3.encode('RpmConfiguration', {

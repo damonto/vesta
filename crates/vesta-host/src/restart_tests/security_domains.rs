@@ -213,9 +213,9 @@ fn ara_clients_registration_conflicts_and_restart() {
         personalise(
             &path,
             vesta_card::Eid::EXAMPLE.into_bytes(),
-            crate::runtime::personalisation::Personalisation {
+            Personalisation {
                 ports: Some((1, mode)),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -351,7 +351,7 @@ fn factory_ara_refresh_survives_reopen_and_identical_offline_import() {
         vesta_card::Eid::EXAMPLE.into_bytes(),
         Personalisation {
             factory_tests: &[&source],
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -482,8 +482,8 @@ fn gp_records_commit_with_snapshots_and_survive_reopen() {
             image,
             details: Default::default(),
             isdp_aid: isdp.to_vec(),
-            provider: Default::default(),
-            name: Default::default(),
+            provider: Some(String::new()),
+            name: Some(String::new()),
             nickname: Default::default(),
             class: 0,
             enabled: true,
@@ -1923,8 +1923,8 @@ fn deleting_a_managed_load_reclaims_its_record_atomically() {
         image,
         details: Default::default(),
         isdp_aid: isdp.to_vec(),
-        provider: Default::default(),
-        name: Default::default(),
+        provider: Some(String::new()),
+        name: Some(String::new()),
         nickname: Default::default(),
         class: 0,
         enabled: true,

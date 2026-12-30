@@ -24,6 +24,8 @@ import sgp23_sep
 import sgp23_mep
 from sgp23 import TERMINAL_PROFILE, fetch_refresh, proactive_response, terminal_profile
 
+from lab_card import init_command
+
 
 def tool(name):
     return runpy.run_path(str(Path(__file__).with_name(name)))
@@ -342,7 +344,7 @@ def execute(args, mode, sequence, work):
         return release['exercise'](args, db, port)
     if sequence == '5.2.6.2.1/01':
         return switch['run'](args, work, port)
-    init = [args.vesta, 'init', db, linux['EID']]
+    init = init_command(args.vesta, db, linux['EID'])
     if mode != 'SEP':
         init.extend([f'--mep-{port}-ports', '2' if port == 'b' else '3'])
     lab = args.lab
@@ -465,7 +467,7 @@ def download_suite(args, mode, curve, work, passed):
         ports = [f'--mep-{port}-ports', '2' if port == 'b' else '3']
         rules['rat'][0]['pprIds'] = (bytes([0x20]), 3)
     rat.write_bytes(asn1_v3.encode('GetRatResponse', rules))
-    subprocess.run([args.vesta, 'init', db, linux['EID'], '--rat', rat, *ports], check=True)
+    subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', rat, *ports), check=True)
     with release['reader'](args.vesta, db, work, linux, address=suite['ADDRESS']) as send:
         def reset_card(capability):
             assert send.power_on()

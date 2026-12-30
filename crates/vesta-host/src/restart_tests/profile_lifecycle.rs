@@ -734,9 +734,9 @@ fn memory_reset_recovers_after_process_loss_and_cancels_on_storage_error() {
     personalise(
         &path,
         eid,
-        crate::runtime::personalisation::Personalisation {
+        Personalisation {
             factory_dp: Some(("factory.example", Some([1; 20]))),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -847,7 +847,7 @@ fn memory_reset_recovers_each_mep_layout() {
             vesta_card::Eid::EXAMPLE.into_bytes(),
             Personalisation {
                 ports: Some((1, mode)),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -980,7 +980,7 @@ fn logical_and_memory_resets_apply_their_respective_rsp_session_scope() {
         vesta_card::Eid::EXAMPLE.into_bytes(),
         Personalisation {
             ports: Some((1, MepMode::B)),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -1075,9 +1075,9 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
     personalise(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
-        crate::runtime::personalisation::Personalisation {
+        Personalisation {
             ports: Some((1, vesta_card::lsi::MepMode::B)),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -1208,9 +1208,9 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
     personalise(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
-        crate::runtime::personalisation::Personalisation {
+        Personalisation {
             ports: Some((1, vesta_card::lsi::MepMode::B)),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();

@@ -14,6 +14,8 @@ from zipfile import ZipFile
 from pySim.esim.rsp import asn1_v3
 from pySim.utils import dec_iccid
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 OLD_EID = '89049032123451234512345678901332'
 
@@ -181,8 +183,8 @@ def transfer(args, work):
         for name in ('dpauth.der', 'dppb.der'):
             shutil.copyfile(identity / name, alias / name)
     old, new = work / 'old.db', work / 'new.db'
-    subprocess.run([args.vesta, 'init', old, OLD_EID], check=True)
-    subprocess.run([args.vesta, 'init', new, linux['EID']], check=True)
+    subprocess.run(init_command(args.vesta, old, OLD_EID), check=True)
+    subprocess.run(init_command(args.vesta, new, linux['EID']), check=True)
     second_iccid = '89000123456789012358'
     sources = {args.iccid: packages / 'VESTA.der'}
     if args.multiple or args.mixed:

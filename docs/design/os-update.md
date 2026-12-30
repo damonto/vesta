@@ -14,12 +14,13 @@ python3 "$manager" "$store" init /path/to/eum-public.pem
 
 ## Sign a release package
 
-The release producer places the Linux executable in a package directory under the name `vesta`. The following example creates the manifest for a previously built executable in the present directory. Supply the actual database format of the signed build, a monotonically increasing firmware version and the EUM identity.
+The release producer places the Linux executable in a package directory under the name `vesta`. Run the example from that directory with `candidate_db` set to a database initialized by this executable. The SQLite CLI reads its format for the manifest. Supply the EUM identity, the candidate's RSP version and a monotonically increasing firmware version.
 
 ```sh
 digest=$(sha256sum vesta | cut -d' ' -f1)
+database_format=$(sqlite3 -readonly "$candidate_db" 'PRAGMA user_version')
 cat >release.json <<EOF_MANIFEST
-{"product":"vesta-linux","eum":"Example EUM","firmwareVersion":[0,1,1],"rspVersion":"3.1.0","databaseFormat":2008,"serviceImpact":"unavailableDuringRestart","rebootRequired":true,"sha256":"$digest"}
+{"product":"vesta-linux","eum":"Example EUM","firmwareVersion":[0,1,1],"rspVersion":"3.1.0","databaseFormat":$database_format,"serviceImpact":"unavailableDuringRestart","rebootRequired":true,"sha256":"$digest"}
 EOF_MANIFEST
 openssl dgst -sha256 -sign /path/to/eum-signing-key.pem -out release.sig release.json
 ```

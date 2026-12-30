@@ -15,6 +15,8 @@ from pySim.esim.rsp import asn1_v3
 from sgp23_lists import assert_profiles
 from sgp23 import initialize
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 INFO = runpy.run_path(str(TOOLS / 'check-profiles-info.py'))
 PEER = runpy.run_path(str(TOOLS / 'check-list-notification.py'))
@@ -112,7 +114,7 @@ def main():
     for i in (1, 2, 3):
         shutil.copy(args.fixtures / 'dp' / f'profile_O{i}.png', dp)
     master = state / 'master.db'
-    subprocess.run([args.vesta, 'init', master, linux['EID'], '--rat', args.fixtures / 'rat.der'], check=True)
+    subprocess.run(init_command(args.vesta, master, linux['EID'], '--rat', args.fixtures / 'rat.der'), check=True)
     def invoke(card, phase, number, case=4, sequence=1):
         with linux['mounted'](args, card, args.lab / 'identity', INFO['ADDRESS']):
             subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--phase', phase,

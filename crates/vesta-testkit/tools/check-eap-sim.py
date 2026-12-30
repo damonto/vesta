@@ -19,6 +19,8 @@ import tempfile
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pySim.esim.saip import asn1
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 USB = runpy.run_path(str(TOOLS / 'check-annex-k-download.py'))
 LINUX = runpy.run_path(str(TOOLS / 'check-linux.py'))
@@ -218,7 +220,7 @@ def main():
         binding = identity_dir / 'eap-sim.tsv'
         binding.touch(mode=0o600)
         binding.write_text(f'89000123456789012341\t{USIM.hex()}\t6d34\t81\t{PERMANENT.decode()}\n')
-        subprocess.run([args.vesta, 'init', db, LINUX['EID'], '--factory-test-profile', profile], check=True)
+        subprocess.run(init_command(args.vesta, db, LINUX['EID'], '--factory-test-profile', profile), check=True)
 
         def reader():
             return USB['card_reader'](args.vesta, db, work, LINUX)

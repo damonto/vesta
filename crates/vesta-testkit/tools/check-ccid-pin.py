@@ -10,6 +10,8 @@ import tempfile
 import time
 import tomllib
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 USB = runpy.run_path(str(TOOLS / 'check-annex-k-download.py'))
 LINUX = runpy.run_path(str(TOOLS / 'check-linux.py'))
@@ -110,8 +112,8 @@ def main():
         db, pin = Path(temp) / 'card.db', Path(temp) / 'pin'
         pin.touch(mode=0o600)
         pin.write_text('9999\n')
-        subprocess.run([args.vesta, 'init', db, LINUX['EID'], '--factory-test-profile',
-                        args.lab / 'smdpp-data/upp/VESTA.der'], check=True)
+        subprocess.run(init_command(args.vesta, db, LINUX['EID'], '--factory-test-profile',
+                        args.lab / 'smdpp-data/upp/VESTA.der'), check=True)
         pin.chmod(0o644)
         rejected = subprocess.run([args.vesta, 'serve', db, '--listen-address', '127.0.0.1:0',
                                    '--reader-pin-file', pin], capture_output=True, timeout=5)

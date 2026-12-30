@@ -538,7 +538,7 @@ fn mbms_file_installation_preserves_the_isim_file_with_the_same_fid() {
             crate::runtime::personalisation::Personalisation {
                 factory_tests: &[&source],
                 ports: Some((ports, vesta_card::lsi::MepMode::B)),
-                ..Default::default()
+                ..crate::runtime::personalisation::Personalisation::for_test()
             },
         )
         .unwrap();

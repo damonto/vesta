@@ -58,7 +58,7 @@ fn single_port_get_eid_challenge_and_default_rat_sequences() {
         parse_eid(EID1).unwrap(),
         Personalisation {
             rat: Some(&rat),
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -298,7 +298,7 @@ fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
                 roots: discoveries,
                 ports,
                 tre,
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap_err();
@@ -311,7 +311,7 @@ fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
         Personalisation {
             removable: true,
             roots: &roots,
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();
@@ -400,7 +400,7 @@ fn mep_empty_memory_reset_on_the_command_port() {
             parse_eid(EID1).unwrap(),
             Personalisation {
                 ports: Some((highest, mode)),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -563,7 +563,7 @@ fn sep_memory_reset_for_operational_profiles_and_default_address() {
             Personalisation {
                 roots: &[ROOT],
                 rat: Some(&rat),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();

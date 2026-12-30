@@ -29,8 +29,8 @@ fn card_with_applet(pe: &[u8], setup: impl FnOnce(&mut vesta_profile::InstalledP
         image,
         details: ProfileDetails::default(),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
-        name: String::new(),
-        provider: String::new(),
+        name: Some(String::new()),
+        provider: Some(String::new()),
         class: 2,
         enabled: true,
         nickname: String::new(),
@@ -1447,8 +1447,8 @@ fn rmi_ids_are_unique_across_installed_profiles() {
             isdp_aid: vesta_card::isdp_aid(0x10 + u16::from(number))
                 .unwrap()
                 .to_vec(),
-            name: String::new(),
-            provider: String::new(),
+            name: Some(String::new()),
+            provider: Some(String::new()),
             class: 2,
             enabled: false,
             nickname: String::new(),

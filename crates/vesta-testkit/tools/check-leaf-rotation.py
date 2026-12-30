@@ -10,6 +10,8 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 
 
@@ -139,7 +141,7 @@ def main():
         args.ca = certs / 'DPtls/CERT_S_SM_DP_TLS_NIST.pem'
         args.signing_identity = identity
         db = work / 'card.db'
-        subprocess.run([args.vesta, 'init', db, linux['EID']], check=True)
+        subprocess.run(init_command(args.vesta, db, linux['EID']), check=True)
         client = [sys.executable, linux['PCSC'], sys.executable, __file__, '--client', work,
                   '--lab', args.lab, '--smdpp', args.smdpp, '--phase']
         expected = set()

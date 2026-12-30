@@ -9,7 +9,7 @@ use vesta_card::{
 
 #[cfg(test)]
 pub(crate) fn init(path: &Path, eid: [u8; 16]) -> Result<(), Error> {
-    personalise(path, eid, Personalisation::default())
+    personalise(path, eid, Personalisation::for_test())
 }
 
 #[derive(Default)]
@@ -29,6 +29,16 @@ pub(crate) struct Personalisation<'a> {
     pub(crate) certification_data: Option<(&'a str, &'a str)>,
     pub(crate) sas_accreditation_number: &'a str,
     pub(crate) pp_version: Option<[u8; 3]>,
+}
+
+#[cfg(test)]
+impl Personalisation<'_> {
+    pub(crate) fn for_test() -> Self {
+        Self {
+            certification_data: vesta_card::RSP_V3.then_some(("1.3.6.1.4.1.32473/Vesta test", "")),
+            ..Self::default()
+        }
+    }
 }
 
 pub(crate) fn personalise(
@@ -256,8 +266,8 @@ fn install_factory_tests(
             },
             image,
             isdp_aid: aid.to_vec(),
-            provider: String::new(),
-            name,
+            provider: Some(String::new()),
+            name: Some(name),
             class: 0,
             nickname: String::new(),
             enabled: false,

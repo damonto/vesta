@@ -203,7 +203,7 @@ fn check_inventory(package: Option<&std::path::Path>, compat_enabled: bool) {
         eid,
         personalisation::Personalisation {
             factory_tests: &packages,
-            ..Default::default()
+            ..personalisation::Personalisation::for_test()
         },
     )
     .unwrap();

@@ -16,6 +16,8 @@ from pySim.esim.bsp import BspInstance
 from pySim.esim.rsp import asn1_v3
 from smartcard.System import readers
 
+from lab_card import init_command
+
 
 def tlv(tag, value):
     return tag.to_bytes((tag.bit_length() + 7) // 8, 'big') + bertlv_encode_len(len(value)) + value
@@ -504,7 +506,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         db = Path(temp) / 'rpm.db'
         profile = args.lab / 'smdpp-data/upp/VESTA.der'
-        subprocess.run([args.vesta, 'init', db, linux['EID'], '--rat', Path(__file__).resolve().parents[1] / 'fixtures/ts48-ppr2-rat.der', '--factory-test-profile', profile], check=True)
+        subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', Path(__file__).resolve().parents[1] / 'fixtures/ts48-ppr2-rat.der', '--factory-test-profile', profile), check=True)
         if args.device_change_only:
             with sqlite3.connect(db) as con:
                 con.execute('UPDATE profiles SET esim_port=0')

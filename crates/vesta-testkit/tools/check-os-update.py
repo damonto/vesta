@@ -13,6 +13,8 @@ import tempfile
 
 from pySim.esim.rsp import asn1_v3
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[2]
 MANAGER = ROOT / 'crates/vesta-host/tools/os-update.py'
@@ -30,7 +32,7 @@ def exercise(image, work):
     manager = [sys.executable, MANAGER, store]
     subprocess.run([*manager, 'init', public], check=True)
     db = work / 'card.db'
-    subprocess.run([image, 'init', db, LINUX['EID']], check=True)
+    subprocess.run(init_command(image, db, LINUX['EID']), check=True)
     with sqlite3.connect(db) as card:
         schema, = card.execute('PRAGMA user_version').fetchone()
 

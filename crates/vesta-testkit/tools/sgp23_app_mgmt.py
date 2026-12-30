@@ -4,6 +4,8 @@ import subprocess
 import sgp23_mep as mep
 from sgp23_update import send_script
 
+from lab_card import init_command
+
 USIM = bytes.fromhex('a0000000871002ff33ff018900000100')
 SSD = bytes.fromhex('a00000055910100102736456616c7565')
 SELECT_USIM = bytes.fromhex('00a4040410') + USIM + b'\x00'
@@ -21,7 +23,7 @@ def execute(args, mode, sequence, work):
     port = MODES[mode]
     ports = [] if mode == 'SEP' else [f'--mep-{port}-ports', '2' if port == 'b' else '3']
     db = work / 'card.db'
-    subprocess.run([args.vesta, 'init', db, linux['EID'], *ports], check=True)
+    subprocess.run(init_command(args.vesta, db, linux['EID'], *ports), check=True)
     iccid = switch['iccids'][0]
 
     with release['reader'](args.vesta, db, args.lab, linux, address=DP1) as send:

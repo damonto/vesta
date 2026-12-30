@@ -38,6 +38,7 @@ fn debug_records_bound_sql_and_rollback_during_failed_init() {
             .arg("init")
             .arg(&db)
             .arg(eid)
+            .args(["--certification-data", "1.3.6.1.4.1.32473/CLI test", ""])
             .arg("--factory-test-profile")
             .arg(dir.join("missing.der"))
             .output()

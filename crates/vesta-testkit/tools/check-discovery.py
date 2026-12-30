@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from pySim.esim import rsp
 from pySim.esim.x509_cert import CertAndPrivkey, CertificateSet, oid
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 ROOT_DS = 'localhost'
 BASE = '/gsma/rsp2/es9plus/'
@@ -272,7 +274,7 @@ def main():
         args.signing_identity = identity
         args.peer_log = args.peer_log.resolve() if args.peer_log else work / 'dp.log'
         db = work / 'card.db'
-        subprocess.run([args.vesta, 'init', db, linux['EID'], '--root-ds', ROOT_DS], check=True)
+        subprocess.run(init_command(args.vesta, db, linux['EID'], '--root-ds', ROOT_DS), check=True)
         order = DiscoveryOrder(lab, linux['EID'], {'rspServerAddress': args.server, 'eventId': event})
         with (discovery_server(order, tls) as port, linux['local_smdpp'](args.smdpp.resolve(), work, int(args.server.split(':')[1]), args.peer_log),
               linux['mounted'](args, db, identity, authorization)):

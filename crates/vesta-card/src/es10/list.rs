@@ -156,15 +156,21 @@ impl Card {
                 (0x5a, entry.wire_iccid().as_slice()),
                 (0x4f, entry.isdp_aid.as_slice()),
                 (0x9f70, &[u8::from(entry.enabled)][..]),
-                (0x90, entry.nickname.as_bytes()),
-                (0x91, entry.provider.as_bytes()),
-                (0x92, entry.name.as_bytes()),
             ] {
-                if tag == 0x90 && value.is_empty() {
-                    continue;
-                }
                 if include(tag, true) {
                     write_tlv(&mut fields, tag, value);
+                }
+            }
+            for (tag, name) in [
+                (
+                    0x90,
+                    (!entry.nickname.is_empty()).then_some(entry.nickname.as_str()),
+                ),
+                (0x91, entry.provider.as_deref()),
+                (0x92, entry.name.as_deref()),
+            ] {
+                if let Some(name) = name.filter(|_| include(tag, true)) {
+                    write_tlv(&mut fields, tag, name.as_bytes());
                 }
             }
             if let Some(kind) = entry.details.icon_type.filter(|_| include(0x93, true)) {

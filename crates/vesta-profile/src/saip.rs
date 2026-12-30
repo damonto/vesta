@@ -608,6 +608,8 @@ pub(super) fn interpret_profile(
             }) {
                 return Err(Error::Conflict);
             }
+            // SGP.22 §2.4.5 specifies one MNO-SD per consumer Profile.
+            // Vesta also accepts legacy packages that omit it.
             let mut domain_states = alloc::collections::BTreeMap::new();
             let mut mno = None;
             for record in img.provisioning.iter().filter(|record| record.tag == 0xa6) {

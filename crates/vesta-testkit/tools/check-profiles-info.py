@@ -15,6 +15,8 @@ from pySim.esim.rsp import asn1_v3
 from sgp23_lists import assert_profiles
 from sgp23 import fetch_refresh, initialize, proactive_response, make_operational_package, profile_icon, sample_png
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 ADDRESS = 'testsmdpplus1.example.com'
 ICCIDS = tuple(map(bytes.fromhex, ('989209012143658709f5', '989209013254769810f9', '989209014365870921f5')))
@@ -256,7 +258,7 @@ def main():
     with linux['local_smdpp'](args.smdpp.resolve(), dp, args.dp_port, dp / 'server.log', address=ADDRESS):
         for name, clients in phases:
             db = work / f'{name}.db'
-            subprocess.run([args.vesta, 'init', db, linux['EID'], '--rat', rat, *card_options], check=True)
+            subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', rat, *card_options), check=True)
             for phase in clients:
                 with linux['mounted'](args, db, lab / 'identity', ADDRESS):
                     subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--client', phase,

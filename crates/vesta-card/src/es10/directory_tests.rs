@@ -13,8 +13,8 @@ fn profile(id: u16, class: u8, port: Option<u8>) -> CardProfile {
             ..Default::default()
         },
         isdp_aid: isdp_aid(FIRST_ISDP_SLOT + id).unwrap().to_vec(),
-        name: String::new(),
-        provider: String::new(),
+        name: Some(String::new()),
+        provider: Some(String::new()),
         nickname: String::new(),
         class,
         enabled: port.is_some(),

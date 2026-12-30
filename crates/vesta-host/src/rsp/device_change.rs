@@ -110,7 +110,7 @@ mod tests {
             eid,
             crate::runtime::personalisation::Personalisation {
                 factory_tests: &[&lab.join("smdpp-data/upp/VESTA.der")],
-                ..Default::default()
+                ..crate::runtime::personalisation::Personalisation::for_test()
             },
         )
         .unwrap();

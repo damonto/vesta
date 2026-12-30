@@ -322,9 +322,16 @@ fn terminal_capability_keeps_sgp32_separate_from_lpa_and_channel_negotiation() {
     }
 }
 
+fn card_with_certification() -> Card {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.set_certification_data("1.3.6.1.4.1.32473/Lab eUICC", "")
+        .unwrap();
+    card
+}
+
 #[test]
 fn uicc_capability_encodes_named_bits_and_rejects_reserved_positions() {
-    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    let mut card = card_with_certification();
     card.signing_ids.push([0x23; 20]);
     for (bits, field) in [
         ([0; 4], &[0x85, 1, 0][..]),
@@ -348,7 +355,7 @@ fn uicc_capability_encodes_named_bits_and_rejects_reserved_positions() {
 
 #[test]
 fn info_queries_require_a_signing_ci_for_the_selected_rsp_version() {
-    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    let mut card = card_with_certification();
     assert_eq!(card.info2(), Err(vesta_card::Sw::CONDITIONS));
     card.power_on();
     negotiate_lpa(&mut card, 7);
@@ -369,7 +376,7 @@ fn info_queries_require_a_signing_ci_for_the_selected_rsp_version() {
 
 #[test]
 fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
-    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    let mut card = card_with_certification();
     card.signing_ids.push([0x23; 20]);
     card.verification_ids.push([0x45; 20]);
     card.signing_ids_v3.push([0x67; 20]);
@@ -431,7 +438,7 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
 
 #[test]
 fn protection_profile_version_defaults_to_field_test_and_accepts_explicit_values() {
-    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    let mut card = card_with_certification();
     card.signing_ids.push([0x23; 20]);
     assert_eq!(card.pp_version(), None);
     let info2 = card.info2().unwrap();

@@ -15,6 +15,8 @@ from pySim.esim.rsp import asn1_v3
 from sgp23_lists import assert_profiles, profiles_by_iccid
 from sgp23 import fetch_refresh, initialize, proactive_response
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 INFO = runpy.run_path(str(TOOLS / 'check-profiles-info.py'))
 PEER = runpy.run_path(str(TOOLS / 'check-list-notification.py'))
@@ -172,8 +174,8 @@ def main():
         rat.write_bytes(asn1_v3.encode('GetRatResponse', rules))
         card_options = [f'--mep-{args.mep}-ports', '2' if args.mep == 'b' else '3']
         client_options = ['--mep', args.mep]
-    subprocess.run([args.vesta, 'init', master, linux['EID'], '--rat', rat,
-                    '--root-ds', ROOT_DS, *card_options], check=True)
+    subprocess.run(init_command(args.vesta, master, linux['EID'], '--rat', rat,
+                    '--root-ds', ROOT_DS, *card_options), check=True)
 
     def invoke(db, sequence, *phases):
         with linux['mounted'](args, db, args.lab / 'identity', ADDRESS):

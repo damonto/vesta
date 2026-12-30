@@ -16,6 +16,8 @@ from pySim.esim import rsp
 from pySim.esim.x509_cert import CertificateSet, CertAndPrivkey
 from sgp23 import initialize
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 ADDRESS = 'testsmdpplus1.example.com'
 DISCOVERY = 'testrootsmds.example.com'
@@ -286,7 +288,7 @@ def main():
                     lab, flags = args.lab, ['--server-variants']
                 else:
                     flags = ['--v3-server-cases']
-            subprocess.run([args.vesta, 'init', card, linux['EID'], '--root-ds', DISCOVERY], check=True)
+            subprocess.run(init_command(args.vesta, card, linux['EID'], '--root-ds', DISCOVERY), check=True)
             with linux['mounted'](args, card, identity, server):
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__,
                                 '--client', variant, '--lab', lab.resolve(), *flags], check=True)

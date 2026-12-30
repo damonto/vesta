@@ -79,7 +79,7 @@ pub(crate) fn database_with_upp(
         vesta_card::Eid::EXAMPLE.into_bytes(),
         Personalisation {
             ports,
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();

@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from tca_file_traces import FIXTURES, TCA_FILE_TRACES, sequences, trace_steps
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 CASES = TOOLS.parents[2] / 'docs/design/annex-k-installation.tsv'
 EID = '89049032123451234512345678901235'
@@ -212,7 +214,7 @@ def check_case(row, args, work, port, log, linux, rpm, download, exchange):
     auth_count = 0
     domain_count = 0
     accepted = row['expected_installation'] == 'accept'
-    subprocess.run([args.vesta, 'init', db, EID], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(init_command(args.vesta, db, EID), check=True, stdout=subprocess.DEVNULL)
     with card_reader(args.vesta, db, args.lab, linux) as send:
         if case in ('8.2.7.16', '8.2.7.17'):
             send(bytes.fromhex('801000000408000020'))

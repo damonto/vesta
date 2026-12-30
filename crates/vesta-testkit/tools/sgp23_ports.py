@@ -7,6 +7,8 @@ from sgp23 import PROFILE_STATE_CHANGE, TERMINAL_PROFILE, fetch_refresh, initial
 import sgp23_mep as mep
 from sgp23_reset import Connection
 
+from lab_card import init_command
+
 # Map each sequence to its terminal action, retaining the gaps for optional CAT cases.
 def scenarios(mode):
     yield '4.2.1.2.1/01', 'select', 1
@@ -81,7 +83,7 @@ def execute(args, mode, sequence, work):
     operation, n = checks(mode)[sequence]
     count, enabled = setup(operation, n, port)
     db = work / 'card.db'
-    init = [args.vesta, 'init', db, linux['EID']]
+    init = init_command(args.vesta, db, linux['EID'])
     if port != 'sep':
         init.extend([f'--mep-{port}-ports', '2' if port == 'b' else '3'])
     if count == 3:

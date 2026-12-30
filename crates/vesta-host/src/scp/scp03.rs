@@ -456,8 +456,8 @@ mod tests {
                 ..ProfileDetails::default()
             },
             isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
-            name: String::new(),
-            provider: String::new(),
+            name: Some(String::new()),
+            provider: Some(String::new()),
             class: 2,
             enabled: true,
             nickname: String::new(),

@@ -43,8 +43,8 @@ fn installed_profile(image: vesta_profile::InstalledProfile) -> CardProfile {
             ..ProfileDetails::default()
         },
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
-        name: String::new(),
-        provider: String::new(),
+        name: Some(String::new()),
+        provider: Some(String::new()),
         class: 2,
         enabled: true,
         nickname: String::new(),

@@ -51,8 +51,8 @@ fn card_with(image: vesta_profile::InstalledProfile) -> Card {
         image,
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
         class: 0,
-        name: "TS.48".into(),
-        provider: String::new(),
+        name: Some("TS.48".into()),
+        provider: Some(String::new()),
         nickname: String::new(),
         enabled: true,
     })

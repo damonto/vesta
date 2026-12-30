@@ -323,7 +323,7 @@ fn compact_iot_profile_fits_the_advertised_capacity_boundary() {
     let image = crate::runtime::profile_image(&upp).unwrap();
     assert_eq!(image.file_tree().file_growth(), 0);
     assert_eq!(image.profile_memory_charge(), Default::default());
-    // Retain the v2.1-compatible admission policy despite reporting v2.5.
+    // Both editions retain the legacy admission policy for a Profile without an MNO-SD.
     assert!(image.security_domains().next().is_none());
     check_installation_space(&lab, &upp, &[], "iot");
 }

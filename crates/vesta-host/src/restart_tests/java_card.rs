@@ -270,7 +270,7 @@ fn imported_cap_requires_complete_instance_snapshots_on_reopen() {
             Personalisation {
                 factory_tests: &[&upp],
                 ports: Some((ports, mode)),
-                ..Default::default()
+                ..Personalisation::for_test()
             },
         )
         .unwrap();
@@ -312,7 +312,7 @@ fn optional_applet_event_package_keeps_its_committed_inventory_on_reopen() {
         vesta_card::Eid::EXAMPLE.into_bytes(),
         Personalisation {
             factory_tests: &[&source],
-            ..Default::default()
+            ..Personalisation::for_test()
         },
     )
     .unwrap();

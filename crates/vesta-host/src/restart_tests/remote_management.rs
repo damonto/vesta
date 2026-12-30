@@ -692,6 +692,66 @@ fn durable_rfm_ber_chain_survives_restart_and_rolls_back_with_the_packet_counter
 }
 
 #[test]
+fn es6_profile_names_survive_sqlite_rollback_and_reopen() {
+    let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.15-v2.der");
+    let path = database_with_upp("es6-profile-names", upp, None);
+    let open = || {
+        let mut host = Host::open(&path, None).unwrap();
+        open_isdr(&mut host);
+        host
+    };
+    let update = |host: &mut Host, names: &[u8]| {
+        let mut script = hex("80e6200016000010a0000005591010ffffffff8900000f00000000");
+        let body = der::wrap(0xbf2a, names);
+        script.extend([0x80, 0xe2, 0x90, 0, body.len() as u8]);
+        script.extend(body);
+        host.card_transaction(|card, backend| {
+            card.execute_ota_script_with([0xb2, 1, 0], &script, 32, backend)
+                .unwrap()
+        })
+    };
+    let query = |host: &mut Host| command(host, 0xbf2d, &[0x5c, 2, 0x91, 0x92]);
+    let mut host = open();
+    let original = query(&mut host);
+    let empty = [0x91, 0, 0x92, 0];
+    host.db
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_names AFTER UPDATE OF name ON profiles
+             BEGIN INSERT INTO subscriptions(iccid,event,address) VALUES(x'00',0,'test.example'); END;
+             PRAGMA defer_foreign_keys=ON;",
+        )
+        .unwrap();
+    let error = update(&mut host, &empty).unwrap_err();
+    assert!(
+        error.to_string().contains("FOREIGN KEY constraint failed"),
+        "{error}"
+    );
+    drop(host);
+    let mut host = open();
+    assert_eq!(query(&mut host), original);
+    assert_eq!(update(&mut host, &empty).unwrap(), [2, 0x90, 0]);
+    drop(host);
+    let mut host = open();
+    let expected = if vesta_card::RSP_V3 {
+        "bf2d08a006e304910092009000"
+    } else {
+        "bf2d04a002e3009000"
+    };
+    assert_eq!(query(&mut host), hex(expected));
+    assert_eq!(update(&mut host, &[0x92, 1, b'N']).unwrap(), [2, 0x90, 0]);
+    drop(host);
+    let host = open();
+    let profile = &host.card.profiles()[0];
+    assert_eq!(profile.name.as_deref(), Some("N"));
+    assert_eq!(
+        profile.provider.as_deref(),
+        vesta_card::RSP_V3.then_some("")
+    );
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "requires the generated VESTA-RAM-METADATA UPP"]
 fn ram_metadata_and_counter_commit_or_roll_back_together() {
     let path = ota_database("ram-metadata-rollback", "VESTA-RAM-METADATA.der", None);
@@ -727,7 +787,7 @@ fn ram_metadata_and_counter_commit_or_roll_back_together() {
     assert!(receipt.len() > 2 && receipt.ends_with(&[0x90, 0]));
     drop(host);
     let host = Host::open(&path, None).unwrap();
-    assert_eq!(host.card.profiles()[0].name, "OK");
+    assert_eq!(host.card.profiles()[0].name.as_deref(), Some("OK"));
     assert_eq!(counter(&host), Some(4));
     drop(host);
     std::fs::remove_file(path).unwrap();

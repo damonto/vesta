@@ -6,7 +6,7 @@ Vesta is a consumer eUICC emulator written in Rust. Use a Local Profile Assistan
 
 The build targets are Linux (x86_64 and ARM64), Windows (x64) and macOS (Apple Silicon). Check [GitHub Releases](https://github.com/damonto/vesta/releases) for available packages. Choose `rsp-v2` (SGP.22 v2.5) or `rsp-v3` (SGP.22 v3.1) for your test environment. See the [installation guide](docs/running.md) for requirements, archive verification and building from source.
 
-From the extracted release directory, create a card and start the reader:
+Run these commands from the extracted release directory. For `rsp-v3`, add `--certification-data PLATFORM_LABEL DISCOVERY_BASE_URL` to `init` using your platform's DLOA information. [Certification settings](docs/configuration.md#certification-and-discovery)
 
 ```sh
 ./vesta init card.db 89049032123451234512345678901235

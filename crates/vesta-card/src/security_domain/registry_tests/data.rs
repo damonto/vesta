@@ -62,10 +62,67 @@ fn v25_service_metadata_update_is_atomic_queryable_and_deletable() {
 }
 
 #[test]
+fn es6_empty_names_follow_the_edition_in_get_profiles_info() {
+    let mut card = Card::new(crate::Eid::EXAMPLE);
+    let mut profile = profile_with_domains(&[]);
+    profile.provider = Some("Issuer".into());
+    profile.name = Some("".into());
+    card.add_profile(profile).unwrap();
+    card.power_on();
+    assert_eq!(
+        card.transmit(&[0x80, 0xaa, 0, 0, 5, 0xa9, 3, 0x83, 1, 7]),
+        [0x90, 0]
+    );
+    let select = [&[0, 0xa4, 4, 12, 16][..], &crate::ISDR].concat();
+    assert_eq!(card.transmit(&select), [0x90, 0]);
+    let query = [
+        0x80, 0xe2, 0x91, 0, 7, 0xbf, 0x2d, 4, 0x5c, 2, 0x91, 0x92, 0,
+    ];
+    let reply =
+        |fields: &[u8]| [tlv(0xbf2d, &tlv(0xa0, &tlv(0xe3, fields))), vec![0x90, 0]].concat();
+    let provider = tlv(0x91, b"Issuer");
+    let initial = reply(&[provider.as_slice(), &[0x92, 0]].concat());
+    assert_eq!(card.transmit(&query), initial);
+    let empty = [0x91, 0, 0x92, 0];
+    assert_eq!(
+        card.update_operator_metadata(0, &empty, |_| Err(Sw(0x6581)))
+            .err(),
+        Some(Sw(0x6581))
+    );
+    assert_eq!(card.transmit(&query), initial);
+    card.update_operator_metadata(0, &[0x92, 0], |_| Ok(()))
+        .unwrap();
+    if crate::RSP_V3 {
+        assert_eq!(card.transmit(&query), initial);
+        for tag in [0x91, 0x92] {
+            assert_eq!(
+                card.update_operator_metadata(0, &[0x5c, 1, tag], |_| panic!(
+                    "invalid deletion reached storage"
+                ))
+                .err(),
+                Some(Sw::DATA)
+            );
+        }
+    } else {
+        assert_eq!(card.transmit(&query), reply(&provider));
+    }
+    card.update_operator_metadata(0, &empty, |_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        card.transmit(&query),
+        reply(if crate::RSP_V3 { &empty } else { &[] })
+    );
+    let restored = [0x91, 1, b'X', 0x92, 1, b'Y'];
+    card.update_operator_metadata(0, &restored, |_| Ok(()))
+        .unwrap();
+    assert_eq!(card.transmit(&query), reply(&restored));
+}
+
+#[test]
 fn operator_metadata_storage_error_restores_fields_and_capacity_before_retry() {
     let mut card = Card::new(crate::Eid::EXAMPLE);
     let mut profile = profile_with_domains(&[]);
-    profile.name = "original".into();
+    profile.name = Some("original".into());
     profile.details.empty_notification_configuration = true;
     profile.details.hri_server_address = Some("hri.example".into());
     card.add_profile(profile).unwrap();
@@ -78,7 +135,7 @@ fn operator_metadata_storage_error_restores_fields_and_capacity_before_retry() {
                 .err(),
             Some(Sw::DATA)
         );
-        assert_eq!(card.profiles()[0].name, "original");
+        assert_eq!(card.profiles()[0].name.as_deref(), Some("original"));
     }
     if !crate::RSP_V3 {
         let mut command = tlv(0x92, b"updated");
@@ -86,7 +143,7 @@ fn operator_metadata_storage_error_restores_fields_and_capacity_before_retry() {
         wire::put(&mut command, 0x94, &[1]);
         let rejected = card.update_operator_metadata(0, &command, |_| Err(Sw(0x6581)));
         assert_eq!(rejected.err(), Some(Sw(0x6581)));
-        assert_eq!(card.profiles()[0].name, "original");
+        assert_eq!(card.profiles()[0].name.as_deref(), Some("original"));
         assert!(card.profiles()[0].details.icon.is_none());
         card.update_operator_metadata(0, &command, |_| Ok(()))
             .unwrap();
@@ -104,7 +161,7 @@ fn operator_metadata_storage_error_restores_fields_and_capacity_before_retry() {
     wire::put(&mut command, 0xbf22, &services);
     wire::put(&mut command, 0x5c, &[0xb6, 0x9b]);
     let verify_update = |p: &CardProfile| {
-        assert_eq!(p.name, "updated");
+        assert_eq!(p.name.as_deref(), Some("updated"));
         assert_eq!(
             p.details.vendor_services.as_deref(),
             Some(services.as_slice())
@@ -119,7 +176,7 @@ fn operator_metadata_storage_error_restores_fields_and_capacity_before_retry() {
     });
     assert_eq!(rejected.err(), Some(Sw(0x6581)));
     let p = &card.profiles()[0];
-    assert_eq!(p.name, "original");
+    assert_eq!(p.name.as_deref(), Some("original"));
     assert_eq!(p.details.hri_server_address.as_deref(), Some("hri.example"));
     assert!(p.details.vendor_services.is_none());
     assert_eq!(p.details.notification_configuration(), Some([].as_slice()));

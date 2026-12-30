@@ -1549,7 +1549,7 @@ fn ram_profile_personalization_requires_contiguous_store_blocks_and_ends_on_sele
     assert_eq!(run(&mut card, &begin_and_store), [2, 0x90, 0]);
     assert_eq!(run(&mut card, &wrong), [1, 0x6a, 0x86]);
     assert_eq!(run(&mut card, &last), [1, 0x69, 0x85]);
-    assert_eq!(card.profiles()[0].name, "");
+    assert_eq!(card.profiles()[0].name.as_deref(), Some(""));
     assert_eq!(run(&mut card, &begin_and_store), [2, 0x90, 0]);
     let sd = card.profiles()[0].ota_target(tar).unwrap().domain.aid;
     let select = [&[0, 0xa4, 4, 12, sd.len() as u8][..], sd].concat();
@@ -1557,7 +1557,7 @@ fn ram_profile_personalization_requires_contiguous_store_blocks_and_ends_on_sele
     assert_eq!(run(&mut card, &last), [1, 0x69, 0x85]);
     assert_eq!(run(&mut card, &begin_and_store), [2, 0x90, 0]);
     assert_eq!(run(&mut card, &last), [1, 0x90, 0]);
-    assert_eq!(card.profiles()[0].name, "OK");
+    assert_eq!(card.profiles()[0].name.as_deref(), Some("OK"));
 }
 
 #[test]
@@ -2054,9 +2054,9 @@ fn card_from_gfm_upp(package: &[u8]) -> vesta_card::Card {
         image,
         enabled: true,
         class: 2,
-        name: String::new(),
+        name: Some(String::new()),
         nickname: String::new(),
-        provider: String::new(),
+        provider: Some(String::new()),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
         details: Default::default(),
     })

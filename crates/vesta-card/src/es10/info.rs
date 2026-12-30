@@ -87,16 +87,20 @@ impl Card {
         if self.signing_ids.is_empty() && (!crate::RSP_V3 || self.signing_ids_v3.is_empty()) {
             return Err(Sw::CONDITIONS);
         }
+        // SGP.22 v3.1 §4.3 marks certificationDataObject mandatory from v3.0.0.
+        if crate::RSP_V3 && full && self.certification.is_none() {
+            return Err(Sw::CONDITIONS);
+        }
         // Bits 18 and 20–23 cover Info1, cancellation, metadata updates and v3 contexts.
         let device_change = if self.encrypted_device_change {
             0x18
         } else {
             0
         };
-        // The compact IoT UPP needs 35 bytes for its header (including the
-        // USIM PIX), 20 for PE-IoT and 7 for PE-End. A generic filesystem
-        // needs FCPs for both MF and EF.ICCID. PE-MF also needs EF.DIR and
-        // EF.ARR record geometry. Neither encoding is smaller.
+        // Both editions admit a compact IoT UPP without an MNO-SD. It needs
+        // 35 bytes for its header (including the USIM PIX), 20 for PE-IoT
+        // and 7 for PE-End. A generic filesystem needs FCPs for both MF and
+        // EF.ICCID. PE-MF also needs EF.DIR and EF.ARR record geometry.
         const MIN_INSTALLABLE_UPP: u32 = 35 + 20 + 7;
         let has_profile_capacity = self.installation_receipt_available
             && self.free_nvm_bytes >= MIN_INSTALLABLE_UPP
@@ -225,6 +229,10 @@ mod tests {
                 card.set_certification_data(label, "").unwrap();
             }
             for full in [false, true] {
+                if RSP_V3 && full && !configured {
+                    assert_eq!(card.info(full), Err(Sw::CONDITIONS));
+                    continue;
+                }
                 let encoded = card.info(full).unwrap();
                 let entries = fields(&encoded);
                 let certification = entries.iter().find(|(tag, _)| *tag == 0xac);
@@ -247,6 +255,8 @@ mod tests {
     fn uicc_api_version_follows_java_card_support_only_in_info2() {
         let mut card = Card::new(crate::Eid::EXAMPLE);
         card.signing_ids.push([1; 20]);
+        card.set_certification_data("1.3.6.1.4.1.32473/Lab eUICC", "")
+            .unwrap();
         assert_ne!(card.uicc_capabilities()[1] & 0x02, 0);
         for (bits, supported) in [
             ([0; 4], false),
@@ -271,6 +281,8 @@ mod tests {
     fn information_reports_edition_without_losing_tca_capabilities() {
         let mut card = Card::new(crate::Eid::EXAMPLE);
         card.signing_ids.push([1; 20]);
+        card.set_certification_data("1.3.6.1.4.1.32473/Lab eUICC", "")
+            .unwrap();
         card.verification_ids.push([2; 20]);
         card.set_uicc_capabilities([0x80, 0x80, 0x10, 3]).unwrap();
         card.tre = Some(TreInfo::new(Some("1.3.6.1.4.1.32473/TRE"), true).unwrap());

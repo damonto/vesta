@@ -115,7 +115,7 @@ fn key_centre_authorization_eviction_and_interrupted_replacement() {
     let options = crate::runtime::personalisation::Personalisation {
         gba_local_key_slots: std::num::NonZeroU8::new(2),
         gba_local_rules: &[rule],
-        ..Default::default()
+        ..crate::runtime::personalisation::Personalisation::for_test()
     };
     crate::runtime::personalisation::personalise(
         &path,

@@ -8,6 +8,8 @@ from pySim.esim.rsp import asn1_v3
 from sgp23_lists import assert_profiles
 from sgp23_rpm_package import signed_request, verify_response
 
+from lab_card import init_command
+
 
 OPERATIONS = {
     'enable': (0, 7, 7, 7, 10, 2, 3, None, None, None),
@@ -31,7 +33,7 @@ def reader(args, mode, work, rat=None, *, capability=7):
     from sgp23_sequences import DP1, MODES, linux, release, switch
     db = work / 'card.db'
     port = MODES[mode]
-    init = [args.vesta, 'init', db, linux['EID']]
+    init = init_command(args.vesta, db, linux['EID'])
     if mode != 'SEP':
         init.extend([f'--mep-{port}-ports', '2' if port == 'b' else '3'])
     if rat is not None:

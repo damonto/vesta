@@ -14,6 +14,8 @@ from pySim.esim.rsp import asn1_v3
 from pySim.utils import dec_iccid
 from sgp23 import initialize, make_operational_package
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 ADDRESS = 'testsmdpplus1.example.com'
 IDENTITIES = {
@@ -107,7 +109,7 @@ def main():
         rat = work / 'rat.der'
         rat.write_bytes(additional_rat())
         card = work / 'card.db'
-        subprocess.run([args.vesta, 'init', card, linux['EID'], '--rat', rat], check=True)
+        subprocess.run(init_command(args.vesta, card, linux['EID'], '--rat', rat), check=True)
         dp = work / 'dp'
         with ZipFile(TOOLS.parent / 'fixtures/standards/SGP.26_v3.0.2-2026_files_v2.zip') as archive:
             peer['prepare_server'](lab, dp, 0, lab / 'identity', archive)

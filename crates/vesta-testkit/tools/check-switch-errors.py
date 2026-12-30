@@ -17,6 +17,8 @@ from pySim.utils import dec_iccid
 from sgp23 import (PROFILE_STATE_CHANGE, TERMINAL_PROFILE, fetch_refresh, initialize,
                    make_operational_package, proactive_response, terminal_profile)
 
+from lab_card import init_command
+
 TOOLS = Path(__file__).resolve().parent
 INFO = runpy.run_path(str(TOOLS / 'check-profiles-info.py'))
 PEER = runpy.run_path(str(TOOLS / 'check-list-notification.py'))
@@ -266,7 +268,7 @@ def main():
     with linux['local_smdpp'](args.smdpp.resolve(), dp, args.dp_port, dp / 'server.log', address=INFO['ADDRESS']):
         for phase in ('ordinary', 'enable-policy', 'disable-policy'):
             db = work / f'{phase}.db'
-            subprocess.run([args.vesta, 'init', db, linux['EID'], '--rat', args.fixtures / 'rat.der'], check=True)
+            subprocess.run(init_command(args.vesta, db, linux['EID'], '--rat', args.fixtures / 'rat.der'), check=True)
             with linux['mounted'](args, db, lab / 'identity', INFO['ADDRESS']):
                 subprocess.run([sys.executable, linux['PCSC'], sys.executable, __file__, '--client', phase,
                                 '--lab', lab, '--fixtures', args.fixtures, '--lpac', args.lpac,

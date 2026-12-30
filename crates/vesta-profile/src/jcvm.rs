@@ -1132,6 +1132,28 @@ pub(super) struct Imports<'a> {
 }
 
 impl Imports<'_> {
+    /// Export token of a platform exception constructor taking one short reason.
+    pub(super) fn reason_constructor_token(self, package: u8, class: u8) -> Option<u8> {
+        let p = Some(package);
+        match class {
+            15 if package == self.framework => Some(1),
+            7 if p == self.sim_toolkit => Some(1),
+            4 | 5 | 7 | 11..=14 if package == self.framework => Some(0),
+            0 if p == self.time || p == self.string => Some(0),
+            1 if p == self.suci_package || p == self.uicc_admin || p == self.array_logic => Some(0),
+            2 if p == self.sim_access || p == self.uicc_access || p == self.suspend_resume => {
+                Some(0)
+            }
+            3 if p == self.geo_package => Some(0),
+            4 if p == self.uicc_system => Some(0),
+            6 if p == self.tlv => Some(0),
+            7 if p == self.framework_service => Some(0),
+            12 if p == self.security => Some(0),
+            13 if p == self.toolkit => Some(0),
+            _ => None,
+        }
+    }
+
     pub fn reference_type(self, class: u16, current_class: u16) -> Result<MethodType> {
         if class == current_class || self.applet_ancestors.contains(&class) {
             return Ok(MethodType::This);
