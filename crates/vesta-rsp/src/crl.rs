@@ -121,7 +121,7 @@ pub fn check_entries(mut entries: &[u8]) -> Check<()> {
     while !entries.is_empty() {
         let mut entry = next(&mut entries, 0x30)?.value;
         next(&mut entry, 2)?;
-        take(&mut entry)?; // revocation date decoded by OpenSSL
+        take(&mut entry)?; // The host decodes the revocation date with the signed CRL.
         let mut found = BTreeSet::new();
         let mut extensions = inner(entry, 0x30)?;
         while !extensions.is_empty() {

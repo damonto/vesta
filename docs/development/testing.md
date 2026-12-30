@@ -8,7 +8,9 @@ Run `python3 crates/vesta-testkit/tools/check-conformance.py --tier quick --outp
 
 ## Run all tests with public fixtures
 
-For routine development, run `cargo test --locked --workspace`. To include fixture-dependent tests, create an isolated lab directory from the repository root. Fixture preparation requires Python 3.10 or newer and the OpenSSL CLI. The offline profile tests also require unzip. The following tests run without a virtual reader. For downloads using an external LPA, see the [end-to-end instructions](../design/interoperability.md).
+For routine development, run `cargo test --locked --workspace`. To include fixture-dependent tests, create an isolated lab directory from the repository root. Fixture preparation requires Python 3.10 or newer and Cargo. The script builds a RustCrypto helper to generate lab keys, certificates and CRLs. The peer uses the standard ffdhe2048 parameters from RFC 7919 Appendix A.1. The offline profile tests also require unzip. The following tests run without a virtual reader. For downloads using an external LPA, see the [end-to-end instructions](../design/interoperability.md).
+
+The ordinary tests replay independent TLS-PSK server flights and verify GlobalPlatform DAP signatures over `Vesta GP Load File DAP test`. Each DAP vector records the curve reference or RSA modulus size, public point or modulus, and signature in hex. The RSA public exponent is 65537. Optional live peer tests use the TLS backend supplied by the external peer, including Python's `ssl` module for the Python servers. [TLS records](../../crates/vesta-testkit/fixtures/tls-psk/README.md) · [DAP vectors](../../crates/vesta-testkit/fixtures/gp-dap.txt)
 
 The vpcd unit and process tests use local TCP listeners to exercise partial frames, deadlines, response delivery, reconnect and SIGTERM. Run them with `cargo test --locked -p vesta-host vpcd` and `cargo test --locked -p vesta-host --test vpcd`; allow loopback sockets if running inside a sandbox. The [PC/SC procedure](../design/interoperability.md#vpcd-through-pcsc) additionally requires the independent vpcd driver and an LPA.
 

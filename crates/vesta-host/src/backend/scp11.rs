@@ -1,14 +1,12 @@
 //! GlobalPlatform Amendment F, MUTUAL AUTHENTICATE (SCP11a and SCP11c).
-use super::{load_dap, scp11_cert};
-use crate::{der, identity::crypto, scp::scp03};
-use openssl::{
-    bn::{BigNum, BigNumContext},
-    derive::Deriver,
-    ec::{EcGroup, EcKey, EcPoint, PointConversionForm},
-    pkey::{PKey, Private},
-    sha::Sha256,
+use super::scp11_cert;
+use crate::{
+    crypto::ec::{Curve, PrivateKey},
+    der,
+    scp::scp03,
 };
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use vesta_card::{AraSession, Result, Sw};
 use vesta_profile::security_domain::{Scp11Dek, Scp11Domain};
 use zeroize::Zeroizing;
@@ -102,20 +100,11 @@ impl<'a> Request<'a> {
     }
 }
 
-fn agree(key: &EcKey<Private>, encoded: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    let group = key.group();
-    if encoded.first() != Some(&4) || encoded.len() != 1 + 2 * group.degree().div_ceil(8) as usize {
+fn agree(key: &PrivateKey, encoded: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    if encoded.first() != Some(&4) || encoded.len() != 1 + 2 * key.curve().width() {
         return Err(Sw::DATA);
     }
-    let mut ctx = crypto(BigNumContext::new())?;
-    let point = crypto(EcPoint::from_bytes(group, encoded, &mut ctx))?;
-    let peer = crypto(EcKey::from_public_key(group, &point))?;
-    crypto(peer.check_key())?;
-    let peer = crypto(PKey::from_ec_key(peer))?;
-    let local = crypto(PKey::from_ec_key(key.clone()))?;
-    let mut derive = crypto(Deriver::new(&local))?;
-    crypto(derive.set_peer(&peer))?;
-    Ok(Zeroizing::new(crypto(derive.derive_to_vec())?))
+    key.agree(encoded)
 }
 
 pub(super) fn start(
@@ -172,21 +161,13 @@ pub(super) fn start(
     if peer.parameter != parameter {
         return Err(Sw::DATA);
     }
-    let group = crypto(EcGroup::from_curve_name(
-        load_dap::curve(parameter).ok_or(Sw::DATA)?,
-    ))?;
-    let mut ctx = crypto(BigNumContext::new())?;
-    let mut secret = crypto(BigNum::new_secure())?;
-    crypto(secret.copy_from_slice(scalar))?;
-    let mut point = crypto(EcPoint::new(&group))?;
-    crypto(point.mul_generator2(&group, &secret, &mut ctx))?;
-    let key = crypto(EcKey::from_private_components(&group, &secret, &point))?;
-    crypto(key.check_key())?;
+    let curve = Curve::from_parameter(parameter).ok_or(Sw::DATA)?;
+    let key = PrivateKey::import(curve, scalar)?;
     let ephemeral;
     let session_key = if req.scp11c {
         &key
     } else {
-        ephemeral = crypto(EcKey::generate(&group))?;
+        ephemeral = PrivateKey::generate(curve)?;
         &ephemeral
     };
     let first = agree(session_key, req.ephemeral)?;
@@ -206,15 +187,11 @@ pub(super) fn start(
         let mut hash = Sha256::new();
         hash.update(&first);
         hash.update(&second);
-        hash.update(&count.to_be_bytes());
+        hash.update(count.to_be_bytes());
         hash.update(&info);
-        material.extend_from_slice(&*Zeroizing::new(hash.finish()));
+        material.extend_from_slice(&*Zeroizing::new(<[u8; 32]>::from(hash.finalize())));
     }
-    let public = crypto(session_key.public_key().to_bytes(
-        &group,
-        PointConversionForm::UNCOMPRESSED,
-        &mut ctx,
-    ))?;
+    let public = session_key.public_point();
     let mut reply = der::wrap(0x5f49, &public);
     let receipt = scp03::cmac(&material[..req.size], &[raw, &reply].concat())?;
     reply.extend(der::wrap(0x86, &receipt));

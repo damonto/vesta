@@ -1,7 +1,6 @@
 //! CSIM application lookup and packet data authentication (C.S0065 §9.4.4, C.S0023 §4.8.1).
 use crate::der::Result;
-use crate::identity::crypto;
-use openssl::hash::{Hasher, MessageDigest};
+use md5::{Digest, Md5};
 use vesta_card::{CardProfile, CsimPacketKey, Sw};
 use vesta_profile::InstalledProfile;
 use zeroize::Zeroizing;
@@ -44,11 +43,11 @@ fn secret(
 }
 
 fn digest(parts: &[&[u8]]) -> Result<Vec<u8>> {
-    let mut hash = crypto(Hasher::new(MessageDigest::md5()))?;
+    let mut hash = Md5::new();
     for part in parts {
-        crypto(hash.update(part))?;
+        hash.update(part);
     }
-    Ok(crypto(hash.finish())?.to_vec())
+    Ok(hash.finalize().to_vec())
 }
 
 pub(crate) fn chap(
@@ -107,9 +106,9 @@ impl MobileIp {
 enum Stage {
     #[default]
     Idle,
-    Registration(Hasher, Zeroizing<Vec<u8>>),
+    Registration(Md5, Zeroizing<Vec<u8>>),
     Registered,
-    Request(Hasher),
+    Request(Md5),
     RequestHash([u8; 16]),
 }
 
@@ -131,8 +130,8 @@ impl vesta_card::MobileIpSession for MobileIp {
                         let (&index, body) = data.split_first().ok_or(Sw::LENGTH)?;
                         let key =
                             secret(&profile.image, aid, CsimPacketKey::MobileHa(index), stored)?;
-                        let mut hash = crypto(Hasher::new(MessageDigest::md5()))?;
-                        crypto(hash.update(&key))?;
+                        let mut hash = Md5::new();
+                        hash.update(key.as_slice());
                         (hash, key, body)
                     }
                     1 | 3 => match previous {
@@ -144,36 +143,31 @@ impl vesta_card::MobileIpSession for MobileIp {
                 if registration.len() > 254 {
                     return Err(Sw::LENGTH);
                 }
-                crypto(hash.update(registration))?;
+                hash.update(registration);
                 if block < 2 {
                     self.stage = Stage::Registration(hash, key);
                     Ok(vec![])
                 } else {
-                    crypto(hash.update(&key))?;
-                    let result = crypto(hash.finish())?.to_vec();
+                    hash.update(key.as_slice());
+                    let result = hash.finalize().to_vec();
                     self.stage = Stage::Registered;
                     Ok(result)
                 }
             }
             2 => {
                 let mut hash = match (block, previous) {
-                    (0 | 2, Stage::Registered) => crypto(Hasher::new(MessageDigest::md5()))?,
+                    (0 | 2, Stage::Registered) => Md5::new(),
                     (1 | 3, Stage::Request(hash)) => hash,
                     _ => return Err(Sw(0x9834)),
                 };
                 if block >= 2 && data.len() < 8 {
                     return Err(Sw::LENGTH);
                 }
-                crypto(hash.update(data))?;
+                hash.update(data);
                 self.stage = if block < 2 {
                     Stage::Request(hash)
                 } else {
-                    Stage::RequestHash(
-                        crypto(hash.finish())?
-                            .as_ref()
-                            .try_into()
-                            .map_err(|_| Sw::DATA)?,
-                    )
+                    Stage::RequestHash(hash.finalize().into())
                 };
                 Ok(vec![])
             }

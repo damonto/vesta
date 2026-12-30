@@ -1,9 +1,9 @@
 use super::{Authenticated, PreparedDownload, Session};
+use crate::crypto::{certificate::X509, ec::PrivateKey};
 use crate::{
     backend::{sql, Backend},
     identity::{crypto, ephemeral, verify, CardSigner, Identity, Server},
 };
-use openssl::{ec::EcKey, pkey::Private};
 use rusqlite::Connection;
 use std::sync::Arc;
 use vesta_card::Result;
@@ -57,9 +57,9 @@ impl vesta_rsp::authentication::AuthenticationPlatform for LinuxAuth<'_> {
 }
 
 fn log_prepare_download_replay(
-    key: &EcKey<Private>,
+    key: &PrivateKey,
     public: &[u8],
-    binding: &openssl::x509::X509,
+    binding: &X509,
     session: &Session,
 ) -> std::result::Result<(), crate::Error> {
     if !log::log_enabled!(log::Level::Debug) {
@@ -75,14 +75,13 @@ fn log_prepare_download_replay(
         chain.extend_from_slice(&cert.to_der()?);
     }
     let signer = auth.signer.id();
-    let pkey = openssl::pkey::PKey::from_ec_key(key.clone())?;
-    let pem = zeroize::Zeroizing::new(pkey.private_key_to_pem_pkcs8()?);
+    let pem = key.pkcs8_pem()?;
     log::debug!(
         "PrepareDownload replay tx.bin={:02X?} ephemeral-key.pem={:02X?} ephemeral-otpk.bin={public:02X?} \
          binding.der={:02X?} server-address.txt={:02X?} server-auth.der={:02X?} \
          server-intermediates.der={chain:02X?} signer-ci.bin={:02X?} signer-v3.txt={}",
         session.tx,
-        pem.as_slice(),
+        pem.as_bytes(),
         binding.to_der()?,
         session.server_address,
         auth.server.auth.to_der()?,
@@ -100,7 +99,7 @@ impl Session {
         signed: &[u8],
         signature: &[u8],
         transaction: &[u8],
-    ) -> std::result::Result<openssl::x509::X509, u32> {
+    ) -> std::result::Result<X509, u32> {
         let server = self.profile_server().ok_or(4u32)?;
         if self.tx.is_empty()
             || self.device_change.is_some()

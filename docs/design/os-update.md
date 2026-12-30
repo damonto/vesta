@@ -4,12 +4,13 @@ The local OS manager installs a signed Vesta executable into a private Linux rel
 
 ## Initialize the release store
 
-Use Python 3.11 or newer and the OpenSSL CLI. Choose an unused path for the release store and obtain the public update key independently from the EUM. The initialization command creates the directory. Keep the private signing key with the release producer. The operator owns the release store, its parent directory and the card database. The local operator and Linux account are trusted.
+Use Python 3.11 or newer and a trusted installed Vesta executable outside the release package. Choose an unused path for the release store and obtain the P-256 public update key independently from the EUM. The initialization command creates the directory. Keep the private signing key with the release producer. The operator owns the release store, its parent directory and the card database. The local operator and Linux account are trusted.
 
 ```sh
 manager="$PWD/crates/vesta-host/tools/os-update.py"
 store=/path/to/new-store
-python3 "$manager" "$store" init /path/to/eum-public.pem
+verifier=/path/to/trusted/vesta
+python3 "$manager" --verifier "$verifier" "$store" init /path/to/eum-public.pem
 ```
 
 ## Sign a release package
@@ -22,7 +23,7 @@ database_format=$(sqlite3 -readonly "$candidate_db" 'PRAGMA user_version')
 cat >release.json <<EOF_MANIFEST
 {"product":"vesta-linux","eum":"Example EUM","firmwareVersion":[0,1,1],"rspVersion":"3.1.0","databaseFormat":$database_format,"serviceImpact":"unavailableDuringRestart","rebootRequired":true,"sha256":"$digest"}
 EOF_MANIFEST
-openssl dgst -sha256 -sign /path/to/eum-signing-key.pem -out release.sig release.json
+"$verifier" release-signature sign /path/to/eum-signing-key.pem <release.json >release.sig
 ```
 
 ## Activate and verify the release
@@ -30,10 +31,10 @@ openssl dgst -sha256 -sign /path/to/eum-signing-key.pem -out release.sig release
 Inspect the verified release metadata, stop the managed reader, apply the release and start the new image on the existing card. `status` returns the active manifest. A failed operation exits nonzero.
 
 ```sh
-python3 "$manager" "$store" inspect /path/to/package
-python3 "$manager" "$store" apply /path/to/package
-python3 "$manager" "$store" status
-python3 "$manager" "$store" serve card.db --listen-address 127.0.0.1:3240 \
+python3 "$manager" --verifier "$verifier" "$store" inspect /path/to/package
+python3 "$manager" --verifier "$verifier" "$store" apply /path/to/package
+python3 "$manager" --verifier "$verifier" "$store" status
+python3 "$manager" --verifier "$verifier" "$store" serve card.db --listen-address 127.0.0.1:3240 \
     --identity-dir /path/to/identity --smdp-address localhost:18443
 ```
 
@@ -41,7 +42,7 @@ Before publishing a candidate, the manager verifies the signed manifest and imag
 
 With a release built using `rsp-v3`, the operator's launch tool verifies the active release and executes that binary. ES10b EUICCInfo1 and EUICCInfo2 then advertise `osUpdateSupport(19)`, and EUICCInfo2 reports the manifest's firmware version. Direct unmanaged service uses the default firmware version and clears the update bit. Card databases retain the Profile and issuer state across a compatible update.
 
-To run the software acceptance check, use the [Linux test environment](interoperability.md) with pySim RSP v3, Python 3.11+, OpenSSL and GNU strip. The test uses a temporary release store and loopback USB/IP, checks two signed releases, changes the default SM-DP+ over ES10, and queries the firmware version, capability bit and persisted address after the update.
+To run the software acceptance check, use the [Linux test environment](interoperability.md) with pySim RSP v3, Python 3.11+, Cargo and GNU strip. The test uses a temporary release store and loopback USB/IP, checks two signed releases, changes the default SM-DP+ over ES10, and queries the firmware version, capability bit and persisted address after the update.
 
 ```sh
 cargo build --locked -p vesta-host --no-default-features --features rsp-v3

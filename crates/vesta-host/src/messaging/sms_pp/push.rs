@@ -68,7 +68,7 @@ impl Request<'_> {
     ) -> Result<core::result::Result<Vec<u8>, Sw>> {
         let mut nonce = [0; 4];
         if self.operation == 2 {
-            openssl::rand::rand_bytes(&mut nonce).map_err(|_| Sw(0x6581))?;
+            getrandom::fill(&mut nonce).map_err(|_| Sw(0x6581))?;
         }
         let reply = self.reply;
         let interrupted = reply.encode(&[1, 0x64, 0], usize::MAX)?;

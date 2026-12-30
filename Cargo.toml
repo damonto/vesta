@@ -12,6 +12,28 @@ rustix = "1.1.7"
 windows-sys = "0.101.0"
 log = { version = "0.4.35", default-features = false }
 clap = { version = "4.6.10", default-features = false }
+ecdsa = { version = "0.17", features = ["algorithm", "der"] }
+p256 = { version = "0.14", features = ["ecdh"] }
+p384 = "0.14"
+p521 = "0.14"
+bp256 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha256"] }
+bp384 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha384"] }
+primefield = "0.14"
+primeorder = "0.14"
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+ccm = { version = "0.6", default-features = false, features = ["alloc"] }
+hkdf = { version = "0.13", default-features = false }
+pkcs8 = { version = "0.11", features = ["pem", "std"] }
+sec1 = { version = "0.8", features = ["pem", "std"] }
+x509-cert = "0.3.2"
+crypto-bigint = { version = "0.6", features = ["zeroize"] }
+crypto-primes = "0.6"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+getrandom = { version = "0.4.3", features = ["std"] }
+md-5 = { version = "0.11.0", default-features = false }
+des = { version = "0.9.0", default-features = false, features = ["zeroize"] }
+ctr = { version = "0.10", default-features = false, features = ["zeroize"] }
 aes = { version = "0.9.4", default-features = false, features = ["zeroize"] }
 cbc = { version = "0.2.1", default-features = false, features = ["block-padding", "zeroize"] }
 hmac = { version = "0.13.0", default-features = false }

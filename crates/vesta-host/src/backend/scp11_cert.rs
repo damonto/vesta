@@ -2,11 +2,8 @@
 mod peer;
 #[cfg(test)]
 mod rules;
+use crate::crypto::ec::Curve;
 use crate::der;
-use openssl::{
-    bn::BigNumContext,
-    ec::{EcGroup, EcKey, EcPoint},
-};
 pub(super) use peer::{checked_peer, invalidate, persistent_peer};
 
 use rusqlite::Connection;
@@ -78,16 +75,11 @@ impl<'a> Certificate<'a> {
             _ => return Err(Sw::DATA),
         };
         der::end(key)?;
-        let nid = super::load_dap::curve(parameter).ok_or(Sw::DATA)?;
-        let group = EcGroup::from_curve_name(nid).map_err(|_| Sw::DATA)?;
-        if point.first() != Some(&4) || point.len() != 1 + 2 * group.degree().div_ceil(8) as usize {
+        let curve = Curve::from_parameter(parameter).ok_or(Sw::DATA)?;
+        if point.first() != Some(&4) || point.len() != 1 + 2 * curve.width() {
             return Err(Sw::DATA);
         }
-        let mut ctx = BigNumContext::new().map_err(|_| Sw::DATA)?;
-        let ecpoint = EcPoint::from_bytes(&group, point, &mut ctx).map_err(|_| Sw::DATA)?;
-        EcKey::from_public_key(&group, &ecpoint)
-            .and_then(|key| key.check_key())
-            .map_err(|_| Sw::DATA)?;
+        curve.validate(point).map_err(|_| Sw::DATA)?;
         let signed = &body[..body.len() - fields.len()];
         let signature = der::next(&mut fields, 0x5f37)?.value;
         der::end(fields)?;

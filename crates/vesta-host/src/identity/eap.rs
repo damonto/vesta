@@ -1,9 +1,8 @@
 //! Issuer bindings for EAP-MD5 and EAP-SIM. Only MD5 has a separate
 //! test secret. EAP-SIM uses the selected USIM's existing GSM credentials.
-use super::crypto;
 use crate::cli::{parse_hex_octets, parse_iccid};
 use crate::Error;
-use openssl::hash::{Hasher, MessageDigest};
+use md5::{Digest, Md5};
 use std::{fs, io::ErrorKind, path::Path};
 use vesta_card::Sw;
 use zeroize::Zeroizing;
@@ -186,12 +185,12 @@ impl Credentials {
             (1, [4], [n @ 1..=255, data @ ..]) => {
                 let challenge = data.get(..usize::from(*n)).ok_or(Sw(0x6200))?;
                 // RFC 1994 §4.1 excludes both the size and the optional server name.
-                let mut hash = crypto(Hasher::new(MessageDigest::md5()))?;
-                crypto(hash.update(&[id]))?;
-                crypto(hash.update(secret))?;
-                crypto(hash.update(challenge))?;
+                let mut hash = Md5::new();
+                hash.update([id]);
+                hash.update(secret);
+                hash.update(challenge);
                 reply.push(16);
-                reply.extend(crypto(hash.finish())?.as_ref());
+                reply.extend(hash.finalize());
                 reply.extend(identity.as_bytes());
             }
             (2, [1], name) if name == identity.as_bytes() => return Ok(Vec::new()),

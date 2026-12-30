@@ -100,7 +100,7 @@ pub(crate) fn authenticate(
     let out = algorithm.outputs(*rand)?;
     let sqn: [u8; 6] = core::array::from_fn(|i| autn[i] ^ out.ak[i]);
     let amf = [autn[6], autn[7]];
-    if !openssl::memcmp::eq(&algorithm.mac(*rand, sqn, amf, false)?, &autn[8..]) {
+    if !crate::crypto::equal(&algorithm.mac(*rand, sqn, amf, false)?, &autn[8..]) {
         return Err(Sw(0x9804));
     }
     // A single monotone SQN_MS belongs to this credential; never advance it on AUTS.

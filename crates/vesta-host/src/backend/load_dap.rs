@@ -1,15 +1,9 @@
 //! GlobalPlatform Appendix B signature verification for Load File DAPs (C.3)
 //! and Delegated Management Tokens (C.4).
-use openssl::{
-    bn::{BigNum, BigNumContext},
-    ec::{EcGroup, EcKey, EcPoint},
-    ecdsa::EcdsaSig,
-    hash::{hash, MessageDigest},
-    nid::Nid,
-    pkey::PKey,
-    rsa::{Padding, Rsa},
-    sign::{RsaPssSaltlen, Verifier},
-};
+use crate::crypto::ec::{Curve, SignatureEncoding};
+use rsa::{BoxedUint, Pkcs1v15Sign, Pss, PublicKey};
+use sha1::Sha1;
+use sha2::{Digest, Sha256, Sha384, Sha512};
 use vesta_card::{Result, Sw};
 use vesta_profile::security_domain::DapPublicKey;
 
@@ -25,88 +19,88 @@ pub(super) fn verify_signature(
     signature: &[u8],
 ) -> Result<usize> {
     const SECURITY: Sw = Sw(0x6982);
-    let failure = |_| SECURITY;
-    let (valid, minimum) = match key {
+    match key {
         DapPublicKey::Rsa { modulus, exponent } => {
-            let n = BigNum::from_slice(modulus).map_err(failure)?;
-            let e = BigNum::from_slice(exponent).map_err(failure)?;
-            let bits = n.num_bits();
-            let digest = match bits {
-                1024 => MessageDigest::sha1(),
-                1025.. => MessageDigest::sha256(),
-                _ => return Err(SECURITY),
+            let integer = |value: &[u8]| {
+                let bits = u32::try_from(value.len() * 8).map_err(|_| SECURITY)?;
+                BoxedUint::from_be_slice(value, bits).map_err(|_| SECURITY)
             };
-            if !n.is_odd() || !e.is_odd() || e.num_bits() < 2 || e >= n {
-                return Err(SECURITY);
-            }
-            let rsa = Rsa::from_public_components(n, e).map_err(failure)?;
-            let key = PKey::from_rsa(rsa).map_err(failure)?;
-            let mut verifier = Verifier::new(digest, &key).map_err(failure)?;
+            let modulus = integer(modulus)?;
+            let bits = modulus.bit_width_vartime();
+            let key = PublicKey::new(modulus, integer(exponent)?).map_err(|_| SECURITY)?;
             if bits == 1024 {
-                verifier.set_rsa_padding(Padding::PKCS1).map_err(failure)?;
+                key.verify(
+                    Pkcs1v15Sign::new::<Sha1>(),
+                    &Sha1::digest(message),
+                    signature,
+                )
+                .map_err(|_| SECURITY)?;
+                Ok(20)
             } else {
-                verifier
-                    .set_rsa_padding(Padding::PKCS1_PSS)
-                    .map_err(failure)?;
-                verifier.set_rsa_mgf1_md(digest).map_err(failure)?;
-                verifier
-                    .set_rsa_pss_saltlen(RsaPssSaltlen::DIGEST_LENGTH)
-                    .map_err(failure)?;
+                key.verify(Pss::<Sha256>::new(), &Sha256::digest(message), signature)
+                    .map_err(|_| SECURITY)?;
+                Ok(32)
             }
-            (
-                verifier
-                    .verify_oneshot(signature, message)
-                    .map_err(failure)?,
-                digest.size(),
-            )
         }
         DapPublicKey::Ec { point, parameter } => {
-            let nid = curve(parameter).ok_or(SECURITY)?;
-            let group = EcGroup::from_curve_name(nid).map_err(failure)?;
-            let width = group.degree().div_ceil(8) as usize;
-            if signature.len() != 2 * width
-                || point.first() != Some(&4)
-                || point.len() != 1 + 2 * width
-            {
+            let curve = Curve::from_parameter(parameter).ok_or(SECURITY)?;
+            if point.first() != Some(&4) || point.len() != 1 + 2 * curve.width() {
                 return Err(SECURITY);
             }
-            let digest = match width {
-                32 => MessageDigest::sha256(),
-                48 => MessageDigest::sha384(),
-                _ => MessageDigest::sha512(),
+            let digest = match curve.width() {
+                32 => Sha256::digest(message).to_vec(),
+                48 => Sha384::digest(message).to_vec(),
+                _ => Sha512::digest(message).to_vec(),
             };
-            let mut ctx = BigNumContext::new().map_err(failure)?;
-            let point = EcPoint::from_bytes(&group, point, &mut ctx).map_err(failure)?;
-            let key = EcKey::from_public_key(&group, &point).map_err(failure)?;
-            key.check_key().map_err(failure)?;
-            let (r, s) = signature.split_at(width);
-            let sig = EcdsaSig::from_private_components(
-                BigNum::from_slice(r).map_err(failure)?,
-                BigNum::from_slice(s).map_err(failure)?,
-            )
-            .map_err(failure)?;
-            (
-                sig.verify(&hash(digest, message).map_err(failure)?, &key)
-                    .map_err(failure)?,
-                digest.size(),
-            )
+            curve
+                .verify_prehash(point, &digest, signature, SignatureEncoding::Fixed)
+                .map_err(|_| SECURITY)?;
+            Ok(digest.len())
         }
-    };
-    valid.then_some(minimum).ok_or(SECURITY)
+    }
 }
 
-/// Named curves in GlobalPlatform Card Specification Table B-2.
-pub(crate) fn curve(parameter: u8) -> Option<Nid> {
-    Some(match parameter {
-        0 => Nid::X9_62_PRIME256V1,
-        1 => Nid::SECP384R1,
-        2 => Nid::SECP521R1,
-        3 => Nid::BRAINPOOL_P256R1,
-        4 => Nid::BRAINPOOL_P256T1,
-        5 => Nid::BRAINPOOL_P384R1,
-        6 => Nid::BRAINPOOL_P384T1,
-        7 => Nid::BRAINPOOL_P512R1,
-        8 => Nid::BRAINPOOL_P512T1,
-        _ => return None,
-    })
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::parse_hex_octets;
+
+    #[test]
+    fn verifies_independent_appendix_b_signatures() {
+        let vectors = include_str!("../../../vesta-testkit/fixtures/gp-dap.txt");
+        let message = b"Vesta GP Load File DAP test";
+        let parameters = [0, 1, 2, 3, 4, 5, 6, 7, 8, 1024, 2048];
+        assert_eq!(vectors.lines().count(), parameters.len());
+        for (line, parameter) in vectors.lines().zip(parameters) {
+            let mut fields = line.split_ascii_whitespace();
+            assert_eq!(fields.next().unwrap().parse::<u16>().unwrap(), parameter);
+            let public = parse_hex_octets(fields.next().unwrap()).unwrap();
+            let signature = parse_hex_octets(fields.next().unwrap()).unwrap();
+            assert_eq!(fields.next(), None);
+            let key = || match parameter {
+                1024 | 2048 => DapPublicKey::Rsa {
+                    modulus: &public,
+                    exponent: &[1, 0, 1],
+                },
+                _ => DapPublicKey::Ec {
+                    point: &public,
+                    parameter: parameter as u8,
+                },
+            };
+            let digest_size = match parameter {
+                1024 => 20,
+                0 | 3 | 4 | 2048 => 32,
+                1 | 5 | 6 => 48,
+                _ => 64,
+            };
+            assert_eq!(
+                verify_signature(key(), message, &signature),
+                Ok(digest_size)
+            );
+            assert_eq!(
+                verify_signature(key(), b"changed", &signature),
+                Err(Sw(0x6982))
+            );
+        }
+    }
 }

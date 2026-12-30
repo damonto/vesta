@@ -143,17 +143,12 @@ pub(super) fn apply_identity(card: &mut Card, id: &Identity) -> Result<(), Error
         let kid = root
             .subject_key_id()
             .ok_or("missing CI key identifier")?
-            .as_slice()
             .try_into()?;
         card.verification_ids.push(kid);
-        if let Some(cn) = root
-            .subject_name()
-            .entries_by_nid(openssl::nid::Nid::COMMONNAME)
-            .next()
-        {
+        if let Some(cn) = root.tbs().subject().common_name()? {
             card.addresses
                 .verification_authorities
-                .push((kid, cn.data().to_string()?));
+                .push((kid, cn.value().into_owned()));
         }
     }
     card.push_registration = id.servers.signed_discovery();

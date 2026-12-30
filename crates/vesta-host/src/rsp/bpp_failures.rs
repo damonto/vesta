@@ -4,6 +4,10 @@ mod annex_k;
 mod replay;
 
 use super::{Authenticated, PreparedDownload, Session};
+use crate::crypto::{
+    ec::{PrivateKey, SignatureEncoding},
+    sha256,
+};
 use crate::{
     backend::Backend,
     cli::parse_eid,
@@ -12,12 +16,6 @@ use crate::{
     enterprise::metadata_rejection,
     identity::{ephemeral, verify},
     runtime::{personalisation::init, Host},
-};
-use openssl::{
-    ec::EcKey,
-    ecdsa::EcdsaSig,
-    pkey::{PKey, Private},
-    sha::sha256,
 };
 use rusqlite::{params, Connection};
 use std::{fs, path::PathBuf, sync::Arc};
@@ -29,7 +27,7 @@ const TX: &[u8] = b"test-transaction";
 const ADDRESS: &str = "localhost:18443";
 const SIGNED_ADDRESS: &[u8] = b"LocalHost:18443";
 
-fn prepared(host: &mut Host, pb_key: &EcKey<Private>, corrupt_signature: bool) -> Vec<u8> {
+fn prepared(host: &mut Host, pb_key: &PrivateKey, corrupt_signature: bool) -> Vec<u8> {
     let peer = host.id.as_ref().unwrap().servers.primary();
     let cert = peer.binding().unwrap();
     let (key, card_public) = ephemeral(cert).unwrap();
@@ -43,12 +41,9 @@ fn prepared(host: &mut Host, pb_key: &EcKey<Private>, corrupt_signature: bool) -
     ]
     .concat();
     let digest = sha256(&[init.as_slice(), &wrap(0x5f49, &card_public)].concat());
-    let sig = EcdsaSig::sign(&digest, pb_key).unwrap();
-    let mut rs = [
-        sig.r().to_vec_padded(32).unwrap(),
-        sig.s().to_vec_padded(32).unwrap(),
-    ]
-    .concat();
+    let mut rs = pb_key
+        .sign_prehash(&digest, SignatureEncoding::Fixed)
+        .unwrap();
     if corrupt_signature {
         rs[0] ^= 1;
     }
@@ -209,10 +204,7 @@ fn authenticated_bpp_errors_are_signed_and_atomic() {
     let dir = lab.join("identity");
     let mut host = Host::open(&db_path, Some((&dir, ADDRESS))).unwrap();
     let pb_pem = fs::read(lab.join("smdpp-data/certs/DPpb/SK_S_SM_DPpb_ECDSA_NIST.pem")).unwrap();
-    let key = PKey::private_key_from_pem(&pb_pem)
-        .unwrap()
-        .ec_key()
-        .unwrap();
+    let key = PrivateKey::from_pem(&pb_pem).unwrap();
     host.power_on();
     let mut select = vec![0, 0xa4, 4, 12, 16];
     select.extend(vesta_card::ISDR);

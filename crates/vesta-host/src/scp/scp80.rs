@@ -1,23 +1,10 @@
 //! SCP80 command and proof of receipt for SMS (TS 31.115) and CAT-TP (TS 102 225 §6).
 //! Header access is for routing only. Only Verified exposes the command data.
 pub(crate) mod keys;
-use openssl::symm::{Cipher, Mode};
+use crate::crypto::tdes_cbc as tdes;
 use vesta_card::{Result, Sw};
 use vesta_profile::security_domain::SecurityDomain;
 pub(crate) use vesta_scp::scp80::{SecuredCommand, Verified, REPORT_LIMIT};
-fn tdes(key: &[u8], encrypt: bool, data: &[u8]) -> Result<Vec<u8>> {
-    crate::scp::bsp::crypt(
-        Cipher::des_ede3_cbc(),
-        if encrypt {
-            Mode::Encrypt
-        } else {
-            Mode::Decrypt
-        },
-        key,
-        Some(&[0; 8]),
-        data,
-    )
-}
 pub fn authenticate_target<'d>(
     command: &SecuredCommand<'_>,
     db: &rusqlite::Connection,

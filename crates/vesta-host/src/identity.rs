@@ -4,22 +4,18 @@ mod card_chain;
 mod card_signers;
 mod eap;
 mod isim_digest;
+mod path;
 mod roles;
 mod server_chain;
 mod servers;
 mod token;
-use crate::der::{end, next, take, Result};
-pub(crate) use card_signers::{CardSigner, CardSigners, SignerId};
-use openssl::{
-    bn::{BigNum, BigNumContext},
-    ec::{EcKey, PointConversionForm},
-    ecdsa::EcdsaSig,
-    nid::Nid,
-    pkey::Private,
-    sha::sha256,
-    stack::Stack,
-    x509::{store::X509StoreBuilder, X509StoreContext, X509},
+use crate::crypto::{
+    certificate::X509,
+    ec::{Curve, PrivateKey, SignatureEncoding, ECDSA_SHA256},
+    sha256,
 };
+use crate::der::Result;
+pub(crate) use card_signers::{CardSigner, CardSigners, SignerId};
 pub use roles::SigningChain;
 pub(crate) use servers::{Server, Servers};
 use std::{
@@ -62,64 +58,28 @@ fn optional_cert(path: &Path) -> std::result::Result<Option<X509>, crate::Error>
     }
 }
 
-pub fn crypto<T>(r: std::result::Result<T, openssl::error::ErrorStack>) -> Result<T> {
-    r.map_err(|_| Sw(0x6982))
-}
-fn required_extension(cert: &X509, oid: &[u8], critical: bool) -> Result<Vec<u8>> {
-    find_extension(cert, oid)?
-        .filter(|(flag, _)| *flag == critical)
-        .map(|(_, bytes)| bytes)
-        .ok_or(Sw::DATA)
-}
-pub(crate) fn optional_extension(cert: &X509, oid: &[u8]) -> Result<Option<Vec<u8>>> {
-    Ok(find_extension(cert, oid)?.map(|(_, bytes)| bytes))
-}
-
-fn find_extension(cert: &X509, oid: &[u8]) -> Result<Option<(bool, Vec<u8>)>> {
-    let mut result = None;
-    let der = crypto(cert.to_der())?;
-    let mut seq = next(&mut der.as_slice(), 0x30)?.value;
-    let mut tbs = next(&mut seq, 0x30)?.value;
-    while !tbs.is_empty() {
-        let f = take(&mut tbs)?;
-        if f.tag != 0xa3 {
-            continue;
-        }
-        let mut outer = f.value;
-        let mut list = next(&mut outer, 0x30)?.value;
-        end(outer)?;
-        while !list.is_empty() {
-            let ext = crate::der::extension(&mut list)?;
-            if ext.oid == oid
-                && result
-                    .replace((ext.critical, ext.contents.to_vec()))
-                    .is_some()
-            {
-                return Err(Sw::DATA);
-            }
-        }
-    }
-    Ok(result)
+pub(crate) fn crypto<T, E>(result: std::result::Result<T, E>) -> Result<T> {
+    result.map_err(|_| Sw(0x6982))
 }
 // SGP.22 §2.6.5: each chain uses a single negotiated algorithm set.
-fn rsp_curve(cert: &X509) -> Result<Nid> {
-    if cert.signature_algorithm().object().nid() != Nid::ECDSA_WITH_SHA256 {
+fn rsp_curve(cert: &X509) -> Result<Curve> {
+    let algorithm = cert.signature_algorithm()?;
+    if algorithm.oid != ECDSA_SHA256 || algorithm.parameters.is_some() {
         return Err(Sw::DATA);
     }
     certificate_curve(cert).map_err(|_| Sw::DATA)
 }
 
-fn certificate_curve(cert: &X509) -> std::result::Result<Nid, AuthenticationCertificateError> {
+fn certificate_curve(cert: &X509) -> std::result::Result<Curve, AuthenticationCertificateError> {
     use AuthenticationCertificateError::{InvalidCertificate, UnsupportedCurve};
-    let key = cert
-        .public_key()
-        .and_then(|key| key.ec_key())
+    let oid = cert.curve_oid().map_err(|_| InvalidCertificate)?;
+    let Some(curve @ (Curve::P256 | Curve::BrainpoolP256r1)) = Curve::from_oid(oid) else {
+        return Err(UnsupportedCurve);
+    };
+    curve
+        .validate(cert.point().map_err(|_| InvalidCertificate)?)
         .map_err(|_| InvalidCertificate)?;
-    match key.group().curve_name() {
-        Some(curve @ (Nid::X9_62_PRIME256V1 | Nid::BRAINPOOL_P256R1)) => Ok(curve),
-        Some(_) => Err(UnsupportedCurve),
-        None => Err(InvalidCertificate),
-    }
+    Ok(curve)
 }
 
 pub(crate) fn is_ci_subca(cert: &X509) -> bool {
@@ -127,14 +87,13 @@ pub(crate) fn is_ci_subca(cert: &X509) -> bool {
 }
 
 fn key_id(cert: &X509) -> Option<&[u8]> {
-    cert.subject_key_id().map(|id| id.as_slice())
+    cert.subject_key_id()
 }
 
 fn issued_by(cert: &X509, issuer: &X509) -> bool {
-    issuer.subject_key_id().is_some_and(|subject| {
-        cert.authority_key_id()
-            .is_some_and(|authority| authority.as_slice() == subject.as_slice())
-    })
+    issuer
+        .subject_key_id()
+        .is_some_and(|subject| cert.authority_key_id() == Some(subject))
 }
 
 /// Certificate-related AuthenticateErrorCode values from SGP.22 §5.7.13.
@@ -171,69 +130,19 @@ impl Identity {
                 return Err(Sw::DATA);
             }
         }
-        let mut store = crypto(X509StoreBuilder::new())?;
-        crypto(store.add_cert(root.clone()))?;
-        let mut chain = crypto(Stack::new())?;
-        for &issuer in issuers {
-            crypto(chain.push(issuer.clone()))?;
-        }
-        let mut ctx = crypto(X509StoreContext::new())?;
-        let (valid, reason) = crypto(ctx.init(&store.build(), leaf, &chain, |c| {
-            let valid = c.verify_cert()?;
-            let exact_path = valid
-                && c.chain().is_some_and(|path| {
-                    path.iter().eq(core::iter::once(leaf)
-                        .chain(issuers.iter().copied())
-                        .chain([root])
-                        .map(X509::as_ref))
-                });
-            Ok((exact_path, c.error().as_raw()))
-        }))?;
-        if let [eum] = issuers {
-            if !valid
-                && reason == 47
-                && roles::check_role(eum, roles::Role::Eum(SigningChain::O)).is_ok()
-                && roles::ein_name_constraints_match(leaf, eum)?
-            {
-                Self::verify_chain(eum, root, &[])?;
-                let now = crypto(openssl::asn1::Asn1Time::days_from_now(0))?;
-                if leaf.not_before() <= now
-                    && leaf.not_after() >= now
-                    && crypto(leaf.verify(crypto(eum.public_key())?.as_ref()))?
-                {
-                    return Ok(());
-                }
-            }
-        }
-        if !valid {
-            return Err(Sw(0x6982));
-        }
-        Ok(())
+        path::verify(leaf, root, issuers)
     }
 }
 pub fn verify(cert: &X509, msg: &[u8], sig: &[u8]) -> Result<()> {
-    let key = crypto(crypto(cert.public_key())?.ec_key())?;
     if sig.len() != 64 {
         return Err(Sw::DATA);
     }
-    let sig = crypto(EcdsaSig::from_private_components(
-        crypto(BigNum::from_slice(&sig[..32]))?,
-        crypto(BigNum::from_slice(&sig[32..]))?,
-    ))?;
-    if !crypto(sig.verify(&sha256(msg), &key))? {
-        return Err(Sw(0x6982));
-    }
-    Ok(())
+    cert.curve()?
+        .verify_prehash(cert.point()?, &sha256(msg), sig, SignatureEncoding::Fixed)
 }
-pub fn ephemeral(cert: &X509) -> Result<(EcKey<Private>, Vec<u8>)> {
-    let dp = crypto(crypto(cert.public_key())?.ec_key())?;
-    let key = crypto(EcKey::generate(dp.group()))?;
-    let mut ctx = crypto(BigNumContext::new())?;
-    let public = crypto(key.public_key().to_bytes(
-        key.group(),
-        PointConversionForm::UNCOMPRESSED,
-        &mut ctx,
-    ))?;
+pub fn ephemeral(cert: &X509) -> Result<(PrivateKey, Vec<u8>)> {
+    let key = PrivateKey::generate(rsp_curve(cert)?)?;
+    let public = key.public_point();
     Ok((key, public))
 }
 

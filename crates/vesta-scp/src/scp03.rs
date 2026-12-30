@@ -22,7 +22,7 @@ pub fn cmac(key: &[u8], input: &[u8]) -> Result<[u8; 16]> {
     }
 }
 
-pub(crate) fn cbc(key: &[u8], encrypt: bool, iv: &[u8], data: &mut [u8]) -> Result<()> {
+pub fn cbc(key: &[u8], encrypt: bool, iv: &[u8], data: &mut [u8]) -> Result<()> {
     macro_rules! apply {
         ($aes:ty) => {{
             if encrypt {

@@ -101,15 +101,11 @@ fn exchange(host: &mut Host, tag: u16, body: &[u8]) -> Vec<u8> {
 }
 
 fn signature(key: &Path, input: &[u8]) -> Vec<u8> {
-    let key = PKey::private_key_from_pem(&fs::read(key).unwrap()).unwrap();
-    let proof = EcdsaSig::sign(&sha256(input), &key.ec_key().unwrap()).unwrap();
+    let key = PrivateKey::from_pem(&fs::read(key).unwrap()).unwrap();
     wrap(
         0x5f37,
-        &[
-            proof.r().to_vec_padded(32).unwrap(),
-            proof.s().to_vec_padded(32).unwrap(),
-        ]
-        .concat(),
+        &key.sign_prehash(&sha256(input), SignatureEncoding::Fixed)
+            .unwrap(),
     )
 }
 

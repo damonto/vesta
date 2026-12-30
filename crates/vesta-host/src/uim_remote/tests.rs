@@ -168,7 +168,7 @@ impl Peer {
             expected.extend((raw.len() as u32).to_be_bytes());
             expected.extend(offset);
             expected.extend(chunk);
-            let digest = openssl::sha::sha256(&[&store[..], &expected].concat());
+            let digest = crate::crypto::sha256(&[&store[..], &expected].concat());
             expected.extend(digest);
             expected.extend([0x90, 0]);
             assert_eq!(page, expected);

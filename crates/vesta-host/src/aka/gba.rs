@@ -2,12 +2,10 @@
 pub(crate) mod local;
 
 use super::{run_aka, Context, STORE};
-use crate::{
-    der::{next, wrap, Result},
-    identity::crypto,
-};
-use openssl::{hash::MessageDigest, pkey::PKey, sign::Signer};
+use crate::der::{next, wrap, Result};
+use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{params, Connection, OptionalExtension};
+use sha2::Sha256;
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
 
@@ -127,9 +125,9 @@ fn derive_key(key: &[u8; 32], first: &[u8], fields: &[&[u8]]) -> Result<Zeroizin
 }
 
 pub(super) fn hmac(key: &[u8], input: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    let key = crypto(PKey::hmac(key))?;
-    let mut signer = crypto(Signer::new(MessageDigest::sha256(), &key))?;
-    crypto(signer.sign_oneshot_to_vec(input)).map(Zeroizing::new)
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|_| Sw(0x6982))?;
+    mac.update(input);
+    Ok(Zeroizing::new(mac.finalize().into_bytes().to_vec()))
 }
 
 /// A UICC-resident HTTPS application uses Ks_int_NAF (TS 33.222 §5.4).

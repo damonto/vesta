@@ -2,7 +2,7 @@
 """Read the controlled-domain SSD registry over PC/SC with pySim's SCP03 client."""
 import argparse
 from hashlib import sha1, sha256, sha384, sha512
-import subprocess
+import fixture_crypto
 
 from dap_curves import CURVES
 import logging
@@ -62,15 +62,10 @@ def signed_load_block(algorithm, owner, block, signing_key=None):
         digest = sha512(cap).digest()
         signature = CMAC.new(bytes(range(32)), digest, ciphermod=AES).digest()
     elif algorithm in CURVES:
-        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
         curve = CURVES[algorithm]
         hash_fn = sha256 if curve.bits == 256 else sha384 if curve.bits == 384 else sha512
         digest = hash_fn(cap).digest()
-        der = subprocess.check_output(["openssl", "dgst", "-" + hash_fn().name,
-                                       "-sign", signing_key], input=digest)
-        width = (curve.bits + 7) // 8
-        r, s = decode_dss_signature(der)
-        signature = r.to_bytes(width, "big") + s.to_bytes(width, "big")
+        signature = fixture_crypto.run("dap-sign", signing_key, data=digest)
     elif algorithm in ("rsa1024", "rsa2048"):
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import padding

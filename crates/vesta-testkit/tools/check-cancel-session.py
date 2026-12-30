@@ -24,6 +24,7 @@ from sgp23_enterprise import check_enterprise_downloads
 from sgp23 import initialize, make_operational_package, profile_icon
 
 from lab_card import init_command
+import fixture_crypto
 
 TOOLS = Path(__file__).resolve().parent
 ADDRESS = 'testsmdpplus1.example.com'
@@ -82,16 +83,12 @@ def prepare_brainpool_card(directory, archive):
         leaf_key = directory / 'euicc-key.pem'
         leaf_key.write_bytes(fixture('Ov3', 'eUICC/SK_EUICC_SIG_BRP.pem'))
         for role, key, issuer, signer, subject, name in [
-            ('EUM', eum_key, 'ci.der', ca_key, '/O=RSP Test EUM/CN=Test EUM', 'eum.der'),
+            ('EUM', eum_key, 'ci.der', ca_key, 'CN=Test EUM,O=RSP Test EUM', 'eum.der'),
             ('eUICC', leaf_key, 'eum.der', eum_key,
-             '/O=RSP Test EUM/C=ES/serialNumber=89049032123451234512345678901235/CN=Test eUICC', 'euicc.der'),
+             'CN=Test eUICC,serialNumber=89049032123451234512345678901235,C=ES,O=RSP Test EUM', 'euicc.der'),
         ]:
-            ext = work / 'ext.cnf'
-            ext.write_bytes(fixture('Ov3', f'{role}/{role}-ext.cnf'))
-            csr = subprocess.check_output(['openssl', 'req', '-new', '-key', key, '-subj', subject])
-            subprocess.run(['openssl', 'x509', '-req', '-CA', directory / issuer, '-CAkey', signer,
-                            '-extfile', ext, '-days', '7', '-sha256', '-outform', 'DER',
-                            '-out', directory / name], input=csr, check=True)
+            fixture_crypto.issue(fixture('Ov3', f'{role}/CERT_{role.upper()}_SIG_BRP.der'), key, subject,
+                                 directory / issuer, signer, directory / name)
 
 
 def replacement_test_package(session, binding, upp, case):

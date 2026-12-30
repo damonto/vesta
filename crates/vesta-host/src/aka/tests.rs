@@ -53,7 +53,7 @@ fn req(rand: [u8; 16], autn: &[u8]) -> Vec<u8> {
 }
 fn temp(s: &str) -> PathBuf {
     let mut nonce = [0; 16];
-    openssl::rand::rand_bytes(&mut nonce).unwrap();
+    getrandom::fill(&mut nonce).unwrap();
     std::env::temp_dir().join(format!(
         "vesta-aka-{s}-{:032x}.db",
         u128::from_be_bytes(nonce)

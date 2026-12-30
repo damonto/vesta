@@ -1,5 +1,6 @@
 mod init;
 mod provision;
+mod release_signature;
 mod serve;
 
 use crate::{runtime::profile_image, Error};
@@ -34,6 +35,9 @@ enum Command {
         #[arg(value_name = "UNPROTECTED_PROFILE.der")]
         path: PathBuf,
     },
+    /// Sign or verify Linux simulator release manifests.
+    #[command(subcommand)]
+    ReleaseSignature(release_signature::Action),
     #[command(flatten)]
     Credentials(provision::Credentials),
     #[command(flatten)]
@@ -117,6 +121,7 @@ pub(crate) fn run() -> Result<(), Error> {
         Command::Serve(options) => options.run(),
         Command::Credentials(command) => command.run(),
         Command::Ara(command) => command.run(),
+        Command::ReleaseSignature(action) => action.run(),
         Command::Inspect { path } => {
             let profile = profile_image(&zeroize::Zeroizing::new(std::fs::read(path)?))?;
             let iccid: String = profile.iccid.iter().map(|b| format!("{b:02X}")).collect();

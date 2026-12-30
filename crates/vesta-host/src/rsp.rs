@@ -10,6 +10,7 @@ mod stage;
 pub(crate) use notifications::{management_notification, receipt_number_available};
 pub(crate) use rpm::save_metadata;
 
+use crate::crypto::{certificate::X509, ec::PrivateKey};
 #[cfg(test)]
 use crate::identity::Identity;
 use crate::{
@@ -18,7 +19,6 @@ use crate::{
     download::Download,
     identity::{CardSigner, Server},
 };
-use openssl::{ec::EcKey, pkey::Private};
 use stage::Package;
 use std::sync::Arc;
 use vesta_card::{CardProfile, DownloadTerminal, Result, Sw};
@@ -39,9 +39,9 @@ impl Authenticated {
 }
 
 struct PreparedDownload {
-    key: EcKey<Private>,
+    key: PrivateKey,
     public: Vec<u8>,
-    binding: openssl::x509::X509,
+    binding: X509,
 }
 
 #[derive(Default)]
@@ -52,7 +52,7 @@ pub(crate) struct Session {
     tx: Vec<u8>,
     server_address: Vec<u8>,
     card_sig: Vec<u8>,
-    device_change: Option<vesta_rsp::device_change::Prepared<EcKey<Private>>>,
+    device_change: Option<vesta_rsp::device_change::Prepared<PrivateKey>>,
     ephemeral: Option<PreparedDownload>,
     download: Option<Download<crate::scp::bsp::Bsp, Package>>,
 }

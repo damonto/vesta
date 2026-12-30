@@ -15,6 +15,7 @@ from pySim.esim.rsp import asn1_v3
 from pySim.utils import dec_iccid
 
 from lab_card import init_command
+import fixture_crypto
 
 TOOLS = Path(__file__).resolve().parent
 OLD_EID = '89049032123451234512345678901332'
@@ -31,29 +32,19 @@ def old_identity(lab, work):
             return archive.read(member)
 
         (work / 'issuer.pem').write_bytes(fixture('Ov3', 'EUM/SK_EUM_SIG_NIST.pem'))
-        extensions = fixture('O', 'EUM/EUM-ext.cnf').decode().splitlines()
-        extensions = [line for line in extensions if not line.startswith('nameConstraints=')]
-        extensions.extend(['nameConstraints=critical,permitted;dirName:ein,permitted;dirName:source',
-                           '[ein]', 'O=RSP Test EUM', f'serialNumber={OLD_EID[:8]}', '[source]',
-                           'O=RSP Test EUM', f'serialNumber={OLD_EID}'])
-        (work / 'issuer.cnf').write_text('\n'.join(extensions) + '\n')
+        issuer_template = fixture('O', 'EUM/CERT_EUM_SIG_NIST.der')
+        leaf_template = fixture('O', 'eUICC/CERT_EUICC_SIG_NIST.der')
         (work / 'ci.pem').write_bytes(fixture('O', 'CI/SK_CI_SIG_NIST.pem'))
-        (work / 'leaf.cnf').write_bytes(fixture('O', 'eUICC/eUICC-ext.cnf'))
     # Both v2 clients select the same CI. Issue a separate laboratory EUM
     # whose permitted directoryName subtree includes the source eUICC.
-    issuer = subprocess.run(['openssl', 'req', '-new', '-key', work / 'issuer.pem', '-subj',
-                             '/O=RSP Test EUM/CN=Transfer EUM'], check=True, capture_output=True)
-    subprocess.run(['openssl', 'x509', '-req', '-CA', identity / 'ci.der', '-CAkey', work / 'ci.pem',
-                    '-days', '7', '-sha256', '-extfile', work / 'issuer.cnf', '-outform', 'DER',
-                    '-out', identity / 'eum.der'], input=issuer.stdout, check=True)
+    fixture_crypto.issue(issuer_template, work / 'issuer.pem', 'CN=Transfer EUM,O=RSP Test EUM',
+                         identity / 'ci.der', work / 'ci.pem', identity / 'eum.der',
+                         '--permit', f'serialNumber={OLD_EID[:8]},O=RSP Test EUM',
+                         '--permit', f'serialNumber={OLD_EID},O=RSP Test EUM')
     key = identity / 'euicc-key.pem'
-    subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256',
-                    '-out', key], check=True)
-    csr = subprocess.run(['openssl', 'req', '-new', '-key', key, '-subj',
-                          f'/O=RSP Test EUM/serialNumber={OLD_EID}/CN=Old eUICC'], check=True, capture_output=True)
-    subprocess.run(['openssl', 'x509', '-req', '-CA', identity / 'eum.der', '-CAkey', work / 'issuer.pem',
-                    '-days', '7', '-sha256', '-extfile', work / 'leaf.cnf', '-outform', 'DER',
-                    '-out', identity / 'euicc.der'], input=csr.stdout, check=True)
+    fixture_crypto.ec_key(key)
+    fixture_crypto.issue(leaf_template, key, f'CN=Old eUICC,serialNumber={OLD_EID},O=RSP Test EUM',
+                         identity / 'eum.der', work / 'issuer.pem', identity / 'euicc.der')
     return identity
 
 

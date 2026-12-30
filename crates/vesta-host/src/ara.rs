@@ -189,12 +189,10 @@ fn policy_error(error: vesta_profile::Error) -> Sw {
     }
 }
 
-pub(super) fn refresh_tag(
-    previous: Option<[u8; 8]>,
-) -> Result<[u8; 8], openssl::error::ErrorStack> {
+pub(super) fn refresh_tag(previous: Option<[u8; 8]>) -> Result<[u8; 8], getrandom::Error> {
     loop {
         let mut next = [0; 8];
-        openssl::rand::rand_bytes(&mut next)?;
+        getrandom::fill(&mut next)?;
         if Some(next) != previous {
             return Ok(next);
         }

@@ -1,15 +1,10 @@
 //! PC3ch TLS 1.2 using the USIM's GBA_U bootstrap context (TS 33.222 §5.4.0.1).
 use super::NS;
-use crate::{
-    aka::gba,
-    backend::sql,
-    scp::scp81::{http::Decoder, Records},
-};
-use openssl::ssl::{ErrorCode, Ssl, SslContext, SslMethod, SslOptions, SslStream, SslVersion};
+use crate::{aka::gba, backend::sql, crypto::tls_psk::Transport, scp::scp81::http::Decoder};
 use roxmltree::{Document, ParsingOptions};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::io::Write;
 use vesta_card::{CardProfile, ProseResponse, ProseUpload, Result, Scp81Client, Sw};
+use vesta_scp::scp81::Tls;
 use zeroize::Zeroizing;
 
 const IDENTITY_PREFIX: &[u8] = b"3GPP-bootstrapping-uicc";
@@ -145,7 +140,7 @@ fn response(xml: &[u8], transaction: u8) -> Option<ProseResponse> {
 }
 
 struct Client {
-    stream: SslStream<Records>,
+    stream: Transport,
     request: Option<Vec<u8>>,
     response: Decoder,
     transaction: u8,
@@ -161,34 +156,8 @@ impl Client {
         transaction: u8,
         body: Vec<u8>,
     ) -> Result<Self> {
-        let err = |_| Sw(0x6581);
-        let mut context = SslContext::builder(SslMethod::tls_client()).map_err(err)?;
-        context
-            .set_min_proto_version(Some(SslVersion::TLS1_2))
-            .map_err(err)?;
-        context
-            .set_max_proto_version(Some(SslVersion::TLS1_2))
-            .map_err(err)?;
-        context.set_options(SslOptions::NO_RENEGOTIATION | SslOptions::NO_COMPRESSION);
-        context
-            .set_cipher_list("PSK-AES128-GCM-SHA256")
-            .map_err(err)?;
         let identity = [IDENTITY_PREFIX, b";", &btid].concat();
-        context.set_psk_client_callback(move |_, hint, id, secret| {
-            if !hint.is_some_and(|hint| hint.split(|b| *b == b';').any(|h| h == IDENTITY_PREFIX))
-                || id.len() <= identity.len()
-                || secret.len() < key.len()
-            {
-                return Ok(0);
-            }
-            id[..identity.len()].copy_from_slice(&identity);
-            id[identity.len()] = 0;
-            secret[..key.len()].copy_from_slice(&key);
-            Ok(key.len())
-        });
-        let mut ssl = Ssl::new(&context.build()).map_err(err)?;
-        ssl.set_hostname(host).map_err(err)?;
-        let stream = SslStream::new(ssl, Records::default()).map_err(err)?;
+        let stream = Transport::prose(&identity, &key, host, IDENTITY_PREFIX)?;
         let mut request = format!(
             "POST / HTTP/1.1\r\nHost: {host}\r\n\
              Content-Type: application/3gpp-prose-pc3ch+xml\r\nContent-Length: {}\r\n\r\n",
@@ -209,45 +178,33 @@ impl Client {
 
 impl Scp81Client for Client {
     fn receive(&mut self, bytes: &[u8]) -> Result<()> {
-        self.stream.get_mut().input.extend(bytes);
+        self.stream.input(bytes);
         if self.request.is_some() {
-            match self.stream.connect() {
-                Ok(()) => self
-                    .stream
-                    .write_all(&self.request.take().ok_or(Sw::CONDITIONS)?)
-                    .map_err(|_| Sw::DATA)?,
-                Err(e) if e.code() == ErrorCode::WANT_READ => return Ok(()),
-                Err(_) => return Err(Sw(0x6982)),
+            if !self.stream.handshake()? {
+                return Ok(());
             }
+            self.stream
+                .write(&self.request.take().ok_or(Sw::CONDITIONS)?)?;
         }
         let mut buf = [0; 4096];
-        loop {
-            match self.stream.ssl_read(&mut buf) {
-                Ok(0) => return Err(Sw::DATA),
-                Ok(n) => {
-                    if let Some(body) = self.response.prose_body(&buf[..n])? {
-                        self.outcome = response(&body, self.transaction);
-                        self.finished = true;
-                        let _ = self.stream.shutdown();
-                        return Ok(());
-                    }
-                }
-                Err(e) if e.code() == ErrorCode::WANT_READ => return Ok(()),
-                Err(_) => return Err(Sw::DATA),
+        while let Some(count) = self.stream.read(&mut buf)? {
+            if count == 0 {
+                return Err(Sw::DATA);
+            }
+            if let Some(body) = self.response.prose_body(&buf[..count])? {
+                self.outcome = response(&body, self.transaction);
+                self.finished = true;
+                let _ = self.stream.close();
+                break;
             }
         }
+        Ok(())
     }
     fn output(&self) -> &[u8] {
-        let io = self.stream.get_ref();
-        &io.output[io.sent..]
+        self.stream.output()
     }
     fn sent(&mut self, count: usize) {
-        let io = self.stream.get_mut();
-        io.sent += count;
-        if io.sent == io.output.len() {
-            io.sent = 0;
-            io.output.clear();
-        }
+        self.stream.sent(count)
     }
     fn finished(&self) -> bool {
         self.finished

@@ -1,14 +1,13 @@
 //! Card credentials selected by the CI identifier and the legacy or v3 signing list.
 use super::card_chain::CardIssuers;
 use super::token::TokenKey;
-use super::{credential_directories, crypto, verify, SigningChain, TokenConfig};
-use crate::{der, Error};
-use openssl::{
-    ecdsa::EcdsaSig,
-    pkey::{PKey, Private},
-    sha::sha256,
-    x509::X509,
+use super::{credential_directories, verify, SigningChain, TokenConfig};
+use crate::crypto::{
+    certificate::X509,
+    ec::{PrivateKey, SignatureEncoding},
+    sha256,
 };
+use crate::{der, Error};
 use std::{fs, path::Path, sync::Arc};
 use vesta_platform::CryptoProvider;
 use zeroize::Zeroizing;
@@ -20,7 +19,7 @@ pub(crate) struct SignerId {
 }
 
 enum SigningKey {
-    Pem(PKey<Private>),
+    Pem(PrivateKey),
     Token(TokenKey),
 }
 
@@ -39,15 +38,7 @@ impl CryptoProvider for SigningKey {
         let digest = sha256(input);
         let signature = match self {
             SigningKey::Token(key) => key.sign(&digest),
-            SigningKey::Pem(key) => {
-                let key = crypto(key.ec_key())?;
-                let sig = crypto(EcdsaSig::sign(&digest, &key))?;
-                Ok([
-                    crypto(sig.r().to_vec_padded(32))?,
-                    crypto(sig.s().to_vec_padded(32))?,
-                ]
-                .concat())
-            }
+            SigningKey::Pem(key) => key.sign_prehash(&digest, SignatureEncoding::Fixed),
         }?;
         signature.try_into().map_err(|_| vesta_card::Sw(0x6581))
     }
@@ -63,15 +54,16 @@ impl CardSigner {
         let ci = root
             .subject_key_id()
             .ok_or("missing signing CI key identifier")?
-            .as_slice()
             .try_into()?;
         let key = match token {
             Some(key) => SigningKey::Token(key),
             None => {
-                let key = PKey::private_key_from_pem(&Zeroizing::new(fs::read(
-                    dir.join("euicc-key.pem"),
-                )?))?;
-                if !key.public_eq(euicc.public_key()?.as_ref()) {
+                let key =
+                    PrivateKey::from_pem(&Zeroizing::new(fs::read(dir.join("euicc-key.pem"))?))?;
+                if !key.matches(
+                    euicc.curve().map_err(|_| "invalid eUICC curve")?,
+                    euicc.point().map_err(|_| "invalid eUICC point")?,
+                ) {
                     return Err("eUICC key mismatch".into());
                 }
                 SigningKey::Pem(key)
@@ -87,7 +79,7 @@ impl CardSigner {
         };
         if matches!(signer.key, SigningKey::Token(_)) {
             let mut challenge = [0; 32];
-            openssl::rand::rand_bytes(&mut challenge)?;
+            getrandom::fill(&mut challenge)?;
             let proof = signer
                 .key
                 .sign(&challenge)
@@ -137,11 +129,7 @@ impl CardSigners {
                 if existing.id() == signer.id() {
                     return Err("duplicate CI identifier in card signing list".into());
                 }
-                if !existing
-                    .root
-                    .public_key()?
-                    .public_eq(signer.root.public_key()?.as_ref())
-                {
+                if existing.root.spki() != signer.root.spki() {
                     return Err("distinct signing CI keys have the same identifier".into());
                 }
             }

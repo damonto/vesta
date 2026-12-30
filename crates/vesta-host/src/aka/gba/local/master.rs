@@ -3,7 +3,6 @@
 use super::{hmac, Identifier, STORE};
 use crate::der::{end, next, single, take, wrap, Result};
 use crate::storage::schema::execute_one;
-use openssl::{memcmp, rand::rand_bytes};
 use rusqlite::{params, Connection, OptionalExtension};
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
@@ -176,7 +175,7 @@ fn establish(
         return Err(EXPIRED);
     }
     let mut id = [0u8; 16];
-    crate::identity::crypto(rand_bytes(&mut id))?;
+    crate::identity::crypto(getrandom::fill(&mut id))?;
     execute_one(
         db,
         "INSERT INTO gba_master_sa(id,parent,endpoint,connections) VALUES(?,?,?,?)",
@@ -211,7 +210,7 @@ fn terminate(db: &Connection, iccid: &[u8; 10], aid: &[u8], mut fields: &[u8]) -
         .map_err(|_| STORE)?;
     if let Some(key) = key {
         let master = hmac(key.as_slice(), id)?;
-        if !memcmp::eq(&hmac(&master, id)?[..16], mac) {
+        if !crate::crypto::equal(&hmac(&master, id)?[..16], mac) {
             return Err(Sw(0x9862));
         }
         execute_one(db, "DELETE FROM gba_master_sa WHERE id=?", [id]).map_err(|_| STORE)?;

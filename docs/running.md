@@ -12,7 +12,7 @@ Choose the archive from [GitHub Releases](https://github.com/damonto/vesta/relea
 | Windows x64 | `x86_64-pc-windows-msvc` | `.zip` |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
 
-The Windows and macOS release builds include OpenSSL. On Linux, install compatible glibc, GCC runtime and OpenSSL libraries. Check the archive’s `BUILD-INFO.txt` for the build environment and dependencies. Token-backed signing additionally requires your PKCS#11 provider.
+Vesta uses RustCrypto for software cryptography on all release targets. On Linux, install compatible glibc and GCC runtime libraries. Check the archive’s `BUILD-INFO.txt` for the build environment and dependencies. Token-backed signing additionally requires your PKCS#11 provider.
 
 Download an archive and `SHA256SUMS` from the same Release. For example, for version `v0.1.0`, x86_64 and RSP v2:
 
@@ -38,7 +38,7 @@ Each archive contains the executable, `README.md`, `LICENSE` and `BUILD-INFO.txt
 
 ## Build from source
 
-For Windows or macOS, see [native desktop builds](development/releases.md#build-a-desktop-release-locally). For cross builds, follow the [Linux cross-compilation guide](development/releases.md#cross-compile-from-linux). For a native Linux build, start in the repository root and build with Rust and Cargo, a C compiler, pkg-config and the OpenSSL development libraries.
+For Windows or macOS, see [native desktop builds](development/releases.md#build-a-desktop-release-locally). For cross builds, follow the [Linux cross-compilation guide](development/releases.md#cross-compile-from-linux). A native Linux build requires Rust, Cargo and a C compiler for bundled SQLite. Run the build from the repository root.
 
 ```sh
 cargo build --locked --workspace
@@ -62,7 +62,7 @@ To try a download, create a card whose EID matches the test certificate and star
 
 ## Debug logging
 
-By default, `serve` reports the listening address and reader connections on stderr. Add `--debug` to capture protocol traffic, database operations and Java Card execution. Debug logs are unredacted: they can contain PINs, profile contents and the ephemeral private key and certificates used for download replay. Keep the log private. [Download diagnostics and replay](design/profile-download.md#replay-local-profiles-offline)
+By default, `serve` reports the listening address and reader connections on stderr. Add `--debug` to capture protocol traffic, database operations and Java Card execution. The `PrepareDownload replay` entry includes the session's PKCS#8 private key in `ephemeral-key.pem` and its public key in `ephemeral-otpk.bin`. Debug logs can also contain PINs, profile contents and certificates. Keep the log private. [Download diagnostics and replay](design/profile-download.md#replay-local-profiles-offline)
 
 Save a trace to `vesta.log`:
 

@@ -249,7 +249,7 @@ fn deliver_native(
                 };
                 let mut nonce = [0; 4];
                 if push.operation == 2 {
-                    openssl::rand::rand_bytes(&mut nonce).map_err(|_| Sw(0x6581))?;
+                    getrandom::fill(&mut nonce).map_err(|_| Sw(0x6581))?;
                 }
                 if let Err(sw) =
                     card.start_ota_push(tar, push.operation, push.fields, nonce, callback)

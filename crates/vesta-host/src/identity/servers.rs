@@ -6,8 +6,8 @@ use super::{
     credential_directories, crypto, issued_by, key_id, optional_cert,
     AuthenticationCertificateError, Identity,
 };
+use crate::crypto::certificate::X509;
 use crate::{der, Error};
-use openssl::x509::X509;
 use std::{fs, io, path::Path, sync::Arc};
 use vesta_card::{Addresses, Sw};
 
@@ -285,10 +285,7 @@ impl Servers {
 
     fn add_root(&mut self, root: &X509) -> Result<(), Error> {
         if let Some(existing) = self.roots.iter().find(|r| key_id(r) == key_id(root)) {
-            if !existing
-                .public_key()?
-                .public_eq(root.public_key()?.as_ref())
-            {
+            if existing.spki() != root.spki() {
                 return Err("distinct server root keys have the same CI identifier".into());
             }
         } else {

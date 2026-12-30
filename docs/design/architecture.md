@@ -24,6 +24,12 @@ The host's [vpcd adapter](../../crates/vesta-host/src/vpcd.rs) connects outward 
 3. The installed Profile supplies the file system, security domains, network applications and applets. The installer interprets Profile Elements in package order and validates CAP components before linking executable packages. [Profile implementation](../../crates/vesta-profile/src/)
 4. Operations requiring credentials, randomness or persistent writes call the appropriate `CardBackend` interface. The host serializes commands for a card and commits related changes in one SQLite transaction. The response ends with a two-byte APDU status word. USB errors, CCID errors and RSP procedure results have separate representations. [Backend interfaces](../../crates/vesta-card/src/backend.rs)
 
+## Software cryptography
+
+The host uses RustCrypto for symmetric cryptography, RSA, ECDSA, and the NIST and Brainpool curves. For Brainpool P512r1 and P512t1, Vesta supplies the RFC 5639 domain parameters to RustCrypto's field and point arithmetic. X25519 uses Dalek. SGP.22 certificate and CRL checks use RustCrypto's X.509 and DER types. [Named curves](../../crates/vesta-host/src/ec.rs) · [Brainpool parameters](../../crates/vesta-host/src/ec/brainpool512.rs) · [Certificate paths](../../crates/vesta-host/src/identity/path.rs)
+
+Vesta implements the external-PSK TLS client used by SCP81 and ProSe. SCP81 negotiates TLS 1.2 with AES-128-CBC or TLS 1.3 with AES-128-GCM or AES-128-CCM. ProSe uses TLS 1.2 with AES-128-GCM and checks the GBA identity hint. The regression tests replay authenticated records from an independent server. [TLS client](../../crates/vesta-host/src/crypto/tls_psk.rs) · [Interoperability fixtures](../../crates/vesta-testkit/fixtures/tls-psk/README.md)
+
 ## eSIM ports and Profile assignment
 
 A single-port card is the default. MEP-B supports multiple Profile ports. MEP-A1 lets the LPA choose the Profile port and MEP-A2 lets the card allocate it. The A modes reserve port 0 for management. Ports share the EID, Profile directory and notification queue. Each port tracks its own logical channels, pending REFRESH, termination state and the operational ICCID displaced by a test Profile.

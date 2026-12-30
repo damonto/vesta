@@ -1,61 +1,70 @@
 //! SGP.22 §§4.6 and 5.7.13, CRL stapling and the shared lower time reference.
+use crate::crypto::certificate::X509;
 use crate::der::next;
-use openssl::{
-    asn1::{Asn1Time, Asn1TimeRef},
-    x509::{CrlStatus, X509Crl, X509},
+use pkcs8::{
+    der::{Decode, Encode},
+    AssociatedOid,
 };
 use rusqlite::Connection;
-use std::cmp::Ordering;
 pub(crate) use vesta_rsp::crl::cert_points;
 use vesta_rsp::crl::*;
+use x509_cert::{
+    crl::CertificateList,
+    ext::pkix::{BasicConstraints, CrlDistributionPoints, KeyUsage},
+    time::Time,
+};
 
 pub const CLOCK_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS rsp_clock(slot INTEGER PRIMARY KEY CHECK(slot=1), lower_time INTEGER NOT NULL);
     INSERT OR IGNORE INTO rsp_clock VALUES(1,unixepoch());";
 
-fn seconds(time: &Asn1TimeRef) -> Check<i64> {
-    let epoch = Asn1Time::from_unix(0).map_err(|_| Failure::Time)?;
-    let delta = epoch.diff(time).map_err(|_| Failure::Time)?;
-    Ok(i64::from(delta.days) * 86400 + i64::from(delta.secs))
+fn seconds(time: Time) -> Check<i64> {
+    time.to_unix_duration()
+        .as_secs()
+        .try_into()
+        .map_err(|_| Failure::Time)
 }
 
 fn verify(issuer: &X509, cert: &X509, mut list: &[u8]) -> Check<Checked> {
-    let key = issuer.public_key().map_err(|_| Failure::Signature)?;
-    let key_id = issuer
-        .subject_key_id()
-        .ok_or(Failure::Signature)?
-        .as_slice();
-    if cert
-        .authority_key_id()
-        .is_none_or(|id| id.as_slice() != key_id)
-    {
+    let key_id = issuer.subject_key_id().ok_or(Failure::Signature)?;
+    if cert.authority_key_id() != Some(key_id) {
         return Err(Failure::Signature);
     }
-    let points_der = crate::identity::optional_extension(cert, &[0x55, 0x1d, 31])?;
-    let points = points_der.as_deref().map(cert_points).transpose()?;
-    let constraints = crate::identity::optional_extension(cert, &[0x55, 0x1d, 19])?;
-    let is_ca = if let Some(constraints) = constraints.as_deref() {
-        inner(constraints, 0x30)?.starts_with(&[1, 1, 0xff])
-    } else {
-        false
-    };
+    let points = cert
+        .extension(CrlDistributionPoints::OID)
+        .map(|ext| cert_points(ext.extn_value.as_bytes()))
+        .transpose()?;
+    let is_ca = cert
+        .tbs()
+        .get_extension::<BasicConstraints>()
+        .map_err(|_| Failure::Configuration)?
+        .is_some_and(|(_, constraints)| constraints.ca);
     let mut covered = points.is_none();
     let mut revoked = false;
     let mut invalid_configuration = false;
     let mut latest = i64::MIN;
-    let mut earliest_end = seconds(cert.not_after())?.min(seconds(issuer.not_after())?);
+    let validity = cert.tbs().validity();
+    let issuer_validity = issuer.tbs().validity();
+    let mut earliest_end = seconds(validity.not_after)?.min(seconds(issuer_validity.not_after)?);
     while !list.is_empty() {
         let raw = next(&mut list, 0x30)?.raw;
-        let crl = X509Crl::from_der(raw).map_err(|_| Failure::Configuration)?;
-        if crl.issuer_name().try_cmp(issuer.subject_name()).ok() != Some(Ordering::Equal)
-            || !crl.verify(&key).unwrap_or(false)
-        {
+        let crl = CertificateList::<x509_cert::certificate::Rfc5280>::from_der(raw)
+            .map_err(|_| Failure::Configuration)?;
+        let tbs = &crl.tbs_cert_list;
+        if &tbs.issuer != issuer.tbs().subject() || tbs.signature != crl.signature_algorithm {
             return Err(Failure::Signature);
         }
+        issuer
+            .verify_signed(
+                &crl.signature_algorithm,
+                &tbs.to_der().map_err(|_| Failure::Configuration)?,
+                crl.signature.as_bytes().ok_or(Failure::Signature)?,
+            )
+            .map_err(|_| Failure::Signature)?;
         let (entries, extensions) = lists(raw)?;
         signing_key(extensions, key_id)?;
-        latest = latest.max(seconds(crl.last_update())?);
-        earliest_end = earliest_end.min(seconds(crl.next_update().ok_or(Failure::Time)?)?);
+        latest = latest.max(seconds(tbs.this_update)?);
+        earliest_end = earliest_end.min(seconds(tbs.next_update.ok_or(Failure::Time)?)?);
         let Ok(scope) = check_entries(entries).and_then(|()| check_scope(extensions)) else {
             invalid_configuration = true;
             continue;
@@ -66,18 +75,19 @@ fn verify(issuer: &X509, cert: &X509, mut list: &[u8]) -> Check<Checked> {
         {
             covered = true;
             invalid_configuration |= scope.ca.is_some_and(|ca| ca != is_ca);
-            revoked |= !matches!(
-                crl.get_by_serial(cert.serial_number()),
-                CrlStatus::NotRevoked
-            );
+            revoked |= tbs
+                .revoked_certificates
+                .iter()
+                .flatten()
+                .any(|entry| &entry.serial_number == cert.tbs().serial_number());
         }
     }
-    let ku = crate::identity::optional_extension(issuer, &[0x55, 0x1d, 15])?
+    let (_, usage) = issuer
+        .tbs()
+        .get_extension::<KeyUsage>()
+        .map_err(|_| Failure::Configuration)?
         .ok_or(Failure::Configuration)?;
-    let usage = inner(&ku, 3)?;
-    let status = if invalid_configuration
-        || (latest != i64::MIN && !usage.get(1).is_some_and(|bits| bits & 2 != 0))
-    {
+    let status = if invalid_configuration || (latest != i64::MIN && !usage.crl_sign()) {
         Err(Failure::Configuration)
     } else if !covered {
         Err(Failure::Missing)
@@ -89,7 +99,7 @@ fn verify(issuer: &X509, cert: &X509, mut list: &[u8]) -> Check<Checked> {
     Ok(Checked {
         latest,
         earliest_end,
-        cert_start: seconds(cert.not_before())?.max(seconds(issuer.not_before())?),
+        cert_start: seconds(validity.not_before)?.max(seconds(issuer_validity.not_before)?),
         status,
     })
 }
@@ -105,7 +115,7 @@ fn verify_path(issuers: &[&X509], leaf: &X509, mut list: &[u8]) -> Check<Checked
             .iter()
             .position(|cert| {
                 cert.subject_key_id()
-                    .is_some_and(|id| signing_key(extensions, id.as_slice()).is_ok())
+                    .is_some_and(|id| signing_key(extensions, id).is_ok())
             })
             .ok_or(Failure::Signature)?;
         groups[index].extend_from_slice(raw);

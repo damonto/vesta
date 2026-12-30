@@ -14,6 +14,7 @@ import tempfile
 from pySim.esim.rsp import asn1_v3
 
 from lab_card import init_command
+import fixture_crypto
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[2]
@@ -25,11 +26,10 @@ SELECT = runpy.run_path(str(TOOLS / 'check-rpm.py'))['select_isdr']
 
 def exercise(image, work):
     store = work / 'store'
-    key, public = work / 'key.pem', work / 'eum.pem'
-    subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt',
-                    'ec_paramgen_curve:P-256', '-out', key], check=True)
-    subprocess.run(['openssl', 'pkey', '-in', key, '-pubout', '-out', public], check=True)
-    manager = [sys.executable, MANAGER, store]
+    key = work / 'eum-key.pem'
+    public = work / 'eum.pem'
+    public.write_bytes(fixture_crypto.run('ec-key', 0, key, '--public-pem'))
+    manager = [sys.executable, MANAGER, '--verifier', image, store]
     subprocess.run([*manager, 'init', public], check=True)
     db = work / 'card.db'
     subprocess.run(init_command(image, db, LINUX['EID']), check=True)
@@ -48,8 +48,9 @@ def exercise(image, work):
                     databaseFormat=schema, eum='Test EUM', serviceImpact='unavailableDuringRestart',
                     rebootRequired=True, sha256=digest)
         (package / 'release.json').write_text(json.dumps(info))
-        subprocess.run(['openssl', 'dgst', '-sha256', '-sign', key, '-out',
-                        package / 'release.sig', package / 'release.json'], check=True)
+        manifest = (package / 'release.json').read_bytes()
+        (package / 'release.sig').write_bytes(subprocess.check_output(
+            [image, 'release-signature', 'sign', key], input=manifest))
 
     def apply(ok):
         result = subprocess.run([*manager, 'apply', package], capture_output=True)

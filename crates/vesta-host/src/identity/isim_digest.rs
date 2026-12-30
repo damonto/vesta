@@ -1,10 +1,9 @@
 //! Issuer-provisioned ISIM HTTP Digest for TS 31.103 §7.1.2.2.
 //! The APDU has no request line or nonce count. This provider handles the
 //! initial MD5-sess request for a fixed method and URI with qop=auth.
-use super::crypto;
 use crate::cli::{parse_hex_octets, parse_iccid};
 use crate::Error;
-use openssl::hash::{Hasher, MessageDigest};
+use md5::{Digest, Md5};
 use std::{fs, io::ErrorKind, path::Path};
 use vesta_card::{IsimDigestResponse, Sw};
 use zeroize::Zeroizing;
@@ -20,14 +19,14 @@ struct Credential {
 pub(crate) struct Credentials(Vec<Credential>);
 
 fn md5(fields: &[&[u8]]) -> Result<Vec<u8>, Sw> {
-    let mut hash = crypto(Hasher::new(MessageDigest::md5()))?;
+    let mut hash = Md5::new();
     for (index, field) in fields.iter().enumerate() {
         if index != 0 {
-            crypto(hash.update(b":"))?;
+            hash.update(b":");
         }
-        crypto(hash.update(field))?;
+        hash.update(field);
     }
-    Ok(crypto(hash.finish())?.to_vec())
+    Ok(hash.finalize().to_vec())
 }
 
 fn hexadecimal(bytes: &[u8]) -> [u8; 32] {

@@ -5,7 +5,6 @@ use crate::{
     identity::crypto,
     storage::schema::execute_one,
 };
-use openssl::{memcmp, rand::rand_bytes};
 use rusqlite::{params, Connection, OptionalExtension};
 use vesta_card::{CardProfile, EstablishedConnection, GbaConnection, Sw};
 use zeroize::Zeroizing;
@@ -84,8 +83,8 @@ pub(crate) fn begin(
     }
     let mut id = [0u8; 16];
     let mut nonce = [0u8; 16];
-    crypto(rand_bytes(&mut id))?;
-    crypto(rand_bytes(&mut nonce))?;
+    crypto(getrandom::fill(&mut id))?;
+    crypto(getrandom::fill(&mut nonce))?;
     let master = hmac(psk.as_slice(), &master_id)?;
     // §11 Kexp: 128 bits for K_MAC, then 336 bits for the traffic keys.
     let seed = [nonce, terminal_nonce].concat();
@@ -159,14 +158,14 @@ impl GbaConnection for Session {
         ]
         .concat();
         if algorithms != self.protection.algorithms()
-            || !memcmp::eq(&hmac(self.handshake.as_slice(), &message)?[..16], proof)
+            || !crate::crypto::equal(&hmac(self.handshake.as_slice(), &message)?[..16], proof)
         {
             return Err(Sw(0x9862));
         }
         Ok(())
     }
     fn terminate(&self, proof: &[u8]) -> Result<()> {
-        if !memcmp::eq(&hmac(self.handshake.as_slice(), &self.id)?[..16], proof) {
+        if !crate::crypto::equal(&hmac(self.handshake.as_slice(), &self.id)?[..16], proof) {
             return Err(Sw(0x9862));
         }
         Ok(())

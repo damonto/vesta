@@ -1,5 +1,6 @@
 //! Common authentication with SGP.26 credentials and a version 3 ServerSigned1.
 mod multiple_servers;
+mod replay_log;
 use super::*;
 use crate::cli::parse_eid;
 use crate::identity::Identity;
@@ -9,14 +10,18 @@ use rusqlite::Connection;
 use vesta_card::Card;
 use vesta_ccid::ReaderCard;
 
+use crate::crypto::{
+    certificate::X509,
+    ec::{PrivateKey, SignatureEncoding},
+    sha256,
+};
 use crate::der::{end, next, wrap};
-use openssl::{ecdsa::EcdsaSig, pkey::PKey, sha::sha256};
 use vesta_card::RspBackend;
 
 #[test]
 #[ignore = "prepare the SGP.26 laboratory with prepare-lab.py and set VESTA_TEST_LAB"]
 fn signed_v3_context_and_replay() {
-    exercise_signed_session(Peer::Dp, 0, None, None);
+    exercise_signed_session(Peer::V3Dp, 0, None, None);
 }
 
 #[test]
@@ -92,11 +97,10 @@ fn check_configured_roots(scenario: &str, primary: &str, v3: bool, verification_
     let lab = std::path::PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let dir = lab.join(scenario).join("identity");
     let key_id = |name: &str| {
-        openssl::x509::X509::from_der(&std::fs::read(dir.join(name)).unwrap())
+        X509::from_der(&std::fs::read(dir.join(name)).unwrap())
             .unwrap()
             .subject_key_id()
             .unwrap()
-            .as_slice()
             .to_vec()
     };
     let signing = key_id("ci.der");
@@ -168,6 +172,7 @@ fn check_configured_roots(scenario: &str, primary: &str, v3: bool, verification_
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Peer {
     Dp,
+    V3Dp,
     Ds,
     BrainpoolDp,
     Ov3Dp,
@@ -182,7 +187,7 @@ fn exercise_signed_session(
     stapling: Option<(bool, Option<&[u8]>, u8)>,
 ) {
     let discovery = matches!(peer, Peer::Ds | Peer::IndependentDs);
-    let separate_roots = !matches!(peer, Peer::Dp | Peer::Ds);
+    let separate_roots = !matches!(peer, Peer::Dp | Peer::V3Dp | Peer::Ds);
     let mut lab = std::path::PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     match peer {
         Peer::Ov3Dp => lab.push("ov3-card"),
@@ -208,7 +213,7 @@ fn exercise_signed_session(
         key_path
     }))
     .unwrap();
-    let dp = PKey::private_key_from_pem(&key).unwrap().ec_key().unwrap();
+    let dp = PrivateKey::from_pem(&key).unwrap();
 
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(crl::CLOCK_SCHEMA).unwrap();
@@ -276,7 +281,7 @@ fn exercise_signed_session(
     let v3_request = vesta_card::RSP_V3
         || stapling.is_some()
         || id.signers.primary().id().v3
-        || (peer == Peer::Dp && malformed.is_none());
+        || peer == Peer::V3Dp;
     let cancel_reason = if vesta_card::RSP_V3 { 25 } else { 0 };
     let device = if !v3_request {
         wrap(
@@ -335,12 +340,9 @@ fn exercise_signed_session(
                 ]
                 .concat(),
             );
-            let signature = EcdsaSig::sign(&sha256(&signed), &dp).unwrap();
-            let signature = [
-                signature.r().to_vec_padded(32).unwrap(),
-                signature.s().to_vec_padded(32).unwrap(),
-            ]
-            .concat();
+            let signature = dp
+                .sign_prehash(&sha256(&signed), SignatureEncoding::Fixed)
+                .unwrap();
             wrap(
                 0xbf38,
                 &[
@@ -354,16 +356,10 @@ fn exercise_signed_session(
                 .concat(),
             )
         };
-    let signing_id = id
-        .signers
-        .primary()
-        .root
-        .subject_key_id()
-        .unwrap()
-        .as_slice();
+    let signing_id = id.signers.primary().root.subject_key_id().unwrap();
     let primary = id.servers.primary();
     let binding = primary.binding().unwrap();
-    let verification_id = primary.root().subject_key_id().unwrap().as_slice();
+    let verification_id = primary.root().subject_key_id().unwrap();
     if v3_request && !vesta_card::RSP_V3 {
         let req = request_with_keys(&mut backend, Some(signing_id), None);
         assert_eq!(backend.exchange(&req), Err(vesta_card::Sw::DATA));
@@ -468,12 +464,12 @@ fn exercise_signed_session(
             tx.clone()
         };
         let signed2 = wrap(0x30, &[tx2, wrap(0xa0, &wrap(0xa1, &[]))].concat());
-        let proof = EcdsaSig::sign(&sha256(&[signed2.as_slice(), sig.raw].concat()), &dp).unwrap();
-        let mut raw = [
-            proof.r().to_vec_padded(32).unwrap(),
-            proof.s().to_vec_padded(32).unwrap(),
-        ]
-        .concat();
+        let mut raw = dp
+            .sign_prehash(
+                &sha256(&[signed2.as_slice(), sig.raw].concat()),
+                SignatureEncoding::Fixed,
+            )
+            .unwrap();
         if expected == 2 {
             raw[0] ^= 1;
         }
@@ -513,20 +509,14 @@ fn exercise_signed_session(
             "smdpp-data/certs/DPpb/SK_S_SM_DPpb_ECDSA_NIST.pem"
         }))
         .unwrap();
-        let binding_key = PKey::private_key_from_pem(&key).unwrap().ec_key().unwrap();
-        let proof = EcdsaSig::sign(
-            &sha256(&[signed2.as_slice(), sig.raw].concat()),
-            &binding_key,
-        )
-        .unwrap();
-        let signature2 = wrap(
-            0x5f37,
-            &[
-                proof.r().to_vec_padded(32).unwrap(),
-                proof.s().to_vec_padded(32).unwrap(),
-            ]
-            .concat(),
-        );
+        let binding_key = PrivateKey::from_pem(&key).unwrap();
+        let proof = binding_key
+            .sign_prehash(
+                &sha256(&[signed2.as_slice(), sig.raw].concat()),
+                SignatureEncoding::Fixed,
+            )
+            .unwrap();
+        let signature2 = wrap(0x5f37, &proof);
         let hash_cc = wrap(4, &[0x42; 32]);
         let prepare = wrap(
             0xbf21,

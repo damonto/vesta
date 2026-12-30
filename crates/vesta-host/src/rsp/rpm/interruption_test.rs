@@ -1,9 +1,12 @@
 use super::*;
 use crate::cli::parse_eid;
+use crate::crypto::{
+    ec::{PrivateKey, SignatureEncoding},
+    sha256,
+};
 use crate::rsp::Authenticated;
 use crate::runtime::personalisation::personalise;
 use crate::runtime::Host;
-use openssl::{ecdsa::EcdsaSig, pkey::PKey, sha::sha256};
 use std::{fs, path::PathBuf, process};
 use vesta_ccid::ReaderCard;
 
@@ -100,15 +103,14 @@ fn power_loss_exposes_only_the_signed_interruption() {
     let package = [update(b"first"), update(b"second")].concat();
     let signed = wrap(0x30, &[wrap(0x80, TX), wrap(0xa1, &package)].concat());
     let key = fs::read(lab.join("smdpp-data/certs/DPauth/SK_S_SM_DPauth_ECDSA_NIST.pem")).unwrap();
-    let dp = PKey::private_key_from_pem(&key).unwrap().ec_key().unwrap();
-    let proof = EcdsaSig::sign(&sha256(&[signed.as_slice(), &card_sig].concat()), &dp).unwrap();
+    let dp = PrivateKey::from_pem(&key).unwrap();
     let proof = wrap(
         0x5f37,
-        &[
-            proof.r().to_vec_padded(32).unwrap(),
-            proof.s().to_vec_padded(32).unwrap(),
-        ]
-        .concat(),
+        &dp.sign_prehash(
+            &sha256(&[signed.as_slice(), &card_sig].concat()),
+            SignatureEncoding::Fixed,
+        )
+        .unwrap(),
     );
     fs::write(
         path.with_extension("request"),

@@ -11,25 +11,24 @@ import tempfile
 from zipfile import ZipFile
 
 from lab_card import init_command
+import fixture_crypto
 
 TOOLS = Path(__file__).resolve().parent
 
 
 def rotate(certificates, role, work, fixtures):
     entity = 'SM-DS' if role == 'DSauth' else 'SM-DP+'
-    path = f'{entity}/SM_{role}/SM_{role}-ext.cnf'
-    config = work / f'{role}.cnf'
-    config.write_bytes(fixtures(path))
-    request = work / f'{role}.csr'
+    template = fixtures(f'{entity}/SM_{role}/CERT_S_SM_{role}_VARO_SIG_NIST.der')
     folder = certificates / role
     folder.mkdir(exist_ok=True)
     key = folder / f'SK_S_SM_{role}_ECDSA_NIST.pem'
     cert = folder / f'CERT_S_SM_{role}_ECDSA_NIST.der'
-    subprocess.run(['openssl', 'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-                    '-nodes', '-keyout', key, '-out', request, '-subj', f'/O=RSP Test/CN=Rotated {role}'], check=True)
-    subprocess.run(['openssl', 'x509', '-req', '-in', request, '-CA', certificates / 'CertificateIssuer/test.der',
-                    '-CAkey', work / 'ci.pem', '-extfile', config, '-extensions', 'extend', '-days', '30',
-                    '-sha256', '-outform', 'DER', '-out', cert], check=True)
+    fixture_crypto.ec_key(key)
+    args = (template, key, f'CN=Rotated {role},O=RSP Test', certificates / 'CertificateIssuer/test.der',
+            work / 'ci.pem')
+    fixture_crypto.issue(*args, cert, '--days', 30)
+    if role == 'DPauth':
+        fixture_crypto.issue(*args, work / 'expired.der', '--expired')
 
 
 def verify_client(work, address, phase):
@@ -158,11 +157,6 @@ def main():
                     for role in ('auth', 'pb'):
                         (work / f'other-{role}.der').write_bytes(fixture(
                             f'SM-DP+/SM_DP{role}/CERT_S_SM_DP2{role}_VARO_SIG_NIST.der'))
-                    subprocess.run(['openssl', 'x509', '-req', '-in', work / 'DPauth.csr', '-CA',
-                                    certs / 'CertificateIssuer/test.der', '-CAkey', work / 'ci.pem',
-                                    '-extfile', work / 'DPauth.cnf', '-extensions', 'extend', 
-                                    '-not_before', '20200101000000Z', '-not_after', '20200102000000Z',
-                                    '-outform', 'DER', '-out', work / 'expired.der'], check=True)
             _, matching_id, iccid = checks['ORDERS'][order]
             expected.add(iccid)
             args.peer_log = work / f'{phase}.log'

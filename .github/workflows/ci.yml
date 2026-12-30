@@ -88,11 +88,9 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
-            features: --features vesta-host/vendored-openssl
           - runner: macos-latest
             target: aarch64-apple-darwin
             deployment_target: '11.0'
-            features: --features vesta-host/vendored-openssl
         edition:
           - name: rsp-v2
             args: ''
@@ -118,19 +116,11 @@ jobs:
           source /etc/os-release
           echo "image=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y build-essential pkg-config libssl-dev unzip binutils
+          sudo apt-get install --no-install-recommends -y build-essential unzip binutils
       - name: Configure Windows dependencies
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $perl = Get-Command perl.exe -ErrorAction SilentlyContinue
-          if ($perl -and (& $perl.Source -e 'print $^O') -eq 'MSWin32') {
-            $nativePerl = $perl.Source
-          } else {
-            choco install strawberryperl --yes --no-progress
-            $nativePerl = (Get-Item C:/Strawberry/perl/bin/perl.exe).FullName
-          }
-          "OPENSSL_SRC_PERL=$nativePerl" >> $env:GITHUB_ENV
           if (-not (Get-Command unzip.exe -ErrorAction SilentlyContinue)) {
             choco install unzip --yes --no-progress
           }
@@ -148,11 +138,11 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets ${{ matrix.edition.args }} ${{ matrix.platform.features }} -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets ${{ matrix.edition.args }} -- -D warnings
       - name: Test
-        run: cargo test --locked --workspace ${{ matrix.edition.args }} ${{ matrix.platform.features }}
+        run: cargo test --locked --workspace ${{ matrix.edition.args }}
       - name: Build release binary
-        run: cargo build --release --locked -p vesta-host --bin vesta ${{ matrix.edition.args }} ${{ matrix.platform.features }}
+        run: cargo build --release --locked -p vesta-host --bin vesta ${{ matrix.edition.args }}
       - name: Package
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package.py "$CARGO_BUILD_TARGET" "$RSP_EDITION" "$BUILD_IDENTIFIER" dist
       - name: Smoke test the native release archive

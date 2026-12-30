@@ -2,7 +2,6 @@
 """Manage signed Vesta Linux simulator releases in a private local directory."""
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,11 +28,10 @@ def version(info):
     return fields
 
 
-def verify(store, package):
+def verify(store, package, verifier):
     manifest = (package / 'release.json').read_bytes()
-    subprocess.run(['openssl', 'dgst', '-sha256', '-verify', store / 'eum.pem',
-                    '-signature', package / 'release.sig'], input=manifest,
-                   stdout=subprocess.DEVNULL, check=True)
+    digest = subprocess.check_output([verifier, 'release-signature', 'verify', store / 'eum.pem',
+                                      package / 'release.sig', package / 'vesta'], input=manifest).decode('ascii').strip()
     info = json.loads(manifest)
     version(info)
     if (info['product'] != 'vesta-linux' or info['rspVersion'] != '3.1.0' or
@@ -41,16 +39,14 @@ def verify(store, package):
             not isinstance(info['eum'], str) or not info['eum'].strip() or
             info['serviceImpact'] != 'unavailableDuringRestart' or info['rebootRequired'] is not True):
         raise ValueError('unsupported simulator release metadata')
-    with (package / 'vesta').open('rb') as image:
-        digest = hashlib.file_digest(image, 'sha256').hexdigest()
     if digest != info['sha256']:
         raise ValueError('release image does not match signed digest')
     return info
 
 
-def init(store, key):
+def init(store, key, verifier):
     # Pin exactly the public key accepted by the local administrator.
-    public = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', key, '-pubout'])
+    public = subprocess.check_output([verifier, 'release-signature', 'public-key', key])
     store.mkdir(mode=0o700)
     with (store / 'eum.pem').open('xb') as out:
         out.write(public)
@@ -60,7 +56,7 @@ def init(store, key):
     sync_dir(store.parent)
 
 
-def current(store):
+def current(store, verifier):
     link = store / 'active'
     if not link.is_symlink():
         if link.exists():
@@ -69,14 +65,14 @@ def current(store):
     release = link.resolve(strict=True)
     if release.parent != store:
         raise ValueError('release outside OS store')
-    info = verify(store, release)
+    info = verify(store, release, verifier)
     if (release / 'firmware.version').read_text() != '.'.join(map(str, version(info))):
         raise ValueError('installed firmware version differs from signed manifest')
     return info
 
 
-def apply(store, package):
-    previous = current(store)
+def apply(store, package, verifier):
+    previous = current(store, verifier)
     # Stage all received bytes before verification and activation. Each directory
     # has a unique name so a retry can proceed after an interrupted update.
     staged = Path(tempfile.mkdtemp(prefix='release-', dir=store))
@@ -89,7 +85,7 @@ def apply(store, package):
                     os.fchmod(dst.fileno(), 0o700)
                 dst.flush()
                 os.fsync(dst.fileno())
-        info = verify(store, staged)
+        info = verify(store, staged, verifier)
         reported = subprocess.check_output([staged / 'vesta', '--version'], text=True).strip()
         if not reported.endswith(f"(SGP.22 {info['rspVersion']})"):
             raise ValueError('candidate RSP edition differs from the signed manifest')
@@ -126,6 +122,7 @@ def apply(store, package):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--verifier', required=True, type=Path, help='trusted installed Vesta executable')
     parser.add_argument('store', type=Path)
     actions = parser.add_subparsers(dest='action', required=True)
     actions.add_parser('init').add_argument('public_key', type=Path)
@@ -135,8 +132,9 @@ def main():
     actions.add_parser('serve').add_argument('arguments', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     store = args.store.resolve()
+    verifier = args.verifier.resolve(strict=True)
     if args.action == 'init':
-        init(store, args.public_key)
+        init(store, args.public_key, verifier)
         return
     stat = store.stat()
     if stat.st_uid != os.geteuid() or stat.st_mode & 0o077:
@@ -147,11 +145,11 @@ def main():
         mode = fcntl.LOCK_EX if args.action == 'apply' else fcntl.LOCK_SH
         fcntl.flock(lock, mode | fcntl.LOCK_NB)
         if args.action == 'inspect':
-            info = verify(store, args.package)
+            info = verify(store, args.package, verifier)
         elif args.action == 'apply':
-            info = apply(store, args.package)
+            info = apply(store, args.package, verifier)
         else:
-            info = current(store)
+            info = current(store, verifier)
             if info is None:
                 raise ValueError('no active release')
         if args.action == 'serve':

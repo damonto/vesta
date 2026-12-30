@@ -6,7 +6,6 @@ mod payload;
 use super::{derive_key, hmac, Files, STORE};
 use crate::der::{end, next, single, wrap, Result};
 use crate::storage::schema::execute_one;
-use openssl::memcmp;
 use rusqlite::{params, Connection, OptionalExtension};
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
@@ -286,7 +285,7 @@ fn establish(
         input.extend_from_slice(field);
     }
     let computed = hmac(&key, &input)?;
-    if !memcmp::eq(&computed[..16], request_mac) {
+    if !crate::crypto::equal(&computed[..16], request_mac) {
         return Err(Sw(0x9862));
     }
     let confirmation = hmac(&key, b"verification successful")?;

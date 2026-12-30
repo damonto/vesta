@@ -3,7 +3,6 @@
 import argparse
 import os
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
@@ -11,6 +10,7 @@ from sgp23_fixtures import prepare_notification_orders
 from dap_curves import CURVES
 from delegated_management import delegated_profile
 from card_chains import prepare_card_chains
+import fixture_crypto
 
 ROOT = Path(__file__).resolve().parents[3]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -45,6 +45,7 @@ with ZipFile(archive) as z:
         (identity / dest).write_bytes(fixture(source))
 
     (identity / "ds-address").write_text("ds.test.example\n")
+    (lab / "ci.pem").write_bytes(fixture("CI/CERT_CI_SIG_NIST.pem"))
     (lab / "ds-test-key.pem").write_bytes(fixture("SM-DS/SM_DSauth/SK_S_SM_DSauth_SIG_NIST.pem"))
     (certs / "CertificateIssuer" / "test.der").write_bytes((identity / "ci.der").read_bytes())
     for role in ["auth", "pb"]:
@@ -96,14 +97,9 @@ with ZipFile(archive) as z:
     with TemporaryDirectory(dir=ov3) as temp:
         issuer_key = Path(temp) / "eum.pem"
         issuer_key.write_bytes(fixture("EUM/SK_EUM_SIG_NIST.pem", "Ov3"))
-        extensions = Path(temp) / "euicc.cnf"
-        extensions.write_bytes(fixture("eUICC/eUICC-ext.cnf", "Ov3"))
-        request = subprocess.run(["openssl", "req", "-new", "-sha256", "-key", ov3_identity / "euicc-key.pem",
-                                  "-subj", "/O=RSP Test EUM/C=ES/serialNumber=89049032123451234512345678901235/CN=Test eUICC"],
-                                 stdout=subprocess.PIPE, check=True)
-        subprocess.run(["openssl", "x509", "-req", "-sha256", "-CAform", "DER", "-CA", ov3_identity / "eum.der",
-                        "-CAkey", issuer_key, "-days", "7", "-extfile", extensions, "-outform", "DER",
-                        "-out", ov3_identity / "euicc.der"], input=request.stdout, check=True)
+        fixture_crypto.issue(fixture("eUICC/CERT_EUICC_SIG_NIST.der", "Ov3"), ov3_identity / "euicc-key.pem",
+                             "CN=Test eUICC,serialNumber=89049032123451234512345678901235,C=ES,O=RSP Test EUM",
+                             ov3_identity / "eum.der", issuer_key, ov3_identity / "euicc.der")
 
     # Three independent authorities: Ov3 card, Brainpool SM-DP+, and NIST SM-DS.
     independent = lab / "independent-ds"
@@ -1779,20 +1775,13 @@ for name in ("rsa1024", "rsa2048", *CURVES):
     path = lab / f"dap-{name}.pem"
     if name in CURVES:
         curve = CURVES[name]
-        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", f"ec_paramgen_curve:{curve.openssl_name}",
-                        "-out", path], check=True)
-        public = subprocess.check_output(["openssl", "pkey", "-in", path, "-pubout", "-outform", "DER"])
-        (_, spki), = der_elements(public)
-        _, (bits, point) = der_elements(spki)
-        if bits[0] != 3 or len(point) != 2 + 2 * ((curve.bits + 7) // 8) or point[:2] != bytes([0, 4]):
-            raise ValueError(f"unexpected {name} SubjectPublicKeyInfo")
-        parts = [(0xb0, point[1:]), (0xf0, bytes([curve.reference]))]
+        point = fixture_crypto.ec_key(path, curve.reference)
+        if len(point) != 1 + 2 * ((curve.bits + 7) // 8) or point[0] != 4:
+            raise ValueError(f"unexpected {name} public point")
+        parts = [(0xb0, point), (0xf0, bytes([curve.reference]))]
     else:
         width = int(name[3:])
-        subprocess.run(["openssl", "genpkey", "-quiet", "-algorithm", "RSA", "-pkeyopt",
-                        f"rsa_keygen_bits:{width}", "-out", path], check=True)
-        public = subprocess.check_output(["openssl", "rsa", "-in", path, "-RSAPublicKey_out",
-                                          "-outform", "DER"], stderr=subprocess.DEVNULL)
+        public = fixture_crypto.run("rsa-key", width, path)
         (_, body), = der_elements(public)
         (_, modulus), (_, exponent) = der_elements(body)
         parts = [(0xa0, exponent), (0xa1, modulus.lstrip(bytes(1)))]
@@ -2330,13 +2319,8 @@ for fixture, order in [
     (upp / (order + ".der")).write_bytes(profile[:-len(end)] + applet + end)
 
 tls = certs / "DPtls"
-subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
-                "ec_paramgen_curve:P-256", "-nodes", "-days", "7", "-subj", "/CN=localhost",
-                "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
-                "-keyout", str(tls / "SK_S_SM_DP_TLS_NIST.pem"),
-                "-out", str(tls / "CERT_S_SM_DP_TLS_NIST.pem")], check=True)
-subprocess.run(["openssl", "genpkey", "-genparam", "-algorithm", "DH", "-pkeyopt",
-                "group:ffdhe2048", "-out", str(certs / "dhparam2048.pem")], check=True)
+(tls / "CERT_S_SM_DP_TLS_NIST.pem").write_bytes(fixture_crypto.run("localhost", tls / "SK_S_SM_DP_TLS_NIST.pem"))
+(certs / "dhparam2048.pem").write_bytes((ROOT / "crates/vesta-testkit/fixtures/ffdhe2048.pem").read_bytes())
 prepare_card_chains(lab, archive)
 
 # A single Variant O card has Variant C primary servers and separate Variant O

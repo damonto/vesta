@@ -1,8 +1,11 @@
 //! Mobile station OTASP key exchanges (C.S0016-D §§5.1, 5.3, 5.5, 5.7 and 5.9).
 mod enhanced;
 use crate::{der::Result, identity::crypto};
+use crypto_bigint::{
+    modular::{MontyForm, MontyParams},
+    Odd, U1024, U384, U512,
+};
 pub(crate) use enhanced::{provision_password, start_enhanced};
-use openssl::bn::{BigNum, BigNumContext};
 use vesta_card::{CsimKeyAgreement, CsimRootKeyAgreement, Sw};
 use zeroize::Zeroizing;
 
@@ -12,121 +15,111 @@ pub(crate) enum Root {
     Ehrpd,
 }
 
-struct Secret(BigNum);
+const MODP_1024: U1024 = U1024::from_be_hex(concat!(
+    "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74",
+    "020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F1437",
+    "4FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED",
+    "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF",
+));
+type Params = MontyParams<{ U1024::LIMBS }>;
+type Residue = MontyForm<{ U1024::LIMBS }>;
 
-impl Secret {
-    fn new() -> Result<Self> {
-        let mut value = crypto(BigNum::new_secure())?;
-        value.set_const_time();
-        Ok(Self(value))
-    }
-
-    fn exponent<const N: usize>() -> Result<Self> {
-        // C.S0023-D §4.3.2.2 permits a card RNG independent of the ME's RANDSeed.
-        let mut random = Zeroizing::new([0u8; N]);
-        let mut exponent = Self::new()?;
-        loop {
-            crypto(openssl::rand::rand_priv_bytes(&mut random[..]))?;
-            crypto(exponent.0.copy_from_slice(&random[..]))?;
-            if exponent.0.num_bits() >= 3 {
-                return Ok(exponent);
-            }
-        }
-    }
+fn group(prime: U1024) -> Result<Params> {
+    Ok(Params::new(Odd::new(prime).into_option().ok_or(Sw::DATA)?))
 }
 
-impl Drop for Secret {
-    fn drop(&mut self) {
-        self.0.clear();
+fn integer(input: &[u8]) -> Result<U1024> {
+    if !(1..=128).contains(&input.len()) {
+        return Err(Sw::DATA);
+    }
+    let mut bytes = [0; 128];
+    bytes[128 - input.len()..].copy_from_slice(input);
+    Ok(U1024::from_be_slice(&bytes))
+}
+
+fn exponent<const N: usize>() -> Result<Zeroizing<U384>> {
+    let mut random = Zeroizing::new([0; 48]);
+    loop {
+        crypto(getrandom::fill(&mut random[48 - N..]))?;
+        let value = Zeroizing::new(U384::from_be_slice(&random[..]));
+        if *value >= U384::from_u8(4) {
+            return Ok(value);
+        }
     }
 }
 
 struct Agreement<const WIDTH: usize> {
-    prime: BigNum,
-    subgroup_order: Option<BigNum>,
-    exponent: Secret,
+    params: Params,
+    subgroup_order: Option<U1024>,
+    exponent: Zeroizing<U384>,
     ms_result: [u8; WIDTH],
 }
 
 pub(crate) fn start(prime: &[u8; 64], generator: &[u8; 20]) -> Result<Box<dyn CsimKeyAgreement>> {
-    let prime = crypto(BigNum::from_slice(prime))?;
-    let generator = crypto(BigNum::from_slice(generator))?;
-    let mut ctx = crypto(BigNumContext::new_secure())?;
-    if prime.num_bits() != 512
-        || !prime.is_odd()
-        || generator.num_bits() < 2
-        || !crypto(prime.is_prime(64, &mut ctx))?
+    let prime = U512::from_be_slice(prime);
+    let generator = integer(generator)?;
+    if prime.bits_vartime() != 512
+        || generator < U1024::from_u8(2)
+        || !crypto_primes::is_prime(&prime)
     {
         return Err(Sw::DATA);
     }
-
     Ok(Box::new(Agreement::<64>::new::<20>(
-        prime, generator, None, &mut ctx,
+        prime.resize(),
+        generator,
+        None,
     )?))
 }
 
 pub(crate) fn start_root(root: Root) -> Result<Box<dyn CsimRootKeyAgreement>> {
-    // §§5.3.1, 5.7.1 share the group and generator. Revision 7
-    // requires the 384-bit exponent distribution from §5.5.1.
-    let prime = crypto(BigNum::get_rfc2409_prime_1024())?;
-    let mut order = crypto(BigNum::new())?;
-    crypto(order.rshift1(&prime))?;
-    let generator = crypto(BigNum::from_u32(2))?;
-    let mut ctx = crypto(BigNumContext::new_secure())?;
-    let exchange = match root {
-        Root::Access => Agreement::<128>::new::<32>(prime, generator, Some(order), &mut ctx)?,
-        Root::Ehrpd => Agreement::<128>::new::<48>(prime, generator, Some(order), &mut ctx)?,
+    let order = Some(MODP_1024.shr_vartime(1));
+    let generator = U1024::from_u8(2);
+    let agreement = match root {
+        Root::Access => Agreement::<128>::new::<32>(MODP_1024, generator, order)?,
+        Root::Ehrpd => Agreement::<128>::new::<48>(MODP_1024, generator, order)?,
     };
-    Ok(Box::new(exchange))
+    Ok(Box::new(agreement))
 }
 
 impl<const WIDTH: usize> Agreement<WIDTH> {
     fn new<const ENTROPY: usize>(
-        prime: BigNum,
-        generator: BigNum,
-        subgroup_order: Option<BigNum>,
-        ctx: &mut BigNumContext,
+        prime: U1024,
+        generator: U1024,
+        subgroup_order: Option<U1024>,
     ) -> Result<Self> {
-        let exponent = Secret::exponent::<ENTROPY>()?;
-        let mut result = crypto(BigNum::new())?;
-        crypto(result.mod_exp(&generator, &exponent.0, &prime, ctx))?;
-        let ms_result = crypto(result.to_vec_padded(WIDTH as i32))?
-            .try_into()
-            .map_err(|_| Sw::DATA)?;
+        let params = group(prime)?;
+        let exponent = exponent::<ENTROPY>()?;
+        let bytes = Residue::new(&generator, params)
+            .pow(&exponent)
+            .retrieve()
+            .to_be_bytes();
+        let ms_result = *bytes.last_chunk().ok_or(Sw::DATA)?;
         Ok(Self {
-            prime,
-            subgroup_order,
+            params,
             exponent,
+            subgroup_order,
             ms_result,
         })
     }
-
-    fn derive<const N: usize>(&self, bs_result: &[u8]) -> Result<Zeroizing<[u8; N]>> {
-        if !(1..=WIDTH).contains(&bs_result.len()) {
+    fn derive<const N: usize>(&self, input: &[u8]) -> Result<Zeroizing<[u8; N]>> {
+        if input.len() > WIDTH {
             return Err(Sw::DATA);
         }
-        let public = crypto(BigNum::from_slice(bs_result))?;
-        let mut limit = crypto(self.prime.to_owned())?;
-        crypto(limit.sub_word(1))?;
-        if public.num_bits() < 2 || public >= limit {
+        let peer = integer(input)?;
+        if peer < U1024::from_u8(2)
+            || peer >= self.params.modulus().as_ref().wrapping_sub(&U1024::ONE)
+        {
             return Err(Sw::DATA);
         }
-        let mut ctx = crypto(BigNumContext::new_secure())?;
-        if let Some(order) = &self.subgroup_order {
-            let mut check = crypto(BigNum::new())?;
-            crypto(check.mod_exp(&public, order, &self.prime, &mut ctx))?;
-            if check.num_bits() != 1 {
-                return Err(Sw::DATA);
-            }
+        let base = Residue::new(&peer, self.params);
+        if self
+            .subgroup_order
+            .is_some_and(|order| base.pow(&order).retrieve() != U1024::ONE)
+        {
+            return Err(Sw::DATA);
         }
-        let mut shared = Secret(crypto(BigNum::new_secure())?);
-        crypto(
-            shared
-                .0
-                .mod_exp(&public, &self.exponent.0, &self.prime, &mut ctx),
-        )?;
-        let bytes = Zeroizing::new(crypto(shared.0.to_vec_padded(WIDTH as i32))?);
-        Ok(Zeroizing::new(*bytes.last_chunk::<N>().ok_or(Sw::DATA)?))
+        let shared = Zeroizing::new(base.pow(&self.exponent).retrieve().to_be_bytes());
+        Ok(Zeroizing::new(*shared.last_chunk().ok_or(Sw::DATA)?))
     }
 }
 

@@ -1,9 +1,16 @@
 //! Certificate role and extension constraints from SGP.22 §4.5.2.1.
-use super::required_extension;
+use crate::crypto::certificate::X509;
 use crate::der::{end, next, single, take, Result};
-use openssl::nid::Nid;
-use openssl::x509::X509;
+use pkcs8::{der::Tagged, AssociatedOid, ObjectIdentifier};
 use vesta_card::Sw;
+use x509_cert::ext::pkix::{
+    BasicConstraints, CertificatePolicies, FreshestCrl, KeyUsage, NameConstraints, SubjectAltName,
+    SubjectKeyIdentifier,
+};
+
+pub(super) const SERIAL_NUMBER: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.5");
+const ORGANIZATION: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.10");
+const PERMITTED_EINS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.23.146.1.2.2.0");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SigningChain {
@@ -53,18 +60,14 @@ impl Role {
     }
 }
 
-pub(super) fn role_policy(cert: &X509, critical: bool) -> Result<Vec<u8>> {
-    let policy = required_extension(cert, &[0x55, 0x1d, 0x20], critical)?;
-    let mut outer = policy.as_slice();
-    let mut policies = next(&mut outer, 0x30)?.value;
-    end(outer)?;
+pub(super) fn role_policy(cert: &X509, critical: bool) -> Result<&[u8]> {
+    let policy = cert.required_extension(CertificatePolicies::OID, critical)?;
+    let mut policies = single(policy, 0x30)?;
     let mut info = next(&mut policies, 0x30)?.value;
     end(policies)?;
     let oid = next(&mut info, 6)?.value;
-    Ok(oid
-        .strip_prefix(&[0x67, 0x81, 0x12, 1, 2, 1])
-        .ok_or(Sw::DATA)?
-        .to_vec())
+    oid.strip_prefix(&[0x67, 0x81, 0x12, 1, 2, 1])
+        .ok_or(Sw::DATA)
 }
 
 pub(super) fn check_role(cert: &X509, role: Role) -> Result<()> {
@@ -75,22 +78,23 @@ pub(super) fn check_role(cert: &X509, role: Role) -> Result<()> {
     {
         return Err(Sw::DATA);
     }
-    if cert.version() != 2 || super::optional_extension(cert, &[0x55, 0x1d, 0x2e])?.is_some() {
+    if cert.tbs().version() != x509_cert::Version::V3 || cert.extension(FreshestCrl::OID).is_some()
+    {
         return Err(Sw::DATA);
     }
-    let ski = required_extension(cert, &[0x55, 0x1d, 0x0e], false)?;
-    if single(&ski, 4)?.is_empty() {
+    let ski = cert.required_extension(SubjectKeyIdentifier::OID, false)?;
+    if single(ski, 4)?.is_empty() {
         return Err(Sw::DATA);
     }
-    let usage = required_extension(cert, &[0x55, 0x1d, 0x0f], true)?;
+    let usage = cert.required_extension(KeyUsage::OID, true)?;
     // SGP.22 tables 10–15. The encodings include the BIT STRING's unused-bit count.
     let valid_usage = match role {
         Role::Ci | Role::CiSubCa | Role::Eum(SigningChain::A | SigningChain::C) => {
             usage == [3, 2, 1, 0x06]
         }
-        Role::Eum(SigningChain::O) => matches!(usage.as_slice(), [3, 2, 1, 0x06] | [3, 2, 2, 0x04]),
+        Role::Eum(SigningChain::O) => matches!(usage, [3, 2, 1, 0x06] | [3, 2, 2, 0x04]),
         Role::DpSubCa | Role::DsSubCa => {
-            matches!(usage.as_slice(), [3, 2, 1, 0x06] | [3, 2, 2, 0x04])
+            matches!(usage, [3, 2, 1, 0x06] | [3, 2, 2, 0x04])
         }
         Role::Eum(_) | Role::EumSubCa => usage == [3, 2, 2, 0x04],
         _ => usage == [3, 2, 7, 0x80],
@@ -107,7 +111,7 @@ pub(super) fn check_role(cert: &X509, role: Role) -> Result<()> {
         _ => None,
     };
     if let Some(expected) = constraints {
-        if required_extension(cert, &[0x55, 0x1d, 0x13], true)? != expected {
+        if cert.required_extension(BasicConstraints::OID, true)? != expected {
             return Err(Sw::DATA);
         }
     }
@@ -118,9 +122,7 @@ pub(super) fn check_role(cert: &X509, role: Role) -> Result<()> {
         registered_id(cert)?;
     }
     if matches!(role, Role::Ci)
-        && (super::crypto(cert.subject_name().try_cmp(cert.issuer_name()))?
-            != std::cmp::Ordering::Equal
-            || !super::crypto(cert.verify(super::crypto(cert.public_key())?.as_ref()))?)
+        && (cert.tbs().subject() != cert.tbs().issuer() || cert.verify_certificate(cert).is_err())
     {
         return Err(Sw::DATA);
     }
@@ -128,10 +130,9 @@ pub(super) fn check_role(cert: &X509, role: Role) -> Result<()> {
 }
 
 // SGP.22 §4.5.2.1.0.3 constrains the organization and EIN separately.
-// OpenSSL enforces the actual directoryName subtree during path validation.
 pub(super) fn check_v3_eum(eum: &X509, eid: &[u8]) -> Result<()> {
-    let names = required_extension(eum, &[0x55, 0x1d, 0x1e], true)?;
-    let fields = single(&names, 0x30)?;
+    let names = eum.required_extension(NameConstraints::OID, true)?;
+    let fields = single(names, 0x30)?;
     let mut subtrees = single(fields, 0xa0)?;
     if subtrees.is_empty() {
         return Err(Sw::DATA);
@@ -146,19 +147,27 @@ pub(super) fn check_v3_eum(eum: &X509, eid: &[u8]) -> Result<()> {
         }
         end(attribute)?;
     }
-    let eins = required_extension(eum, &[0x67, 0x81, 0x12, 1, 2, 2, 0], false)?;
-    check_permitted_eins(&eins, eid)
+    check_permitted_eins(eum.required_extension(PERMITTED_EINS, false)?, eid)
 }
 
-fn subject_attribute(cert: &X509, nid: Nid) -> Result<Option<String>> {
-    let mut entries = cert.subject_name().entries_by_nid(nid);
+pub(super) fn subject_attribute(cert: &X509, oid: ObjectIdentifier) -> Result<Option<String>> {
+    let mut entries = cert.tbs().subject().iter().filter(|entry| entry.oid == oid);
     let Some(entry) = entries.next() else {
         return Ok(None);
     };
     if entries.next().is_some() {
         return Err(Sw::DATA);
     }
-    Ok(Some(entry.data().to_string().map_err(|_| Sw(0x6982))?))
+    if entry.value.tag().class() != pkcs8::der::Class::Universal {
+        return Err(Sw::DATA);
+    }
+    let tag = entry.value.tag().number().value();
+    asn1_text(
+        u16::try_from(tag).map_err(|_| Sw::DATA)?,
+        entry.value.value(),
+    )
+    .map(Some)
+    .ok_or(Sw::DATA)
 }
 
 fn asn1_text(tag: u16, value: &[u8]) -> Option<String> {
@@ -214,10 +223,10 @@ fn ein_constraint_matches(subject: &X509, name: &[u8]) -> Result<bool> {
     if !(1..=8).contains(&iin.len()) || !iin.iter().all(u8::is_ascii_digit) {
         return Ok(false);
     }
-    let Some(subject_organization) = subject_attribute(subject, Nid::ORGANIZATIONNAME)? else {
+    let Some(subject_organization) = subject_attribute(subject, ORGANIZATION)? else {
         return Ok(false);
     };
-    let Some(subject_serial) = subject_attribute(subject, Nid::SERIALNUMBER)? else {
+    let Some(subject_serial) = subject_attribute(subject, SERIAL_NUMBER)? else {
         return Ok(false);
     };
     let iin = core::str::from_utf8(iin).map_err(|_| Sw::DATA)?;
@@ -225,13 +234,13 @@ fn ein_constraint_matches(subject: &X509, name: &[u8]) -> Result<bool> {
 }
 
 pub(super) fn ein_name_constraints_match(subject: &X509, eum: &X509) -> Result<bool> {
-    let Some((critical, constraints)) = super::find_extension(eum, &[0x55, 0x1d, 0x1e])? else {
+    let Some(ext) = eum.extension(NameConstraints::OID) else {
         return Ok(false);
     };
-    if !critical {
+    if !ext.critical {
         return Ok(false);
     }
-    let mut fields = single(&constraints, 0x30)?;
+    let mut fields = single(ext.extn_value.as_bytes(), 0x30)?;
     let mut matched = false;
     while !fields.is_empty() {
         let permitted = next(&mut fields, 0xa0)?;
@@ -268,10 +277,8 @@ pub(super) fn role_oid(cert: &X509, role: Role) -> Result<Vec<u8>> {
 }
 
 pub(super) fn registered_id(cert: &X509) -> Result<Vec<u8>> {
-    let names = required_extension(cert, &[0x55, 0x1d, 0x11], false)?;
-    let mut outer = names.as_slice();
-    let mut list = next(&mut outer, 0x30)?.value;
-    end(outer)?;
+    let names = cert.required_extension(SubjectAltName::OID, false)?;
+    let mut list = single(names, 0x30)?;
     let oid = next(&mut list, 0x88)?.value;
     end(list)?;
     crate::der::validate_oid(oid)?;

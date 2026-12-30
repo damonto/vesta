@@ -31,7 +31,7 @@ pub(crate) fn monotonic_micros() -> u64 {
 }
 
 pub(crate) fn platform_entropy(out: &mut [u8]) -> Result<(), vesta_profile::EntropyUnavailable> {
-    openssl::rand::rand_bytes(out).map_err(|_| vesta_profile::EntropyUnavailable)
+    getrandom::fill(out).map_err(|_| vesta_profile::EntropyUnavailable)
 }
 
 pub(crate) fn profile_image(data: &[u8]) -> Result<InstalledProfile, Error> {

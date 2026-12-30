@@ -8,13 +8,40 @@ name = "vesta"
 path = "src/main.rs"
 
 [features]
-vendored-openssl = ["openssl/vendored"]
 local-replay = ["vesta-profile/local-replay"]
 default = ["rsp-v2"]
 rsp-v2 = ["vesta-card/rsp-v2", "vesta-rsp/rsp-v2", "vesta-aka/rsp-v2", "vesta-scp/rsp-v2"]
 rsp-v3 = ["vesta-card/rsp-v3", "vesta-rsp/rsp-v3", "vesta-aka/rsp-v3", "vesta-scp/rsp-v3"]
 
 [dependencies]
+ecdsa.workspace = true
+p256.workspace = true
+p384.workspace = true
+p521.workspace = true
+bp256.workspace = true
+bp384.workspace = true
+primefield.workspace = true
+primeorder.workspace = true
+rsa.workspace = true
+aes-gcm.workspace = true
+ccm.workspace = true
+hkdf.workspace = true
+pkcs8.workspace = true
+sec1.workspace = true
+x509-cert.workspace = true
+crypto-bigint.workspace = true
+crypto-primes.workspace = true
+x25519-dalek.workspace = true
+getrandom.workspace = true
+md-5.workspace = true
+des.workspace = true
+aes.workspace = true
+cbc.workspace = true
+ctr.workspace = true
+sha1 = { workspace = true, features = ["oid"] }
+sha2.workspace = true
+hmac.workspace = true
+subtle.workspace = true
 vesta-platform.workspace = true
 log.workspace = true
 clap = { workspace = true, features = ["std", "derive", "help", "usage", "error-context"] }
@@ -22,7 +49,6 @@ vesta-card.workspace = true
 vesta-profile = { workspace = true, features = ["std"] }
 vesta-ccid.workspace = true
 rusqlite = { version = "0.44.0", features = ["bundled", "trace", "blob", "fallible_uint"] }
-openssl = "0.10.83"
 roxmltree = "0.21.3"
 zeroize = { workspace = true, default-features = true, features = ["alloc"] }
 cryptoki = "0.12.1"
@@ -34,6 +60,10 @@ vesta-scp = { workspace = true, features = ["scp81"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 rustix = { workspace = true, features = ["net"] }
+
+[dev-dependencies]
+getrandom = { workspace = true, features = ["sys_rng"] }
+x509-cert = { workspace = true, features = ["builder"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

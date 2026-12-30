@@ -138,7 +138,6 @@ impl Backend<'_> {
                 .root()
                 .subject_key_id()
                 .ok_or(Sw::CONDITIONS)?
-                .as_slice()
                 .try_into()
                 .map_err(|_| Sw::CONDITIONS)?;
             // Until the directory, all commands and their final result commit, no

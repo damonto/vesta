@@ -2,13 +2,7 @@
 use crate::{
     der::{next, put_length, single, wrap, Result},
     identity::crypto,
-    scp::bsp::crypt,
     scp::scp03::cmac,
-};
-use openssl::{
-    memcmp,
-    rand::rand_bytes,
-    symm::{Cipher, Mode},
 };
 use vesta_card::Sw;
 use zeroize::Zeroizing;
@@ -68,11 +62,11 @@ impl Protection {
         &self.suite
     }
 
-    fn cipher(&self) -> Cipher {
+    fn block_size(&self) -> usize {
         if self.suite[0] == 4 {
-            Cipher::aes_128_cbc()
+            16
         } else {
-            Cipher::des_ede3_cbc()
+            8
         }
     }
 
@@ -85,29 +79,30 @@ impl Protection {
         vesta_profile::retail_mac_method_1(&self.mac, bytes).ok_or(Sw::DATA)
     }
 
-    fn cbc(&self, mode: Mode, bytes: &[u8]) -> Result<Vec<u8>> {
-        let cipher = self.cipher();
-        crypt(
-            cipher,
-            mode,
-            &self.enc,
-            Some(&[0; 16][..cipher.block_size()]),
-            bytes,
-        )
+    fn cbc(&self, encrypt: bool, bytes: &[u8]) -> Result<Vec<u8>> {
+        if self.suite[0] == 4 {
+            let mut output = bytes.to_vec();
+            vesta_scp::scp03::cbc(&self.enc, encrypt, &[0; 16], &mut output)?;
+            Ok(output)
+        } else {
+            crate::crypto::tdes_cbc(&self.enc, encrypt, bytes)
+        }
     }
     /// Verify a complete terminal-to-card encrypted data object before returning its C-APDU.
     pub(super) fn open(&self, counter: u64, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let encrypted = single(blob, 0x81)?;
-        let block = self.cipher().block_size();
+        let block = self.block_size();
         if encrypted.len() < 32
             || encrypted.len() > usize::from(u16::MAX)
             || !encrypted.len().is_multiple_of(block)
         {
             return Err(Sw::DATA);
         }
-        let clear = Zeroizing::new(self.cbc(Mode::Decrypt, encrypted)?);
+        let clear = Zeroizing::new(self.cbc(false, encrypted)?);
         let (body, checksum) = clear.split_at(clear.len() - CHECKSUM);
-        if !memcmp::eq(&self.check_value(body)?, checksum) || body[8..16] != counter.to_be_bytes() {
+        if !crate::crypto::equal(&self.check_value(body)?, checksum)
+            || body[8..16] != counter.to_be_bytes()
+        {
             return Err(AUTHENTICATION);
         }
         // Padding is non-deterministic and can exceed one cipher block (§10.0).
@@ -117,7 +112,7 @@ impl Protection {
 
     /// Protect a card-to-terminal R-APDU, including its status word.
     pub(super) fn seal(&self, counter: u64, apdu: &[u8]) -> Result<Vec<u8>> {
-        self.seal_with_random(counter, apdu, |bytes| crypto(rand_bytes(bytes)))
+        self.seal_with_random(counter, apdu, |bytes| crypto(getrandom::fill(bytes)))
     }
 
     fn seal_with_random(
@@ -137,7 +132,7 @@ impl Protection {
         put_length(&mut clear, apdu.len());
         clear.extend_from_slice(apdu);
         let end = clear.len();
-        let padded = (end + CHECKSUM).next_multiple_of(self.cipher().block_size());
+        let padded = (end + CHECKSUM).next_multiple_of(self.block_size());
         if padded > usize::from(u16::MAX) {
             return Err(Sw::LENGTH);
         }
@@ -145,7 +140,7 @@ impl Protection {
         fill(&mut clear[end..])?;
         let checksum = self.check_value(&clear)?;
         clear.extend_from_slice(&checksum[..CHECKSUM]);
-        let encrypted = self.cbc(Mode::Encrypt, &clear)?;
+        let encrypted = self.cbc(true, &clear)?;
         Ok(wrap(0x81, &encrypted))
     }
 }
@@ -230,7 +225,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&sealed[..4], &[0x81, 0x82, 1, 32]);
-        assert_eq!(&openssl::sha::sha256(&sealed)[..], expected);
+        assert_eq!(&crate::crypto::sha256(&sealed)[..], expected);
         assert_eq!(aes(&[0; 16], &[0; 16]).seal(1, &[0x90]), Err(Sw::LENGTH));
     }
 }

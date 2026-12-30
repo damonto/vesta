@@ -1,8 +1,8 @@
 //! Card signing paths from SGP.22 §4.5.2.0a, ordered from leaf to trust anchor.
 use super::roles::{check_role, check_v3_eum, registered_id, role_policy, Role, SigningChain};
 use super::{issued_by, optional_cert, Identity};
+use crate::crypto::certificate::X509;
 use crate::{der::wrap, Error};
-use openssl::{error::ErrorStack, nid::Nid, x509::X509};
 use std::path::Path;
 
 pub struct CardIssuers {
@@ -21,7 +21,7 @@ impl CardIssuers {
         let eum_sub = optional_cert(&dir.join("eum-subca.der"))?;
         let ci_sub = optional_cert(&dir.join("ci-subca.der"))?;
         let policy = role_policy(leaf, true).map_err(|_| "invalid eUICC certificate policy")?;
-        let variant = match (policy.as_slice(), eum_sub.is_some(), ci_sub.is_some()) {
+        let variant = match (policy, eum_sub.is_some(), ci_sub.is_some()) {
             ([1], false, false) => SigningChain::O,
             ([0, 0, 0, 0, 0], false, false) => SigningChain::Ov3,
             ([0, 0, 0, 0, 0], true, false) => SigningChain::A,
@@ -47,15 +47,10 @@ impl CardIssuers {
                 }
             }
         }
-        let mut numbers = leaf.subject_name().entries_by_nid(Nid::SERIALNUMBER);
-        let serial = numbers
-            .next()
-            .ok_or("missing certificate EID")?
-            .data()
-            .to_string()?;
-        if numbers.next().is_some()
-            || serial != eid.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        {
+        let serial = super::roles::subject_attribute(leaf, super::roles::SERIAL_NUMBER)
+            .map_err(|_| "invalid certificate EID")?
+            .ok_or("missing certificate EID")?;
+        if serial != eid.iter().map(|b| format!("{b:02x}")).collect::<String>() {
             return Err("certificate EID differs from card identity".into());
         }
         if variant != SigningChain::O {
@@ -92,7 +87,7 @@ impl CardIssuers {
 
     /// The immediate issuer is mandatory. Additional issuers use a context-specific
     /// CertificateChain tag that differs between AuthenticateServer and notifications.
-    pub(crate) fn encoded(&self, extra_tag: u16) -> Result<Vec<u8>, ErrorStack> {
+    pub(crate) fn encoded(&self, extra_tag: u16) -> pkcs8::der::Result<Vec<u8>> {
         let mut result = self.immediate.to_der()?;
         if !self.remaining.is_empty() {
             let mut extra = Vec::new();

@@ -1,6 +1,5 @@
 //! The resume token and card session are issued and consumed in the APDU transaction.
 use crate::Error;
-use openssl::memcmp;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::time::{SystemTime, UNIX_EPOCH};
 use vesta_card::{Card, Sw};
@@ -90,7 +89,7 @@ pub(crate) fn take(db: &Connection, supplied: &[u8; 8]) -> Result<Vec<u8>, Sw> {
     if !(issued..expires).contains(&now_ms()?) {
         return Err(Sw::CONDITIONS);
     }
-    if !memcmp::eq(&token, supplied) {
+    if !crate::crypto::equal(&token, supplied) {
         return Err(Sw(0x6982));
     }
     Ok(context)

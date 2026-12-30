@@ -56,10 +56,10 @@ def dependencies(target, binary):
             libraries = output("ldd", binary)
             if "not found" in libraries:
                 raise SystemExit(f"Unresolved shared libraries:\n{libraries}")
-            return libraries
-        libraries = output(shutil.which("otool") or "llvm-otool", "-L", binary)
+        else:
+            libraries = output(shutil.which("otool") or "llvm-otool", "-L", binary)
     if re.search(r"lib(?:ssl|crypto)[.-]", libraries, re.IGNORECASE):
-        raise SystemExit(f"Expected statically linked OpenSSL:\n{libraries}")
+        raise SystemExit(f"Unexpected OpenSSL library dependency:\n{libraries}")
     return libraries
 
 
@@ -74,16 +74,14 @@ def main():
         parser.error("invalid archive identifier")
 
     windows = "-windows-" in args.target
-    desktop = windows or args.target.endswith("-darwin")
     executable = "vesta.exe" if windows else "vesta"
-    metadata_args = ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"]
-    if desktop:
-        metadata_args += ["--filter-platform", args.target, "--features", "vesta-host/vendored-openssl"]
-    else:
-        metadata_args.append("--no-deps")
-    metadata = json.loads(output(*metadata_args))
+    metadata = json.loads(output("cargo", "metadata", "--locked", "--offline", "--format-version", "1",
+                                 "--filter-platform", args.target, "--no-default-features", "--features", args.edition))
     binary = Path(metadata["target_directory"]) / args.target / "release" / executable
     packages = {package["name"]: package for package in metadata["packages"]}
+    native_crypto = packages.keys() & {"openssl", "openssl-sys", "openssl-src", "ring", "aws-lc-sys", "aws-lc-fips-sys", "boring-sys"}
+    if native_crypto:
+        raise SystemExit(f"Unexpected native crypto dependencies: {sorted(native_crypto)}")
     version = packages["vesta-host"]["version"]
     libraries = dependencies(args.target, binary)
     compiler = output("rustc", "--version", "--verbose")
@@ -100,9 +98,6 @@ def main():
         folder.chmod(0o755)
         for source in ("README.md", "LICENSE"):
             shutil.copyfile(source, folder / source)
-        if desktop:
-            license_path = Path(packages["openssl-src"]["manifest_path"]).parent / "openssl/LICENSE.txt"
-            shutil.copyfile(license_path, folder / "LICENSE-OpenSSL.txt")
         system = Path("/etc/os-release").read_text() if platform.system() == "Linux" else platform.platform()
         (folder / "BUILD-INFO.txt").write_text(
             f"Package: vesta\nVersion: {version}\nIdentifier: {args.identifier}\n"

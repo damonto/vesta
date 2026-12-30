@@ -286,7 +286,7 @@ fn publish(
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut nonce = [0; 16];
-    openssl::rand::rand_bytes(&mut nonce)?;
+    getrandom::fill(&mut nonce)?;
     let staging = parent.join(format!(".vesta-init-{:032x}", u128::from_be_bytes(nonce)));
     private_fs::create_private_directory(&staging)?;
     let result = (|| -> Result<(), Error> {

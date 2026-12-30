@@ -47,7 +47,7 @@ fn provision_gba(host: &mut Host) {
     };
     checked(host, &hex("00a4040c0ca0000000871002ff49ff0589"));
     let ik = hex("02030405060708090a0b0c0d0e0f0001");
-    let mask = openssl::sha::sha256(&ik);
+    let mask = crate::crypto::sha256(&ik);
     let mut challenge = hex("0088008423dd1000000000000000000000000000000000100304050606288000");
     challenge.extend(
         hex("0001020305258607")
@@ -63,21 +63,31 @@ fn provision_gba(host: &mut Host) {
     checked(host, &lifetime);
 }
 
-fn relay(host: &mut Host, naf: &str, transaction: &str, mut sw: Vec<u8>) {
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
-    let mut peer = Command::new("python3")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../vesta-testkit/tools/prose-ctf.py"
-        ))
-        .args([naf, transaction])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut sender = peer.stdin.take().unwrap();
-    let mut receiver = BufReader::new(peer.stdout.take().unwrap());
+type Flights = std::collections::VecDeque<(Vec<u8>, Vec<u8>)>;
+
+fn replay(capture: &str) -> Flights {
+    let flights: Flights = capture
+        .lines()
+        .map(|line| {
+            let (sent, received) = line.split_once(' ').unwrap();
+            (
+                hex(sent),
+                if received == "-" {
+                    Vec::new()
+                } else {
+                    hex(received)
+                },
+            )
+        })
+        .collect();
+    let hello = &flights.front().unwrap().0;
+    assert_eq!(hello[0], 22);
+    assert_eq!(hello[5], 1);
+    crate::crypto::tls_psk::PC3CH_REPLAY_RANDOM.set(Some(hello[11..43].try_into().unwrap()));
+    flights
+}
+
+fn relay(host: &mut Host, mut flights: Flights, mut sw: Vec<u8>) {
     let mut incoming = std::collections::VecDeque::new();
     let mut closed = false;
     for _ in 0..128 {
@@ -117,14 +127,15 @@ fn relay(host: &mut Host, naf: &str, transaction: &str, mut sw: Vec<u8>) {
             }
             0x43 => {
                 let bytes = der::next(&mut fields, 0xb6).unwrap().value;
-                for b in bytes {
-                    write!(sender, "{b:02x}").unwrap();
+                let (expected, _) = flights.front_mut().unwrap();
+                assert!(
+                    expected.starts_with(bytes),
+                    "unexpected PC3ch client record"
+                );
+                expected.drain(..bytes.len());
+                if expected.is_empty() {
+                    incoming.extend(flights.pop_front().unwrap().1);
                 }
-                writeln!(sender).unwrap();
-                sender.flush().unwrap();
-                let mut line = String::new();
-                assert_ne!(receiver.read_line(&mut line).unwrap(), 0);
-                incoming.extend(hex(line.trim()));
                 result.extend(hex("b70180"));
             }
             0x42 => {
@@ -149,8 +160,7 @@ fn relay(host: &mut Host, naf: &str, transaction: &str, mut sw: Vec<u8>) {
             break;
         }
     }
-    drop(sender);
-    assert!(peer.wait().unwrap().success());
+    assert!(flights.is_empty());
     assert!(
         closed && sw == [0x90, 0],
         "BIP transaction did not complete"
@@ -158,12 +168,11 @@ fn relay(host: &mut Host, naf: &str, transaction: &str, mut sw: Vec<u8>) {
 }
 
 #[test]
-#[ignore = "requires VESTA-PROSE-GBA UPP and Python 3.13+ with TLS-PSK support"]
+#[ignore = "requires the VESTA-PROSE-GBA public fixture"]
 fn prose_authenticated_pc3ch_matches_report_after_reopen() {
     let package = fixture(true);
     let path = database_with_upp("prose-ctf", &package, None);
     let mut host = open(&path);
-    let naf = "prose-function.mnc001.mcc001.pub.3gppnetwork.org";
     for (i, p) in REPORT.chunks(243).enumerate() {
         assert_eq!(host.transmit(&envelope(p, i == 1)), [0x90, 0]);
     }
@@ -173,7 +182,24 @@ fn prose_authenticated_pc3ch_matches_report_after_reopen() {
     tp[37] = 8;
     tp[5 + 2] |= 0x80;
     tp[5 + 21] |= 0x10;
-    for (transaction, count) in [("41", 1), ("reject", 1), ("42", 0)] {
+    for (transaction, count, capture) in [
+        (
+            "41",
+            1,
+            include_str!("../../../vesta-testkit/fixtures/tls-psk/prose-41.hex"),
+        ),
+        (
+            "reject",
+            1,
+            include_str!("../../../vesta-testkit/fixtures/tls-psk/prose-reject.hex"),
+        ),
+        (
+            "42",
+            0,
+            include_str!("../../../vesta-testkit/fixtures/tls-psk/prose-42.hex"),
+        ),
+    ] {
+        let flights = replay(capture);
         let mut host = open_ota_terminal(&path, None);
         let mut sw = host.transmit(&tp);
         if transaction == "41" {
@@ -195,7 +221,7 @@ fn prose_authenticated_pc3ch_matches_report_after_reopen() {
             sw = host.transmit(&hex("801400000c810301010182028281830100"));
         }
         let before = host.card.free_nvm_bytes;
-        relay(&mut host, naf, transaction, sw);
+        relay(&mut host, flights, sw);
         let released = if count == 0 { REPORT.len() as u32 } else { 0 };
         assert_eq!(host.card.free_nvm_bytes, before + released);
         let actual: usize = host

@@ -6,21 +6,9 @@ pub fn begin(version: u8, keys: [&[u8]; 3], host: &[u8], option: u8) -> Result<(
         return Err(Sw::LENGTH);
     }
     let mut card = vec![0; host.len()];
-    crate::identity::crypto(openssl::rand::rand_bytes(&mut card))?;
+    crate::identity::crypto(getrandom::fill(&mut card))?;
     Session::with_option_and_challenge(version, keys, host, &card, option)
 }
-#[cfg(test)]
-use openssl::symm::Cipher;
-#[cfg(test)]
-pub(crate) fn cbc(len: usize) -> Result<Cipher> {
-    match len {
-        16 => Ok(Cipher::aes_128_cbc()),
-        24 => Ok(Cipher::aes_192_cbc()),
-        32 => Ok(Cipher::aes_256_cbc()),
-        _ => Err(Sw::DATA),
-    }
-}
-
 #[cfg(test)]
 fn derive(key: &[u8], label: u8, output: &mut [u8], context: &[u8]) -> Result<()> {
     let mut input = vec![0; 16];
@@ -44,8 +32,7 @@ mod tests {
             .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
     }
-    use crate::scp::bsp::crypt;
-    use openssl::symm::Mode;
+    use vesta_scp::scp03::cbc;
     #[test]
     #[ignore = "requires the controlled security domain in VESTA_TEST_LAB"]
     fn replace_whole_keyset_survives_commit_failure_and_restart() {
@@ -110,22 +97,10 @@ mod tests {
                 let width = key.len();
                 let mut padded = key.clone();
                 padded.resize(width.next_multiple_of(16), 0x5a);
-                let encrypted = crypt(
-                    cbc(dek.len()).unwrap(),
-                    Mode::Encrypt,
-                    dek,
-                    Some(&[0; 16]),
-                    &padded,
-                )
-                .unwrap();
-                let kcv = crypt(
-                    cbc(width).unwrap(),
-                    Mode::Encrypt,
-                    key,
-                    Some(&[0; 16]),
-                    &[1; 16],
-                )
-                .unwrap();
+                let mut encrypted = padded.to_vec();
+                cbc(dek, true, &[0; 16], &mut encrypted).unwrap();
+                let mut kcv = [1; 16].to_vec();
+                cbc(key, true, &[0; 16], &mut kcv).unwrap();
                 fields.extend([0x88, 1 + encrypted.len() as u8, width as u8]);
                 fields.extend(encrypted);
                 fields.push(3);

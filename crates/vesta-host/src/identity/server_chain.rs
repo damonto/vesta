@@ -2,9 +2,11 @@
 use super::roles::{check_role, registered_id, role_oid, Role};
 use super::servers::ServerRole;
 use super::{issued_by, optional_cert, Identity};
+use crate::crypto::certificate::X509;
 use crate::Error;
-use openssl::x509::X509;
+use pkcs8::{der::Decode, AssociatedOid};
 use std::path::Path;
+use x509_cert::ext::pkix::{CrlDistributionPoints, KeyUsage};
 
 pub(super) struct ServerChain {
     pub issuers: Vec<X509>,
@@ -78,19 +80,16 @@ impl ServerChain {
             }
             // Tables 10a, 12b, 13, 13a and 15: only a CA that manages
             // revocation can distribute a CRL covering its child.
-            let usage = super::required_extension(issuer, &[0x55, 0x1d, 15], true)
+            let usage = issuer
+                .required_extension(KeyUsage::OID, true)
                 .map_err(|_| "invalid issuer key usage")?;
-            let signs_crls = crate::der::single(&usage, 3)
-                .ok()
-                .and_then(|bits| bits.get(1))
-                .is_some_and(|bits| bits & 2 != 0);
-            let points = super::optional_extension(child, &[0x55, 0x1d, 31])
-                .map_err(|_| "invalid CRL distribution points")?;
+            let signs_crls = KeyUsage::from_der(usage)?.crl_sign();
+            let points = child.extension(CrlDistributionPoints::OID);
             if signs_crls != points.is_some() {
                 return Err("issuer CRL usage and certificate distribution points disagree".into());
             }
-            if let Some(der) = points {
-                crate::crl::cert_points(&der)
+            if let Some(ext) = points {
+                crate::crl::cert_points(ext.extn_value.as_bytes())
                     .map_err(|_| "invalid CRL distribution point names")?;
             }
             child = issuer;

@@ -86,7 +86,6 @@ certs="$PYSIM/smdpp-data/certs"
 cp -R "$lab/identity" "$lab/sysmocom-identity"
 cp "$certs/DPauth/CERT_S_SM_DPauth_ECDSA_NIST.der" "$lab/sysmocom-identity/dpauth.der"
 cp "$certs/DPpb/CERT_S_SM_DPpb_ECDSA_NIST.der" "$lab/sysmocom-identity/dppb.der"
-openssl x509 -inform DER -in "$lab/identity/ci.der" -out "$lab/ci.pem"
 target/debug/vesta init "$lab/public.db" 89049032123451234512345678901235
 target/debug/vesta serve "$lab/public.db" --listen-address 127.0.0.1:3240 \
   --identity-dir "$lab/sysmocom-identity" --smdp-address smdpp.test.rsp.sysmocom.de

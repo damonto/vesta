@@ -7,7 +7,6 @@ import socket
 import stat
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -59,8 +58,6 @@ def main():
         folder, = work.iterdir()
         executable = "vesta.exe" if args.archive.suffix == ".zip" else "vesta"
         expected = {executable, "LICENSE", "BUILD-INFO.txt", "README.md"}
-        if sys.platform in {"darwin", "win32"}:
-            expected.add("LICENSE-OpenSSL.txt")
         if {p.name for p in folder.iterdir()} != expected:
             raise RuntimeError("Incomplete or unexpected release contents")
         binary = folder / executable

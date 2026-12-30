@@ -3,6 +3,7 @@ mod ara;
 mod backend;
 mod cli;
 mod crl;
+mod crypto;
 mod csim_packet;
 mod enterprise;
 mod identity;

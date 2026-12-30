@@ -6,22 +6,22 @@ Each target runs workspace Clippy and ordinary tests. Native runners unpack the 
 
 ## Build a desktop release locally
 
-On Windows x64, use the MSVC Rust toolchain, Visual Studio C++ Build Tools with the Windows SDK, and native Windows Perl. On Apple Silicon, use the ARM64 Rust toolchain, Xcode Command Line Tools and Perl. From the repository root, run:
+On Windows x64, use the MSVC Rust toolchain and Visual Studio C++ Build Tools with the Windows SDK. On Apple Silicon, use the ARM64 Rust toolchain and Xcode Command Line Tools. Run the build from the repository root.
 
 ```sh
-cargo build -j 1 --locked --release -p vesta-host --features vendored-openssl
+cargo build -j 1 --locked --release -p vesta-host
 ```
 
-The executable is `target/release/vesta.exe` on Windows or `target/release/vesta` on macOS. To build RSP v3, use `--no-default-features --features rsp-v3,vendored-openssl`.
+The executable is `target/release/vesta.exe` on Windows or `target/release/vesta` on macOS. To build RSP v3, use `--no-default-features --features rsp-v3`.
 
 ## Cross-compile from Linux
 
-Install the target Rust standard libraries with `rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin`. The Windows and macOS builds compile bundled SQLite and statically link OpenSSL. Install Perl and make on the build machine. The examples limit Cargo to one build job.
+Install the target Rust standard libraries with `rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin`. The target C compiler builds bundled SQLite. The examples limit Cargo to one build job.
 
 For an optional Windows GNU build from Linux, install the MinGW-w64 x86_64 C compiler and binutils, then run:
 
 ```sh
-cargo build -j 1 --locked --release -p vesta-host --target x86_64-pc-windows-gnu --features vendored-openssl
+cargo build -j 1 --locked --release -p vesta-host --target x86_64-pc-windows-gnu
 ```
 
 For macOS ARM64, supply an extracted macOS SDK and install Clang, LLD (including `ld64.lld`), `llvm-ar` and `llvm-ranlib`. Run from the repository root with the absolute path to your SDK:
@@ -33,10 +33,10 @@ export CC_aarch64_apple_darwin="$PWD/.github/scripts/darwin-cc.sh"
 export AR_aarch64_apple_darwin=llvm-ar
 export RANLIB_aarch64_apple_darwin=llvm-ranlib
 export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$CC_aarch64_apple_darwin"
-cargo build -j 1 --locked --release -p vesta-host --target aarch64-apple-darwin --features vendored-openssl
+cargo build -j 1 --locked --release -p vesta-host --target aarch64-apple-darwin
 ```
 
-The executables appear under `target/<target>/release/`. To build v3, replace `--features vendored-openssl` with `--no-default-features --features rsp-v3,vendored-openssl`. Package or copy the first edition before building the second in the same directory.
+The executables appear under `target/<target>/release/`. To build v3, add `--no-default-features --features rsp-v3`. Package or copy the first edition before building the second in the same directory.
 
 ## Publish a release
 

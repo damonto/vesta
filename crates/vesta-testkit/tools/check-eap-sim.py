@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Exercise RFC 4186 full authentication and fast re-authentication over Linux USB/IP.
 
-Run with the public prepare-lab.py fixture, pySim, cryptography and system libcrypto.
+Run with the public prepare-lab.py fixture, pySim and cryptography.
 """
 import argparse
-import ctypes
-from ctypes.util import find_library
 import hashlib
 import hmac
 import os
@@ -20,6 +18,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pySim.esim.saip import asn1
 
 from lab_card import init_command
+import fixture_crypto
 
 TOOLS = Path(__file__).resolve().parent
 USB = runpy.run_path(str(TOOLS / 'check-annex-k-download.py'))
@@ -61,27 +60,13 @@ def profile_with_eap(package):
     return result
 
 
-class Sha1Context(ctypes.Structure):
-    """Public OpenSSL SHA_CTX layout from openssl/sha.h."""
-    _fields_ = [('state', ctypes.c_uint32 * 5), ('bit_count', ctypes.c_uint32 * 2),
-                ('data', ctypes.c_uint32 * 16), ('num', ctypes.c_uint)]
-
-
 def expand(seed):
     # RFC 4186 Appendix B uses the SHA-1 compression function without message padding.
-    crypto = ctypes.CDLL(find_library('crypto'))
-    crypto.SHA1_Init.argtypes = [ctypes.POINTER(Sha1Context)]
-    crypto.SHA1_Transform.argtypes = [ctypes.POINTER(Sha1Context), ctypes.c_char_p]
-    crypto.SHA1_Transform.restype = None
     assert len(seed) == 20
     xkey = int.from_bytes(seed, 'big')
     keys = bytearray()
     for _ in range(8):
-        ctx = Sha1Context()
-        if crypto.SHA1_Init(ctypes.byref(ctx)) != 1:
-            raise RuntimeError('SHA1_Init failed')
-        crypto.SHA1_Transform(ctypes.byref(ctx), xkey.to_bytes(20, 'big') + bytes(44))
-        word = struct.pack('>5I', *ctx.state)
+        word = fixture_crypto.run('sha1-block', data=xkey.to_bytes(20, 'big') + bytes(44))
         xkey = (1 + xkey + int.from_bytes(word, 'big')) % (1 << 160)
         keys.extend(word)
     return bytes(keys)

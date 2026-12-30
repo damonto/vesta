@@ -395,10 +395,9 @@ impl Component {
 #[cfg(test)]
 mod tests {
     use crate::runtime::Host;
-    use crate::scp::{bsp::crypt, scp03::cbc};
-    use openssl::symm::Mode;
     use vesta_card::OtaOrigin;
     use vesta_ccid::ReaderCard;
+    use vesta_scp::scp03::cbc;
 
     fn open(path: &std::path::Path) -> Host {
         let mut host = Host::open(path, None).unwrap();
@@ -417,22 +416,10 @@ mod tests {
     fn put(version: u8, dek: &[u8], p1: u8, p2: u8, keys: &[&[u8]]) -> Vec<u8> {
         let mut data = vec![version];
         for (offset, key) in keys.iter().enumerate() {
-            let encrypted = crypt(
-                cbc(dek.len()).unwrap(),
-                Mode::Encrypt,
-                dek,
-                Some(&[0; 16]),
-                key,
-            )
-            .unwrap();
-            let check = crypt(
-                cbc(key.len()).unwrap(),
-                Mode::Encrypt,
-                key,
-                Some(&[0; 16]),
-                &[1; 16],
-            )
-            .unwrap();
+            let mut encrypted = key.to_vec();
+            cbc(dek, true, &[0; 16], &mut encrypted).unwrap();
+            let mut check = [1; 16].to_vec();
+            cbc(key, true, &[0; 16], &mut check).unwrap();
             let kid = (1..=15).contains(&version) && usize::from(p2 & 0x7f) + offset == 2;
             data.extend([
                 0x88,

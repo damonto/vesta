@@ -1,6 +1,6 @@
 //! Private Remote UIM application. See docs/design/uim-remote-compat.md.
 use super::RemoteCard;
-use openssl::sha::Sha256;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -251,7 +251,7 @@ fn frame(cmd: &[u8], id: u32, raw: &[u8], offset: usize, whole: bool) -> Vec<u8>
     let mut hash = Sha256::new();
     hash.update(cmd);
     hash.update(&reply);
-    reply.extend(hash.finish());
+    reply.extend(hash.finalize());
     reply.resize(size, 0);
     reply
 }
@@ -270,7 +270,7 @@ mod tests {
             assert_eq!(reply.len(), size);
             let end = 16 + if len > 8144 { 208 } else { len };
             assert_eq!(&reply[16..end], &raw[..end - 16]);
-            let digest = openssl::sha::sha256(&[&cmd[..], &reply[..end]].concat());
+            let digest = crate::crypto::sha256(&[&cmd[..], &reply[..end]].concat());
             assert_eq!(&reply[end..end + 32], &digest);
             assert!(reply[end + 32..size].iter().all(|&b| b == 0));
         }
@@ -291,7 +291,7 @@ mod tests {
         let mut expected = b"VST1\0\0\0\0\0\0\x03\xd0\0\0\0\0".to_vec();
         expected.extend((0..974).map(|i| (i % 251) as u8));
         expected.extend([0x90, 0]);
-        let digest = openssl::sha::sha256(&[&probe[..9], &expected].concat());
+        let digest = crate::crypto::sha256(&[&probe[..9], &expected].concat());
         expected.extend(digest);
         expected.extend([0x90, 0]);
 

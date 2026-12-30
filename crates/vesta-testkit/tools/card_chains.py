@@ -1,8 +1,9 @@
 """SGP.26 card-signing laboratories with correctly ordered constrained RDNs."""
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
+
+import fixture_crypto
 
 
 def prepare_card_chains(lab, archive):
@@ -13,32 +14,17 @@ def prepare_card_chains(lab, archive):
         def read(name):
             return fixtures.read(base + name)
 
-        def issue(key, subject, issuer, issuer_key, extensions, destination):
+        def issue(key, subject, issuer, issuer_key, template, destination):
             (work / "key.pem").write_bytes(key)
             (work / "issuer-key.pem").write_bytes(issuer_key)
-            (work / "extensions.cnf").write_bytes(extensions)
-            subprocess.run(["openssl", "req", "-new", "-key", work / "key.pem", "-subj", subject,
-                            "-out", work / "request.pem"], check=True)
-            subprocess.run(["openssl", "x509", "-req", "-in", work / "request.pem",
-                            "-CA", issuer, "-CAkey", work / "issuer-key.pem",
-                            "-extfile", work / "extensions.cnf", "-days", "365",
-                            "-sha256", "-outform", "DER", "-out", destination], check=True)
+            fixture_crypto.issue(template, work / "key.pem", subject, issuer, work / "issuer-key.pem",
+                                 destination, "--days", 365)
 
         def issue_crl(destination, cert, key, url, ca_only, date):
-            (work / "index").write_text("")
-            (work / "number").write_text("01\n")
-            (work / "ca.pem").write_bytes(cert)
+            (work / "ca.der").write_bytes(cert)
             (work / "ca-key.pem").write_bytes(key)
-            (work / "crl.cnf").write_text(
-                "[ca]\ndefault_ca=issuer\n[issuer]\ncertificate=ca.pem\nprivate_key=ca-key.pem\n"
-                "database=index\ncrlnumber=number\ndefault_md=sha256\ncrl_extensions=ext\n"
-                "[ext]\nauthorityKeyIdentifier=critical,keyid:always\n"
-                "issuingDistributionPoint=critical,@point\n[point]\n"
-                + ("onlyCA=TRUE\n" if ca_only else "onlyuser=TRUE\n") + f"fullname=URI:{url}\n")
-            subprocess.run(["openssl", "ca", "-gencrl", "-config", "crl.cnf", "-out", "crl.pem",
-                            "-crl_lastupdate", date, "-crl_nextupdate", "20270701000000Z"],
-                           cwd=work, check=True)
-            subprocess.run(["openssl", "crl", "-in", work / "crl.pem", "-outform", "DER", "-out", destination], check=True)
+            options = ["--ca-only"] if ca_only else []
+            destination.write_bytes(fixture_crypto.run("crl", work / "ca.der", work / "ca-key.pem", date, url, *options))
 
         for variant in "ABC":
             prefix = f"Variant {variant}/"
@@ -71,27 +57,27 @@ def prepare_card_chains(lab, archive):
             if variant in "AC":
                 sub_key = read(prefix + "EUM_SUB_CA/SK_EUMSubCA_SIG_NIST.pem")
                 sub = identity / "eum-subca.der"
-                issue(sub_key, "/O=RSP Test EUM/CN=Lab EUM SubCA", issuer, issuer_key,
-                      read(prefix + "EUM_SUB_CA/EUMSubCA-ext.cnf"), sub)
+                issue(sub_key, "CN=Lab EUM SubCA,O=RSP Test EUM", issuer, issuer_key,
+                      read(prefix + f"EUM_SUB_CA/CERT_EUMSubCA_VAR{variant}_SIG_NIST.der"), sub)
                 issuer, issuer_key = sub, sub_key
             key = read(prefix + "EUICC/SK_EUICC_SIG_NIST.pem")
             (identity / "euicc-key.pem").write_bytes(key)
-            issue(key, "/O=RSP Test EUM/serialNumber=89049032123451234512345678901235/CN=Lab eUICC",
-                  issuer, issuer_key, read(prefix + "EUICC/eUICC-ext.cnf"), identity / "euicc.der")
+            issue(key, "CN=Lab eUICC,serialNumber=89049032123451234512345678901235,O=RSP Test EUM",
+                  issuer, issuer_key, read(prefix + f"EUICC/CERT_EUICC_VAR{variant}_SIG_NIST.der"), identity / "euicc.der")
 
             # Each stapled list covers the chain presented by this server.
             # For B the CI SubCA signs the leaf directly; for C it signs the service SubCA.
-            issuers = [("root", "CI/", "CERT_CI_SIG_NIST.pem", "SK_CI_SIG_NIST.pem",
-                        "ci", True, "20260101000000Z")]
+            issuers = [("root", "CI/", "CERT_CI_SIG_NIST.der", "SK_CI_SIG_NIST.pem",
+                        "ci", True, "2026-01-01T00:00:00Z")]
             if variant in "BC":
-                issuers.append(("ci-subca", "CI_subCA/", "CERT_CISubCA_SIG_NIST.pem", "SK_CISubCA_SIG_NIST.pem",
-                                "ci", variant == "C", "20260201000000Z"))
+                issuers.append(("ci-subca", "CI_subCA/", "CERT_CISubCA_SIG_NIST.der", "SK_CISubCA_SIG_NIST.pem",
+                                "ci", variant == "C", "2026-02-01T00:00:00Z"))
             if variant in "AC":
                 for service, entity in [("DP", "SM-DP+"), ("DS", "SM-DS")]:
                     issuers.append((service.lower(), prefix + f"{entity}/SM_{service}SubCA/",
-                                    f"CERT_SM_{service}SubCA_VAR{variant}_SIG_NIST.pem",
+                                    f"CERT_SM_{service}SubCA_VAR{variant}_SIG_NIST.der",
                                     f"SK_SM_{service}SubCA_SIG_NIST.pem", f"sm{service.lower()}",
-                                    False, "20260301000000Z"))
+                                    False, "2026-03-01T00:00:00Z"))
             for name, path, cert, key, host, ca_only, date in issuers:
                 issue_crl(card / f"{name}.crl", read(path + cert), read(path + key),
                           f"http://{host}.test.example.com/CRL-1.crl", ca_only, date)

@@ -1,12 +1,14 @@
 //! C.S0016-D §§5.5 and 5.9. Only the password-masked mobile result crosses the card interface.
 use super::{
-    crypto, BigNum, BigNumContext, CsimRootKeyAgreement, Result, Root, Secret, Sw, Zeroizing,
+    exponent, group, integer, CsimRootKeyAgreement, Residue, Result, Root, Sw, Zeroizing, MODP_1024,
 };
 use crate::cli::{parse_hex_octets, parse_iccid};
+use crate::crypto::sha256;
 use crate::runtime::Host;
 use crate::{aka::csim::installed_csim, Error};
-use openssl::sha::{sha1, sha256};
+use crypto_bigint::{NonZero, U1024, U2048, U384};
 use rusqlite::{params, Connection, OptionalExtension};
+use sha1::{Digest, Sha1};
 use std::{fs::File, io::Read, path::Path};
 
 pub(crate) fn provision_password(
@@ -58,14 +60,16 @@ impl Root {
             output.copy_from_slice(&digest[digest.len() - output.len()..]);
         };
         match self {
-            Self::Access => copy_tail(Zeroizing::new(sha1(input)).as_slice()),
+            Self::Access => {
+                copy_tail(Zeroizing::new(<[u8; 20]>::from(Sha1::digest(input))).as_slice())
+            }
             Self::Ehrpd => copy_tail(Zeroizing::new(sha256(input)).as_slice()),
         }
     }
 }
 
 /// The two password masks have different role prefixes (MS=1, BS=2).
-fn password_mask(role: u32, password: &[u8; 16], root: Root) -> Result<Secret> {
+fn password_mask(role: u32, password: &[u8; 16], root: Root) -> Result<Zeroizing<Residue>> {
     let mut input = Zeroizing::new([0; 24]);
     input[..4].copy_from_slice(&role.to_be_bytes());
     input[8..].copy_from_slice(password);
@@ -80,52 +84,47 @@ fn password_mask(role: u32, password: &[u8; 16], root: Root) -> Result<Secret> {
         input[4..8].copy_from_slice(&counter.to_be_bytes());
         root.hash_tail(input.as_slice(), part);
     }
-    let mut value = Secret::new()?;
-    crypto(value.0.copy_from_slice(mask.as_slice()))?;
-    Ok(value)
+    let mut wide = Zeroizing::new([0; 256]);
+    wide[112..].copy_from_slice(mask.as_slice());
+    let value = Zeroizing::new(U2048::from_be_slice(wide.as_slice()));
+    let reduced = Zeroizing::new(
+        value
+            .rem(&NonZero::new(MODP_1024.resize()).unwrap())
+            .resize(),
+    );
+    Ok(Zeroizing::new(Residue::new(&reduced, group(MODP_1024)?)))
 }
 
 struct Enhanced {
     root: Root,
-    prime: BigNum,
-    exponent: Secret,
+    exponent: Zeroizing<U384>,
     password: Zeroizing<[u8; 16]>,
-    mobile_public: Secret,
-    inverse_bs_mask: Secret,
+    mobile_public: Zeroizing<U1024>,
+    inverse_bs_mask: Zeroizing<Residue>,
     ms_result: [u8; 128],
 }
 
 impl Enhanced {
     fn new(password: Zeroizing<[u8; 16]>, root: Root) -> Result<Self> {
-        let prime = crypto(BigNum::get_rfc2409_prime_1024())?;
-        let generator = crypto(BigNum::from_u32(13))?;
-        let mut ctx = crypto(BigNumContext::new_secure())?;
-        let exponent = Secret::exponent::<48>()?;
-        let mut mobile_public = Secret::new()?;
-        crypto(
-            mobile_public
-                .0
-                .mod_exp(&generator, &exponent.0, &prime, &mut ctx),
-        )?;
-        let ms_mask = password_mask(1, &password, root)?;
-        let mut masked = crypto(BigNum::new())?;
-        crypto(masked.mod_mul(&ms_mask.0, &mobile_public.0, &prime, &mut ctx))?;
-        if masked.num_bits() == 0 {
+        let params = group(MODP_1024)?;
+        let exponent = exponent::<48>()?;
+        let mobile = Zeroizing::new(Residue::new(&U1024::from_u8(13), params).pow(&exponent));
+        let mobile_public = Zeroizing::new(mobile.retrieve());
+        let mobile_mask = password_mask(1, &password, root)?;
+        let masked = mobile.mul(&mobile_mask).retrieve();
+        if masked == U1024::ZERO {
             return Err(Sw::CONDITIONS);
         }
-        let bs_mask = password_mask(2, &password, root)?;
-        let mut inverse_bs_mask = Secret::new()?;
-        crypto(inverse_bs_mask.0.mod_inverse(&bs_mask.0, &prime, &mut ctx))?;
+        let inverse_bs_mask = Zeroizing::new(
+            Option::from(password_mask(2, &password, root)?.inv()).ok_or(Sw::CONDITIONS)?,
+        );
         Ok(Self {
             root,
-            prime,
             exponent,
             password,
             mobile_public,
             inverse_bs_mask,
-            ms_result: crypto(masked.to_vec_padded(128))?
-                .try_into()
-                .map_err(|_| Sw::DATA)?,
+            ms_result: masked.to_be_bytes(),
         })
     }
 }
@@ -139,28 +138,18 @@ impl CsimRootKeyAgreement for Enhanced {
         if !(1..=128).contains(&bs_result.len()) {
             return Err(Sw::DATA);
         }
-        let masked = crypto(BigNum::from_slice(bs_result))?;
-        if masked.num_bits() == 0 || masked >= self.prime {
+        let masked = integer(bs_result)?;
+        if masked == U1024::ZERO || masked >= MODP_1024 {
             return Err(Sw::DATA);
         }
-        let mut ctx = crypto(BigNumContext::new_secure())?;
-        let mut base_public = Secret::new()?;
-        crypto(
-            base_public
-                .0
-                .mod_mul(&masked, &self.inverse_bs_mask.0, &self.prime, &mut ctx),
-        )?;
-        let mut limit = crypto(self.prime.to_owned())?;
-        crypto(limit.sub_word(1))?;
-        if base_public.0.num_bits() < 2 || base_public.0 >= limit {
+        let base = Zeroizing::new(
+            Residue::new(&masked, *self.inverse_bs_mask.params()).mul(&self.inverse_bs_mask),
+        );
+        let base_public = Zeroizing::new(base.retrieve());
+        if *base_public < U1024::from_u8(2) || *base_public >= MODP_1024.wrapping_sub(&U1024::ONE) {
             return Err(Sw::DATA);
         }
-        let mut shared = Secret::new()?;
-        crypto(
-            shared
-                .0
-                .mod_exp(&base_public.0, &self.exponent.0, &self.prime, &mut ctx),
-        )?;
+        let shared = Zeroizing::new(base.pow(&self.exponent).retrieve());
         // §§5.5.3 and 5.9.3 hash the 3200-bit MS_PARAM twice, with one header.
         const PARAM_LEN: usize = 16 + 3 * 128;
         let mut input = Zeroizing::new(Vec::with_capacity(8 + 2 * PARAM_LEN));
@@ -168,7 +157,7 @@ impl CsimRootKeyAgreement for Enhanced {
         input.extend_from_slice(&((PARAM_LEN * 8) as u32).to_be_bytes());
         input.extend_from_slice(self.password.as_slice());
         for field in [&self.mobile_public, &base_public, &shared] {
-            input.extend_from_slice(&Zeroizing::new(crypto(field.0.to_vec_padded(128))?));
+            input.extend_from_slice(Zeroizing::new(field.to_be_bytes()).as_slice());
         }
         input.extend_from_within(8..);
         let mut key = Zeroizing::new([0; 16]);

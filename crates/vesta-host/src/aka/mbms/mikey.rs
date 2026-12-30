@@ -1,6 +1,7 @@
 //! TS 33.246 §6.4. The BM-SC transports keys in pre-shared-key MIKEY messages.
 use crate::der::Result;
-use openssl::{hash::MessageDigest, memcmp, pkey::PKey, sign::Signer, symm};
+use hmac::{Hmac, KeyInit, Mac};
+use sha1::Sha1;
 use vesta_card::Sw;
 use zeroize::Zeroizing;
 
@@ -215,7 +216,7 @@ impl<'a> Message<'a> {
     pub fn authenticate(&self, secret: &[u8], random: &[u8]) -> Result<Zeroizing<[u8; 20]>> {
         let key = self.derive::<20>(secret, random, 0x2d22ac75)?;
         let expected = mac(key.as_slice(), &[self.authenticated])?;
-        if !memcmp::eq(expected.as_slice(), self.mac) {
+        if !crate::crypto::equal(expected.as_slice(), self.mac) {
             return Err(Sw(0x9862));
         }
         Ok(key)
@@ -230,14 +231,9 @@ impl<'a> Message<'a> {
         for (byte, mask) in iv.iter_mut().zip(salt.iter()) {
             *byte ^= mask;
         }
-        symm::decrypt(
-            symm::Cipher::aes_128_ctr(),
-            key.as_slice(),
-            Some(iv.as_slice()),
-            self.ciphertext,
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| STORE)
+        crate::crypto::aes128_ctr(key.as_slice(), iv.as_slice(), self.ciphertext)
+            .map(Zeroizing::new)
+            .map_err(|_| STORE)
     }
 
     pub fn verification(&self, key: &[u8], ids: Ids<'_>) -> Result<Vec<u8>> {
@@ -261,12 +257,11 @@ impl<'a> Message<'a> {
 }
 
 fn mac(key: &[u8], parts: &[&[u8]]) -> Result<Zeroizing<Vec<u8>>> {
-    let key = PKey::hmac(key).map_err(|_| STORE)?;
-    let mut signer = Signer::new(MessageDigest::sha1(), &key).map_err(|_| STORE)?;
+    let mut signer = Hmac::<Sha1>::new_from_slice(key).map_err(|_| STORE)?;
     for part in parts {
-        signer.update(part).map_err(|_| STORE)?;
+        signer.update(part);
     }
-    signer.sign_to_vec().map(Zeroizing::new).map_err(|_| STORE)
+    Ok(Zeroizing::new(signer.finalize().into_bytes().to_vec()))
 }
 
 pub(super) struct ServiceKey<'a> {

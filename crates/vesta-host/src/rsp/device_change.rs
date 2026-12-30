@@ -88,13 +88,16 @@ impl Backend<'_> {
 mod tests {
     use super::*;
     use crate::cli::parse_eid;
+    use crate::crypto::{
+        ec::{PrivateKey, SignatureEncoding},
+        sha256,
+    };
     use crate::runtime::personalisation::personalise;
     use crate::runtime::Host;
     use crate::{
         der::{end, next},
         rsp::{Authenticated, Session},
     };
-    use openssl::{ecdsa::EcdsaSig, pkey::PKey, sha::sha256};
     use rusqlite::{params, Connection};
     use vesta_ccid::ReaderCard;
     use vesta_rsp::provisioning::protocol_error;
@@ -173,16 +176,12 @@ mod tests {
         };
         let pem = std::fs::read(lab.join("smdpp-data/certs/DPauth/SK_S_SM_DPauth_ECDSA_NIST.pem"))
             .unwrap();
-        let key = PKey::private_key_from_pem(&pem).unwrap().ec_key().unwrap();
+        let key = PrivateKey::from_pem(&pem).unwrap();
         let sign = |object: &[u8], prev: &[u8]| {
-            let s = EcdsaSig::sign(&sha256(&[object, prev].concat()), &key).unwrap();
             wrap(
                 0x5f37,
-                &[
-                    s.r().to_vec_padded(32).unwrap(),
-                    s.s().to_vec_padded(32).unwrap(),
-                ]
-                .concat(),
+                &key.sign_prehash(&sha256(&[object, prev].concat()), SignatureEncoding::Fixed)
+                    .unwrap(),
             )
         };
         // §§5.7.28–29 end the authenticated session after verifying the response.
