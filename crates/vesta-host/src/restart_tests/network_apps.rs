@@ -1061,3 +1061,95 @@ fn eap_sim_reauth_state_is_bound_to_the_subscription_and_transaction() {
     assert!(read(&mut open()) == EapSimState::default());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+#[ignore = "requires the SGP.26 identity and VESTA.der from prepare-lab.py"]
+fn mandatory_eap_aka_uses_the_usim_with_generic_files_after_restart() {
+    let aid = hex("a0000000871002ff49ff0589");
+    let package = eap_package(23);
+    let image = profile_image(&package).unwrap();
+    let usim = image.adf(&aid).unwrap();
+    let identity = image.eap_aka_identity(&aid).unwrap();
+    // Use the public TS.48 subscription and put the same files under
+    // the advertised DF using Generic File Management instead of PE-EAP.
+    let build = |fid: u16, status: u8| {
+        let mut upp = Vec::new();
+        let mut elements = package.as_slice();
+        while !elements.is_empty() {
+            let pe = der::take(&mut elements).unwrap();
+            if pe.tag != 0xbb {
+                upp.extend(pe.raw);
+                continue;
+            }
+            let mut ops = der::wrap(0x80, &usim.path);
+            let mut df = hex("820278218302");
+            df.extend(fid.to_be_bytes());
+            df.extend(hex("8b010ec60101"));
+            ops.extend(der::wrap(0x62, &df));
+            ops.extend(der::wrap(0x62, &hex("8202412183024f028b0102800101")));
+            ops.extend([0x81, 1, status]);
+            let mut fields = hex("a005800081011e");
+            fields.extend(der::wrap(0xa1, &der::wrap(0x30, &ops)));
+            upp.extend(der::wrap(0xa1, &fields));
+        }
+        assert_eq!(&upp[54..56], &[0xa5, 8]);
+        upp[2] += 2;
+        upp[55] += 2;
+        upp.splice(62..62, [0x8a, 0]);
+        upp
+    };
+    let valid = build(0x6d34, 0);
+    // The original binding remains usable, but a second advertised
+    // EAP service names an application absent from this Profile.
+    let mut missing = valid.clone();
+    let second = missing
+        .windows(4)
+        .position(|w| w == [0x83, 22, 0x61, 20])
+        .unwrap();
+    missing[second + 2..second + 24]
+        .copy_from_slice(&hex("61144f05f0000000aa730ba00980011781026d348200"));
+    for invalid in [build(0x6d35, 0), build(0x6d34, 4), missing] {
+        let mut statuses = Vec::new();
+        let actual = vesta_profile::interpret_with_entropy(
+            &invalid,
+            vesta_profile::ApduTransport::T0,
+            crate::runtime::platform_entropy,
+            |s| statuses.push(s),
+        );
+        assert_eq!(actual.err(), Some(vesta_profile::Error::RequiredService));
+        let last = statuses.last().unwrap();
+        assert_eq!(
+            (last.status, last.identification, last.offset),
+            (10, None, Some(62))
+        );
+    }
+    let dir = issuer_card(&valid);
+    for _ in 0..2 {
+        let mut host = Host::open(&dir.join("card.db"), Some((&dir, "localhost"))).unwrap();
+        host.power_on();
+        assert_ne!(host.card.uicc_capabilities()[1] & 4, 0);
+        for cmd in ["00a4040c0ca0000000871002ff49ff0589", "00a4000c026d34"] {
+            assert_eq!(host.transmit(&hex(cmd)), [0x90, 0]);
+        }
+        let mut expected = vec![2, 42, 0, 5 + identity.len() as u8, 1];
+        expected.extend(&identity);
+        expected.extend([0x90, 0]);
+        assert_eq!(host.transmit(&hex("0088000005012a00050100")), expected);
+        // Same zero RAND and TS.48 test AUTN as the direct USIM test in
+        // aka/tests.rs. The peer uses check-eap-sim.py's PRF with IK then CK.
+        let challenge = hex(concat!(
+            "0088000044012b00441701000001050000000000000000000000000000000000",
+            "0002050000030405060628800000010203052586070b05000087cb62611acd1e",
+            "601fd9795ffec5e28900",
+        ));
+        let answer = hex(concat!(
+            "022b00301701000003050080000102030405060708090a0b0c0d0e0f0b050000",
+            "58c562462fc54ed82949892bf5425e669000",
+        ));
+        assert_eq!(host.transmit(&challenge), answer);
+        assert_eq!(host.transmit(&hex("0088000004032b000400")), [0x90, 0]);
+        assert_eq!(host.transmit(&hex("00a4000c024f02")), [0x90, 0]);
+        assert_eq!(host.transmit(&hex("00b0000001")), [2, 0x90, 0]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

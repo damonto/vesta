@@ -45,6 +45,13 @@ pub struct ReferenceRoot {
 }
 
 impl ReferenceRoot {
+    pub(super) fn object(object: &super::package_objects::PackageObject) -> Exec<Self> {
+        Ok(Self {
+            owner: object.owner.clone().ok_or(super::FAULT)?,
+            identity: RootIdentity::Object(object.id.clone()),
+        })
+    }
+
     pub(super) fn lifetime(&self) -> Lifetime {
         match self.identity {
             RootIdentity::Array(_, _, lifetime) => lifetime,
@@ -419,10 +426,7 @@ pub(super) fn access(
             };
             let heap = cx.environment.package_arrays.ok_or(super::FAULT)?.borrow();
             let object = heap.objects.0.get(&id).ok_or(super::FAULT)?;
-            Some(Stored::Reference(ReferenceRoot {
-                owner: object.owner.clone().ok_or(super::FAULT)?,
-                identity: RootIdentity::Object(object.id.clone()),
-            }))
+            Some(Stored::Reference(ReferenceRoot::object(object)?))
         }
         Some(value) => Some(Stored::Word(if ty == FieldType::Int {
             value.integer()?
@@ -488,15 +492,22 @@ pub(super) fn access(
     }
 }
 
-pub(super) fn load_reference(cx: &mut Execution<'_>, root: ReferenceRoot) -> Exec<Option<Value>> {
-    let index = cx
-        .library_references
+pub(super) fn foreign_object(cx: &mut Execution<'_>, root: ReferenceRoot) -> Value {
+    Value::ForeignObject(reference_index(cx, &root))
+}
+
+fn reference_index(cx: &mut Execution<'_>, root: &ReferenceRoot) -> usize {
+    cx.library_references
         .iter()
         .position(|r| r.identity == root.identity)
         .unwrap_or_else(|| {
             cx.library_references.push(root.clone());
             cx.library_references.len() - 1
-        });
+        })
+}
+
+pub(super) fn load_reference(cx: &mut Execution<'_>, root: ReferenceRoot) -> Exec<Option<Value>> {
+    let index = reference_index(cx, &root);
     let heap = cx.environment.package_arrays.ok_or(super::FAULT)?.borrow();
     match root.identity {
         RootIdentity::Array(id, kind, _) => {

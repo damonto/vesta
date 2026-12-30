@@ -1018,6 +1018,10 @@ impl Program {
                     stack.extend(result);
                 }
                 Op::FileView(class, method) => {
+                    let class = match &cx.library_class_refs {
+                        Some(refs) => refs.reference(class).ok_or(FAULT)?,
+                        None => class,
+                    };
                     let count = usize::from(!method.factory()) + method.args().len();
                     let start = stack.len().checked_sub(count).ok_or(FAULT)?;
                     let result = method.invoke(class, cx, &stack[start..]);
@@ -1045,6 +1049,18 @@ impl Program {
                     stack.truncate(start);
                     match result {
                         Ok(value) => stack.extend(value),
+                        Err(error) => error.raise(cx)?,
+                    }
+                }
+                Op::SuspendUtil(method) => {
+                    let start = stack
+                        .len()
+                        .checked_sub(method.arguments().len())
+                        .ok_or(FAULT)?;
+                    let result = method.invoke(cx, &stack[start..]);
+                    stack.truncate(start);
+                    match result {
+                        Ok(value) => stack.extend(value.map(Value::Short)),
                         Err(error) => error.raise(cx)?,
                     }
                 }

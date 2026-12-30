@@ -16,8 +16,8 @@ pub(super) struct Channel {
     pub(super) mobile_ip: Option<alloc::boxed::Box<dyn MobileIpSession>>,
     pub(super) auth_blocks: naa::AuthenticationBlocks,
     // EAP key references can overlap native contexts. Never persist or
-    // carry these blocks through application or directory selection.
-    pub(super) eap_blocks: naa::AuthenticationBlocks,
+    // carry a transfer through application or directory selection.
+    pub(super) eap_transfer: Option<alloc::boxed::Box<dispatch::eap::Transfer>>,
     pub(super) applet_scp: security_domain::applet::Sessions,
     pub(super) secure_transfer: secure_channel::Transfer,
     pub(super) gba_connections: secure_channel::Connections,

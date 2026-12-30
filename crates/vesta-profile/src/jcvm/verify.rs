@@ -164,6 +164,8 @@ impl From<MethodType> for Kind {
             | MethodType::GeoException
             | MethodType::SimViewException
             | MethodType::UiccException
+            | MethodType::UiccSystemException
+            | MethodType::SuspendException
             | MethodType::AdminException
             | MethodType::ToolkitException
             | MethodType::DateTimeException
@@ -957,6 +959,8 @@ impl Program {
                                                     super::ExceptionClass::Toolkit
                                                         | super::ExceptionClass::SimView
                                                         | super::ExceptionClass::DateTime
+                                                        | super::ExceptionClass::UiccSystem
+                                                        | super::ExceptionClass::Suspend
                                                         | super::ExceptionClass::UiccAdmin
                                                         | super::ExceptionClass::Crypto
                                                         | super::ExceptionClass::String
@@ -1599,6 +1603,12 @@ impl Program {
                     if let Some(ty) = call.result() {
                         frame.stack.push(ty.into());
                     }
+                }
+                Op::SuspendUtil(method) => {
+                    for ty in method.arguments().iter().rev() {
+                        frame.pop((*ty).into())?;
+                    }
+                    frame.stack.push(Kind::Short);
                 }
                 Op::TerminalProfile(method) => {
                     for ty in method.arguments().iter().rev() {

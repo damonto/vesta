@@ -1795,3 +1795,179 @@ fn profile_download_subscribers_share_the_uicc_volatile_array() {
         assert_eq!(card.transmit(&[0x80, 0x41, 0, 0, 1]), [expected, 0x90, 0]);
     }
 }
+
+const TERMINAL_CAP: &[u8] =
+    include_bytes!("../../vesta-testkit/fixtures/javacard/terminal-capability.der");
+
+#[test]
+fn rel17_suspend_util_uses_unsigned_counts_and_big_endian_seconds() {
+    let mut card = applet_card(include_bytes!(
+        "../../vesta-testkit/fixtures/javacard/suspension.der"
+    ));
+    assert_eq!(select(&mut card, 1, &APP), [0x90, 0]);
+    for (unit, count, expected) in [
+        (0, 0, &[0][..]),
+        (0, 255, &[255]),
+        (1, 5, &[1, 44]),
+        (3, 1, &[1, 0x51, 0x80]),
+        (4, 255, &[0x0d, 0x21, 0xd1, 0x00]),
+    ] {
+        let mut reply = expected.to_vec();
+        reply.extend([0x90, 0]);
+        assert_eq!(card.transmit(&[0x81, 0x43, unit, count, 0]), reply);
+        let mut request = vec![0x81, 0x44, 0, 0, expected.len() as u8];
+        request.extend(expected);
+        request.push(2);
+        // secondsToTime uses the smallest unit that fits, so a day is 24 hours.
+        let time = if unit == 3 { [2, 24] } else { [unit, count] };
+        assert_eq!(card.transmit(&request), [time[0], time[1], 0x90, 0]);
+    }
+    for (seconds, op, result) in [(60, 1, 1), (59, 2, 1), (61, 3, 1), (60, 4, 0)] {
+        assert_eq!(
+            card.transmit(&[0x81, 0x45, seconds, op, 1]),
+            [result, 0x90, 0]
+        );
+    }
+    assert_eq!(card.transmit(&[0x81, 0x43, 5, 0, 0]), [0x6f, 1]);
+    assert_eq!(card.transmit(&[0x81, 0x45, 0, 5, 1]), [0x6f, 2]);
+    assert_eq!(
+        card.transmit(&[0x81, 0x44, 0, 0, 4, 0x0d, 0x2f, 0, 0, 2]),
+        [0x6f, 3]
+    );
+    assert_eq!(card.transmit(&[0x81, 0x46, 0, 0]), [0x6f, 9]);
+}
+
+#[test]
+fn rel17_terminal_capability_is_port_local_and_only_valid_commands_trigger_callbacks() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.set_highest_port(1).unwrap();
+    let image = vesta_profile::install(&applet_package(TERMINAL_CAP)).unwrap();
+    card.add_profile(installed_profile(image)).unwrap();
+    card.power_on();
+    let read = [0x81, 0x40, 0, 0, 0];
+    let event = [0x81, 0x41, 0, 0, 7];
+    assert_eq!(select(&mut card, 1, &APP), [0x90, 0]);
+    assert_eq!(card.transmit(&read), [0x6f, 1]);
+    assert_eq!(card.transmit(&[0x81, 0x43, 0, 0]), [0x6f, 7]);
+    assert_eq!(card.transmit(&[0x81, 0x44, 0, 0]), [0x6f, 9]);
+    let cmd = [0x80, 0xaa, 0, 0, 7, 0xa9, 5, 0x81, 0, 0x83, 1, 7];
+    assert_eq!(card.transmit(&cmd), [0x90, 0]);
+    assert_eq!(card.transmit(&[0x81, 0x46, 0, 0]), [0x90, 0]);
+    card.select_port(1).unwrap();
+    assert_eq!(card.transmit(&[0x80, 0xaa, 0, 0, 2, 0xa9, 0]), [0x90, 0]);
+    card.select_port(0).unwrap();
+    assert_eq!(
+        card.transmit(&[0x80, 0xaa, 0, 0, 4, 0xa9, 2, 0x83, 0]),
+        [0x6a, 0x80]
+    );
+    assert_eq!(
+        card.transmit(&read),
+        [0xa9, 0, 7, 0x81, 0, 0x83, 1, 7, 0x90, 0]
+    );
+    assert_eq!(card.transmit(&event), [0, 131, 0, 1, 7, 0, 0, 0x90, 0]);
+    assert_eq!(card.transmit(&[0x80, 0xaa, 0, 0, 2, 0xa9, 0]), [0x90, 0]);
+    assert_eq!(card.transmit(&read), [0xa9, 0, 2, 0x90, 0]);
+    assert_eq!(card.transmit(&event), [0, 131, 0, 2, 0, 0, 0, 0x90, 0]);
+    card.reset_port();
+    assert_eq!(select(&mut card, 1, &APP), [0x90, 0]);
+    assert_eq!(card.transmit(&read), [0x6f, 1]);
+}
+
+#[test]
+fn rel17_capability_propagates_only_a_single_subscribers_reply_busy() {
+    let mut card = applet_card(TERMINAL_CAP);
+    assert_eq!(select(&mut card, 1, &APP), [0x90, 0]);
+    let command = [0x80, 0xaa, 0, 0, 5, 0xa9, 3, 0x83, 1, 5];
+    for (reason, expected) in [(0x9300u16, 0x9300u16), (0x6a82, 0x9000), (0, 0x9000)] {
+        let [hi, lo] = reason.to_be_bytes();
+        assert_eq!(card.transmit(&[0x81, 0x4a, hi, lo]), [0x90, 0]);
+        assert_eq!(card.transmit(&command), expected.to_be_bytes());
+    }
+    assert_eq!(
+        card.transmit(&[0x81, 0x41, 0, 0, 7]),
+        [0, 131, 0, 3, 5, 0, 0, 0x90, 0]
+    );
+}
+
+#[test]
+fn rel17_capability_cursor_survives_a_t0_get_response() {
+    let mut card = applet_card(TERMINAL_CAP);
+    card.set_transport(ApduTransport::T0);
+    assert_eq!(select(&mut card, 1, &APP), [0x90, 0]);
+    assert_eq!(
+        card.transmit(&[0x80, 0xaa, 0, 0, 7, 0xa9, 5, 0x81, 0, 0x83, 1, 7]),
+        [0x90, 0]
+    );
+    assert_eq!(card.transmit(&[0x81, 0x49, 0x83, 0, 1, 0]), [0x61, 2]);
+    assert_eq!(card.transmit(&[1, 0xc0, 0, 0, 2]), [1, 7, 0x90, 0]);
+}
+
+#[test]
+fn rel17_capability_view_counts_ber_header_and_skips_multibyte_private_tags() {
+    let mut card = applet_card(TERMINAL_CAP);
+    assert_eq!(select(&mut card, 1, &APP), [0x90, 0]);
+    for (padding, length, size) in [(117, 127, 129), (118, 128, 131), (241, 252, 255)] {
+        let mut list = vec![0xdf, 0x81, 0x01, 1, 0x37, 0xc1, 1, 0x42];
+        list.extend(vesta_profile::apdu::tlv(0xc2, &vec![0x55; padding]));
+        assert_eq!(list.len(), length);
+        let mut cmd = vec![0x80, 0xaa, 0, 0, size];
+        cmd.extend(vesta_profile::apdu::tlv(0xa9, &list));
+        assert_eq!(card.transmit(&cmd), [0x90, 0]);
+        let mut expected = vec![0xa9, 0, size];
+        expected.extend(list);
+        expected.extend([0x90, 0]);
+        assert_eq!(card.transmit(&[0x81, 0x40, 0, 0, 0]), expected);
+        assert_eq!(card.transmit(&[0x81, 0x45, 0xc1, 1, 2]), [1, 0x42, 0x90, 0]);
+    }
+}
+
+#[test]
+fn rel17_negotiation_delivers_the_envelope_and_only_accepts_shorter_requests() {
+    let mut card = applet_card(TERMINAL_CAP);
+    assert_eq!(select(&mut card, 1, &APP), [0x90, 0]);
+    let mut profile = [0u8; 38];
+    profile[..5].copy_from_slice(&[0x80, 0x10, 0, 0, 33]);
+    profile[7] = 0x60;
+    profile[9] = 1;
+    profile[37] = 4;
+    assert_eq!(card.transmit(&profile), [0x91, 14]);
+    assert_eq!(
+        card.transmit(&[0x80, 0x12, 0, 0, 14]),
+        [0xd0, 12, 0x81, 3, 1, 5, 0, 0x82, 2, 0x81, 0x82, 0x99, 1, 28, 0x90, 0]
+    );
+    assert_eq!(
+        card.transmit(&[0x80, 0x14, 0, 0, 12, 0x81, 3, 1, 5, 0, 0x82, 2, 0x82, 0x81, 0x83, 1, 0]),
+        [0x90, 0]
+    );
+    let mut proposal = [
+        0x80, 0xc2, 0, 0, 13, 0xd6, 11, 0x99, 1, 28, 0x82, 2, 0x82, 0x81, 0x84, 2, 1, 0, 0,
+    ];
+    let read = [0x81, 0x41, 0, 0, 7];
+    assert_eq!(card.transmit(&proposal), [0x6a, 0x80]);
+    assert_eq!(card.transmit(&read), [0, 0, 0, 0, 0, 0, 0, 0x90, 0]);
+    proposal[17] = 30;
+    assert_eq!(card.transmit(&[0x81, 0x42, 0, 60]), [0x90, 0]);
+    assert_eq!(card.transmit(&proposal), [0x90, 0]);
+    assert_eq!(card.transmit(&read), [0, 36, 0, 1, 0xd6, 0, 0, 0x90, 0]);
+    assert_eq!(card.transmit(&[0x81, 0x42, 0, 15]), [0x90, 0]);
+    assert_eq!(
+        card.transmit(&proposal),
+        [0x91, 1, 2, 0x84, 2, 1, 15, 0x90, 0]
+    );
+    assert_eq!(card.transmit(&read), [0, 36, 0, 2, 0xd6, 0, 15, 0x90, 0]);
+    // The old 15-second counterproposal does not constrain a new negotiation.
+    assert_eq!(card.transmit(&[0x81, 0x42, 0, 60]), [0x90, 0]);
+    assert_eq!(card.transmit(&proposal), [0x90, 0]);
+    assert_eq!(card.transmit(&read), [0, 36, 0, 3, 0xd6, 0, 30, 0x90, 0]);
+    proposal[16..18].copy_from_slice(&[2, 25]); // 2.5 s, reported as 3 s.
+    assert_eq!(card.transmit(&[0x81, 0x42, 0, 2]), [0x90, 0]);
+    assert_eq!(
+        card.transmit(&proposal),
+        [0x91, 1, 2, 0x84, 2, 1, 2, 0x90, 0]
+    );
+    assert_eq!(card.transmit(&[0x81, 0x42, 0, 3]), [0x90, 0]);
+    assert_eq!(card.transmit(&proposal), [0x90, 0]);
+    assert_eq!(card.transmit(&read), [0, 36, 0, 5, 0xd6, 0, 3, 0x90, 0]);
+    assert_eq!(card.transmit(&[0x81, 0x4a, 0x93, 0]), [0x90, 0]);
+    assert_eq!(card.transmit(&proposal), [0x93, 0]);
+}

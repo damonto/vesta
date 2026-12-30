@@ -42,6 +42,7 @@ pub(super) struct PortSession {
     pub(super) pairing_identities: Vec<(Vec<u8>, [u8; 9])>,
     pub(super) terminal_profile: Vec<u8>,
     pub(super) terminal_capability: Vec<u8>,
+    pub(super) queued_capabilities: Vec<Vec<u8>>,
     pub(super) extended_channels: bool,
     pub(super) lpa_capabilities: u8,
     pub(super) fetched: bool,
@@ -51,6 +52,13 @@ pub(super) struct PortSession {
 }
 
 impl PortSession {
+    pub(super) fn capability_value(&self) -> Option<&[u8]> {
+        // Preserve the distinction between no command and a valid empty A9.
+        wire::single(&self.terminal_capability)
+            .ok()
+            .map(|(_, value)| value)
+    }
+
     // The encapsulated session holds its endpoint even while a security
     // association is being established or replaced.
     pub(super) fn busy_ecat_aid<'a>(

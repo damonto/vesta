@@ -21,7 +21,7 @@ use crate::{
 use openssl::{ec::EcKey, pkey::Private};
 use stage::Package;
 use std::sync::Arc;
-use vesta_card::{CardProfile, Result, Sw};
+use vesta_card::{CardProfile, DownloadTerminal, Result, Sw};
 
 struct Authenticated {
     server: Server,
@@ -85,12 +85,7 @@ impl Session {
 }
 
 impl Backend<'_> {
-    fn route(
-        &mut self,
-        raw: &[u8],
-        terminal_profile: &[u8],
-        lpa_capabilities: u8,
-    ) -> Result<Vec<u8>> {
+    fn route(&mut self, raw: &[u8], terminal: DownloadTerminal<'_>) -> Result<Vec<u8>> {
         let (tag, _, _) = header(raw)?;
         log::debug!(
             "RSP command port={} tag={tag:04X} bytes={}",
@@ -98,10 +93,10 @@ impl Backend<'_> {
             raw.len()
         );
         if tag == 0xbf36 {
-            return self.start_download(raw, terminal_profile, lpa_capabilities);
+            return self.start_download(raw, terminal);
         }
         if matches!(tag, 0xa0..=0xa3 | 0x86..=0x88) {
-            return self.continue_download(tag, raw, terminal_profile, lpa_capabilities);
+            return self.continue_download(tag, raw, terminal);
         }
         let mut input = raw;
         let body = take(&mut input)?.value;
@@ -187,16 +182,16 @@ impl vesta_card::RspBackend for Backend<'_> {
     }
 
     fn exchange(&mut self, raw: &[u8]) -> Result<Vec<u8>> {
-        self.exchange_download(raw, &[], self.free_nvm_bytes, 0)
+        self.exchange_download(raw, DownloadTerminal::default(), self.free_nvm_bytes)
     }
 
     fn exchange_download(
         &mut self,
         raw: &[u8],
-        terminal_profile: &[u8],
+        terminal: DownloadTerminal<'_>,
         free_nvm: u32,
-        lpa_capabilities: u8,
     ) -> Result<Vec<u8>> {
+        let lpa_capabilities = terminal.lpa_capabilities;
         log::trace!(
             "RSP exchange port={} session_port={:?} transaction={:02X?} challenge_pending={} authenticated={} prepared={} downloading={} free_nvm={free_nvm} lpa_capabilities={lpa_capabilities:02X}",
             self.port,
@@ -236,7 +231,7 @@ impl vesta_card::RspBackend for Backend<'_> {
             return Err(Sw::CONDITIONS);
         }
         let auth_step = action == Step::Authentication;
-        let r = self.route(raw, terminal_profile, lpa_capabilities);
+        let r = self.route(raw, terminal);
         if let Err(sw) = &r {
             log::debug!(
                 "RSP command failed port={} sw={:04X} discard_auth_session={auth_step}",

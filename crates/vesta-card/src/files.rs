@@ -193,7 +193,7 @@ impl TerminalSelection {
                 || removed_adf
                 || selection.ef != ch.fid.and_then(|fid| tree.entry_index(&ch.directory, fid))
             {
-                ch.eap_blocks = Default::default();
+                ch.cancel_eap_transfer();
                 ch.directory.truncate(2 * depth);
                 ch.fid = None;
                 ch.binary_offset = 0;
@@ -491,16 +491,7 @@ impl Card {
             {
                 profile.initialize_csim(&path);
             }
-            self.port.eap.reset(&aid);
-            for channel in self
-                .port
-                .channels
-                .iter_mut()
-                .flatten()
-                .filter(|c| c.aid == aid)
-            {
-                channel.eap_blocks = Default::default();
-            }
+            self.port.eap.reset(&aid, &mut self.port.channels);
             profile.details.application_history.activate(&aid);
         }
         // TS 102 221 §8.5.3 restores the post-ATR file selection on this
@@ -611,7 +602,7 @@ impl Card {
             .set_active(&path, fid, activate)
             .map_err(|_| Sw::CONDITIONS)?;
         let ch = self.port.channels[i].as_mut().ok_or(Sw::CONDITIONS)?;
-        ch.eap_blocks = Default::default();
+        ch.cancel_eap_transfer();
         ch.directory = path;
         ch.fid = Some(fid);
         ch.binary_offset = 0;

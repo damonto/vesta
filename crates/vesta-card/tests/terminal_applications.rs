@@ -2480,3 +2480,23 @@ fn csim_roaming_download_commits_only_a_complete_verified_list() {
         }
     }
 }
+
+#[test]
+fn rel17_terminal_applications_callback_follows_validation() {
+    let pe = include_bytes!("../../vesta-testkit/fixtures/javacard/terminal-capability.der");
+    let mut card = common::card_with_usim_elements(pe, |image, path| {
+        let ust = image.contents_mut(path, 0x6f38).unwrap();
+        ust[9] |= 0x10;
+        ust[11] &= !0x20;
+    });
+    assert_eq!(
+        card.transmit(&[1, 0xa4, 4, 12, 7, 0xf0, 0x56, 0x45, 0x53, 0x54, 1, 1]),
+        [0x90, 0]
+    );
+    assert_eq!(card.transmit(&envelope(&[0xf1, 1, 0])), [0x6a, 0x80]);
+    assert_eq!(card.transmit(&envelope(&[0x70, 0])), [0x90, 0]);
+    assert_eq!(
+        card.transmit(&[0x81, 0x41, 0, 0, 7]),
+        [0, 130, 0, 1, 0xdc, 0, 0, 0x90, 0]
+    );
+}

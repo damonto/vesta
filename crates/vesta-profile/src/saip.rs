@@ -268,7 +268,7 @@ pub fn interpret_with_session(
 
 /// Check load-file minima against the platform resources available at installation.
 /// Admit mandatory EAP only when the platform can serve all personalized clients.
-/// Without a provider, reject the service at the Profile Header.
+/// USIM EAP-AKA uses the installed subscription. Other methods need a provider.
 pub fn interpret_with_eap(
     mut der: &[u8],
     session: AppletSession<'_>,
@@ -463,9 +463,7 @@ pub(super) fn interpret_profile(
                     return Err(Error::Encoding);
                 }
             }
-            0x8a if interpreter.eap.is_some()
-                || matches!(installation.mode, InstallMode::RelinkProfile) =>
-            {
+            0x8a => {
                 required_eap = Some(interpreter.position.offset);
             }
             0x8c => return Err(Error::RequiredRuntime), // MULTOS
@@ -670,7 +668,9 @@ pub(super) fn interpret_profile(
             // Relink the committed UPP without requiring external credentials.
             // The live backend still checks those on every AUTHENTICATE.
             if let Some(offset) = required_eap {
-                if !img.supports_eap(interpreter.eap.unwrap_or(&|_| true)) {
+                let relink = matches!(installation.mode, InstallMode::RelinkProfile);
+                if !img.supports_eap(&|client| relink || interpreter.eap.is_some_and(|f| f(client)))
+                {
                     interpreter.identification = None;
                     interpreter.position.offset = offset;
                     return Err(Error::RequiredService);

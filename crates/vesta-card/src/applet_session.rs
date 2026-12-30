@@ -104,6 +104,7 @@ impl Card {
                 writable_files: None,
                 file_control: Some(&control),
                 terminal_profile: &self.port.terminal_profile,
+                terminal_capability: self.port.capability_value(),
                 location_pending: self.port.location.is_some(),
                 poll_interval: self.port.polling.active_seconds,
                 clock: self.port.clock,

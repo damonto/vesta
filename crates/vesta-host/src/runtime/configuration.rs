@@ -95,7 +95,7 @@ pub(crate) fn load(
     // SGP.22 §4.3 selects the TCA 3.3.1 UICCCapability definition here.
     card.set_uicc_capabilities([
         0x7f, // USIM, ISIM, CSIM, Milenage, CAVE, TUAK-128/256
-        0xba, // USIM test algorithm, USIM/ISIM GBA, USIM MBMS and Java Card
+        0xbe, // USIM test algorithm, USIM/ISIM GBA, USIM MBMS, EAP and Java Card
         0xff, // Multiple NAAs, BER-TLV EFs, DF links, CAT-TP, GET IDENTITY, ECIES A
         0xff, // ECIES B, SUCI, DNS, SCP11a/c, BF20, S16, enhanced AKA and IoT minimal
     ])
@@ -153,12 +153,6 @@ pub(super) fn apply_identity(card: &mut Card, id: &Identity) -> Result<(), Error
                 .verification_authorities
                 .push((kid, cn.data().to_string()?));
         }
-    }
-    if id.eap.configured() {
-        let mut bits = card.uicc_capabilities();
-        bits[1] |= 0x04; // TCA eapClient(13)
-        card.set_uicc_capabilities(bits)
-            .map_err(|_| "invalid EAP capability")?;
     }
     card.push_registration = id.servers.signed_discovery();
     card.remote_profile_management = true;

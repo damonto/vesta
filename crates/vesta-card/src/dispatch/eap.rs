@@ -1,48 +1,74 @@
 //! ETSI TS 102 310 §§5.2 and 6.1. The application and current DF identify
 //! the EAP method. P2 alone can also name a native NAA authentication context.
 mod sim;
-use crate::{wire, ApduTransport, CardBackend, CardProfile, Channel, Command, Result, Sw};
-use alloc::vec::Vec;
-use vesta_profile::split_eap_type;
+use crate::{
+    naa, wire, ApduTransport, CardBackend, CardProfile, Channel, ChannelSlot, Command, Result, Sw,
+};
+use alloc::{boxed::Box, vec::Vec};
+use vesta_profile::{split_eap_type, InstalledProfile};
 
 pub(super) struct Client<'a> {
     method: &'a [u8],
     fid: u16,
 }
 
-pub(super) fn selected<'a>(profile: &'a CardProfile, ch: &Channel) -> Result<Option<Client<'a>>> {
-    find(&profile.image, ch)
-}
-
-fn find<'a>(
-    image: &'a vesta_profile::InstalledProfile,
+pub(super) fn selected<'a>(
+    image: &'a InstalledProfile,
     ch: &Channel,
 ) -> Result<Option<Client<'a>>> {
     let [_, _, hi, lo] = ch.directory.as_slice() else {
         return Ok(None);
     };
-    let Some(adf) = image
+    if !image
         .adf(&ch.aid)
-        .filter(|d| ch.directory.starts_with(&d.path))
-    else {
-        return Ok(None);
-    };
-    let fid = u16::from_be_bytes([*hi, *lo]);
-    let Some(method) = image.eap_method(&ch.aid, fid).map_err(|_| Sw::DATA)? else {
-        return Ok(None);
-    };
-    if !matches!(adf.life_cycle, 5 | 7)
-        || !image
-            .directory(&ch.directory)
-            .is_some_and(|d| matches!(d.life_cycle, 5 | 7))
-        || !image.entry(&ch.directory, 0x4f02).is_some_and(|f| {
-            matches!(f.life_cycle, 5 | 7) && f.descriptor.first().is_some_and(|v| v & 7 == 1)
-        })
-        || !matches!(image.content(&ch.directory, 0x4f02), Some([0..=3]))
+        .is_some_and(|d| ch.directory.starts_with(&d.path))
     {
-        return Err(Sw::CONDITIONS);
+        return Ok(None);
     }
-    Ok(Some(Client { method, fid }))
+    let fid = u16::from_be_bytes([*hi, *lo]);
+    image
+        .eap_method(&ch.aid, fid)
+        .map(|method| method.map(|method| Client { method, fid }))
+        .map_err(|error| match error {
+            vesta_profile::Error::Conflict => Sw::CONDITIONS,
+            _ => Sw::DATA,
+        })
+}
+
+// INS 89 can start before a client session exists. INS 88 can leave
+// unread bytes in the channel's ordinary GET RESPONSE buffer.
+pub(crate) struct Transfer {
+    delivery: Delivery,
+    method: Vec<u8>,
+    aka_identity: Option<Vec<u8>>,
+}
+
+enum Delivery {
+    Blocks(naa::AuthenticationBlocks),
+    GetResponse,
+}
+
+impl Channel {
+    fn pending_eap_response(&self) -> bool {
+        self.eap_transfer
+            .as_ref()
+            .is_some_and(|t| matches!(t.delivery, Delivery::GetResponse))
+    }
+
+    // Finishing or interrupting GET RESPONSE must leave an independent
+    // INS 89 transfer available for its next block or retransmission.
+    pub(super) fn finish_eap_response(&mut self) {
+        if self.pending_eap_response() {
+            self.eap_transfer = None;
+        }
+    }
+
+    pub(crate) fn cancel_eap_transfer(&mut self) {
+        if self.pending_eap_response() {
+            self.pending.clear();
+        }
+        self.eap_transfer = None;
+    }
 }
 
 fn packet(data: &[u8]) -> Result<&[u8]> {
@@ -65,9 +91,28 @@ struct Md5Session {
     aid: Vec<u8>,
     df: u16,
     key: u8,
-    status: u8,
+    state: ClientState,
     last: Vec<u8>,
     identity: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ClientState {
+    #[default]
+    Authenticating,
+    AwaitingFailure,
+    Authenticated,
+    Held,
+}
+
+impl ClientState {
+    fn ef_status(self) -> u8 {
+        match self {
+            Self::Authenticating | Self::AwaitingFailure => 1,
+            Self::Authenticated => 2,
+            Self::Held => 3,
+        }
+    }
 }
 
 impl Sessions {
@@ -75,53 +120,89 @@ impl Sessions {
         self.md5.is_empty() && self.sim.is_empty()
     }
 
-    pub(crate) fn reset(&mut self, aid: &[u8]) {
+    pub(crate) fn reset(&mut self, aid: &[u8], channels: &mut [ChannelSlot]) {
         self.md5.retain(|s| s.aid != aid);
         self.sim.retain(|s| s.aid != aid);
+        for ch in channels.iter_mut().flatten().filter(|ch| ch.aid == aid) {
+            ch.cancel_eap_transfer();
+        }
+    }
+
+    // A file update on any channel can change a binding and a later update
+    // can restore it. Drop stale state at the end of the first APDU.
+    pub(super) fn reconcile(&mut self, image: &InstalledProfile, channels: &mut [ChannelSlot]) {
+        if self.is_empty()
+            && !channels
+                .iter()
+                .flatten()
+                .any(|ch| ch.eap_transfer.is_some())
+        {
+            return;
+        }
+        if !image.has_file_changes() {
+            return;
+        }
+        self.md5
+            .retain(|s| matches!(image.eap_method(&s.aid, s.df), Ok(Some([4]))));
+        self.sim.retain(|s| {
+            matches!(image.eap_method(&s.aid, s.df), Ok(Some(method)) if s.matches(method, image))
+        });
+        for ch in channels.iter_mut().flatten() {
+            let Some(transfer) = &ch.eap_transfer else {
+                continue;
+            };
+            if !matches!(selected(image, ch), Ok(Some(client)) if client.method == transfer.method
+                && client.aka_identity(image, &ch.aid) == transfer.aka_identity)
+            {
+                ch.cancel_eap_transfer();
+            }
+        }
     }
 
     pub(crate) fn read(
         &self,
-        image: &vesta_profile::InstalledProfile,
+        image: &InstalledProfile,
         ch: &Channel,
         fid: u16,
         start: usize,
         out: &mut [u8],
     ) {
-        let Ok(Some(Client { method, fid: df })) = find(image, ch) else {
+        let Ok(Some(Client { method, fid: df })) = selected(image, ch) else {
             return;
         };
         let length = image.content(&ch.directory, fid).map_or(0, |v| v.len());
-        let (status, name) = match method {
+        let session = match method {
             [4] => {
                 if fid == 0x4f01 {
                     return;
                 }
-                let client = self.md5.iter().find(|s| s.aid == ch.aid && s.df == df);
-                client.map_or((0, &[][..]), |s| (s.status, s.identity.as_slice()))
+                self.md5
+                    .iter()
+                    .find(|s| s.aid == ch.aid && s.df == df)
+                    .map(|s| (s.state, s.identity.as_slice()))
             }
-            [18] => {
-                let Some(client) = self.sim.iter().find(|s| s.aid == ch.aid && s.df == df) else {
-                    return;
-                };
+            [18 | 23] => {
+                let client = self.sim.iter().find(|s| s.aid == ch.aid && s.df == df);
                 if fid == 0x4f01 {
-                    for (byte, offset) in out.iter_mut().zip(start..) {
-                        *byte = client.key_byte(offset, length);
+                    if let Some(client) = client {
+                        for (byte, offset) in out.iter_mut().zip(start..) {
+                            *byte = client.key_byte(offset, length);
+                        }
                     }
                     return;
                 }
-                (client.status, client.identity.as_slice())
+                client.map(|s| (s.state, s.identity.as_slice()))
             }
             _ => return,
         };
         if fid == 0x4f02 {
-            out.fill(status);
+            out.fill(session.map_or(0, |(state, _)| state.ef_status()));
             return;
         }
         out.fill(0xff);
-        if status != 2 {
+        let Some((ClientState::Authenticated, name)) = session else {
             return;
-        }
+        };
         // §7.5 permits suppressing the identity when it cannot be disclosed.
         let name = if name.len() <= 255 && name.len() + 2 <= length {
             name
@@ -148,14 +229,18 @@ impl Sessions {
         let ignored = Sw(0x6200);
         let existing = self.md5.iter_mut().find(|s| s.aid == aid && s.df == df);
         let client = if let Some(client) = existing {
-            if client.key != key || client.status != 1 {
+            if client.key != key || client.state != ClientState::Authenticating {
                 return Err(ignored);
             }
             if matches!(input[0], 3 | 4) {
                 if input[1] != client.last[1] || input[0] == 3 && client.identity.is_empty() {
                     return Err(ignored);
                 }
-                client.status = if input[0] == 3 { 2 } else { 3 }; // authenticated or held
+                client.state = if input[0] == 3 {
+                    ClientState::Authenticated
+                } else {
+                    ClientState::Held
+                };
                 return Ok(());
             }
             // RFC 3748 §4.1 permits retransmitting the same request.
@@ -175,7 +260,7 @@ impl Sessions {
                 aid: aid.to_vec(),
                 df,
                 key,
-                status: 1,
+                state: ClientState::Authenticating,
                 last: Vec::new(),
                 identity: Vec::new(),
             });
@@ -192,6 +277,22 @@ impl Sessions {
 }
 
 impl Client<'_> {
+    fn transfer(&self, image: &InstalledProfile, aid: &[u8], delivery: Delivery) -> Box<Transfer> {
+        Box::new(Transfer {
+            delivery,
+            method: self.method.to_vec(),
+            aka_identity: self.aka_identity(image, aid),
+        })
+    }
+
+    fn aka_identity(&self, image: &InstalledProfile, aid: &[u8]) -> Option<Vec<u8>> {
+        if self.method == [23] {
+            image.eap_aka_identity(aid)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn authenticate(
         self,
         c: &Command,
@@ -208,19 +309,31 @@ impl Client<'_> {
             // TS 102 310 §6.1.1 and TS 102 221 §11.1.16. EAP packets
             // are opaque octets. The BER header is outside the EAP length.
             let limit = usize::from(u16::MAX);
-            return ch
-                .eap_blocks
-                .exchange_framed(c, transport, (0x53, limit + 4), |frame| {
-                    let (_, data) = wire::single(frame)?;
-                    let reply = self.process(data, c.p2, profile, &ch.aid, sessions, backend)?;
-                    match reply.len() {
-                        0 => Ok(reply),
-                        n if n <= limit => Ok(wire::tlv(0x53, &reply)),
-                        _ => Err(Sw::LENGTH),
-                    }
-                });
+            let transfer = ch.eap_transfer.get_or_insert_with(|| {
+                self.transfer(
+                    &profile.image,
+                    &ch.aid,
+                    Delivery::Blocks(Default::default()),
+                )
+            });
+            let Delivery::Blocks(frames) = &mut transfer.delivery else {
+                return Err(Sw::CONDITIONS);
+            };
+            let result = frames.exchange_framed(c, transport, (0x53, limit + 4), |frame| {
+                let (_, data) = wire::single(frame)?;
+                let reply = self.process(data, c.p2, profile, &ch.aid, sessions, backend)?;
+                match reply.len() {
+                    0 => Ok(reply),
+                    n if n <= limit => Ok(wire::tlv(0x53, &reply)),
+                    _ => Err(Sw::LENGTH),
+                }
+            });
+            if frames.context().is_none() {
+                ch.eap_transfer = None;
+            }
+            return result;
         }
-        ch.eap_blocks = Default::default();
+        ch.cancel_eap_transfer();
         if c.p1 != 0 {
             return Err(Sw::PARAM);
         }
@@ -231,11 +344,14 @@ impl Client<'_> {
         if reply.len() > 256 {
             return Err(Sw::DATA);
         }
+        if reply.len() > c.le.unwrap_or(0) {
+            ch.eap_transfer = Some(self.transfer(&profile.image, &ch.aid, Delivery::GetResponse));
+        }
         Ok((reply, 0x9000))
     }
 
     fn process(
-        self,
+        &self,
         data: &[u8],
         key: u8,
         profile: &CardProfile,
@@ -252,7 +368,7 @@ impl Client<'_> {
             (3 | 4, None) if input.len() == 4 => &[],
             _ => return Err(Sw(0x6200)),
         };
-        if self.method == [18] {
+        if matches!(self.method, [18 | 23]) {
             if let Some(client) = sessions
                 .sim
                 .iter_mut()
@@ -263,6 +379,16 @@ impl Client<'_> {
                 }
                 return client.process(input, profile, backend);
             }
+        }
+        if self.method == [23] && matches!(key, 0 | 0x81) {
+            if let Some(identity) = profile.image.eap_aka_identity(aid) {
+                let mut client = sim::Client::aka(aid, self.fid, key, identity);
+                let response = client.process(input, profile, backend)?;
+                sessions.sim.push(client);
+                return Ok(response);
+            }
+        }
+        if self.method == [18] {
             match backend.eap_sim_identity(profile, aid, self.fid, key) {
                 Ok(identity) => {
                     if !matches!(input[0], 1 | 2) {

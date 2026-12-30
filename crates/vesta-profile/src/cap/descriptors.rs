@@ -59,11 +59,18 @@ impl MemberAccess {
         access.applet_family.push(applet);
         for class in classes.values() {
             for &[_, flags, hi, lo, member, _, _] in class.fields {
-                let tag = if flags & 8 == 0 { 2 } else { 5 };
+                let key = if flags & 8 == 0 {
+                    // Even a word-offset descriptor uses the declaring
+                    // class in CONSTANT_InstanceFieldref.
+                    let [hi, lo] = class.offset.to_be_bytes();
+                    [2, hi, lo, member]
+                } else {
+                    [5, hi, lo, member]
+                };
                 if flags & 2 != 0 {
-                    members.insert([tag, hi, lo, member], Access::Exact(class.offset));
+                    members.insert(key, Access::Exact(class.offset));
                 } else if flags & 0x10 != 0 {
-                    members.insert([tag, hi, lo, member], Access::FinalField(class.offset));
+                    members.insert(key, Access::FinalField(class.offset));
                 }
             }
             for method in class.methods {
@@ -267,10 +274,32 @@ pub(super) fn link_interface_methods(
     Ok(())
 }
 
+// VM §6.14.2 normally repeats the declaring class in each instance field.
+// Some compact 2.1 descriptors consistently put the byte offset of the
+// field word there instead. Require evidence across the whole component,
+// never choose an owner from this offset or accept a single bad Classref.
+fn word_offsets(classes: &BTreeMap<u16, ClassDescriptor<'_>>) -> bool {
+    let mut differences = 0;
+    for class in classes.values() {
+        for &[token, flags, hi, lo, slot, ..] in class.fields {
+            if flags & 8 != 0 {
+                continue;
+            }
+            let offset = u16::from_be_bytes([hi, lo]);
+            if token != slot || offset != 2 * u16::from(slot) {
+                return false;
+            }
+            differences += usize::from(offset != class.offset);
+        }
+    }
+    differences >= 2
+}
+
 pub(super) struct DescriptorContext<'a> {
     pub(super) pool: &'a [[u8; 4]],
     pub(super) imported_methods: &'a InterfaceTable,
     pub(super) import_count: u8,
+    pub(super) minor: u8,
     pub(super) imports: Imports<'a>,
 }
 
@@ -288,6 +317,7 @@ pub(super) fn check_descriptors(
         pool,
         imported_methods,
         import_count,
+        minor,
         imports,
     } = context;
     let applet_parent = applet.declared_parent;
@@ -391,16 +421,23 @@ pub(super) fn check_descriptors(
             }
         }
     }
-    let field_types =
-        instance_field_types(applet.fields, class_offset, class_offset, &types, imports)?;
+    let offsets = minor == 1 && word_offsets(&classes);
+    let layout = |class: &ClassDescriptor<'_>| {
+        let owner = if offsets {
+            InstanceFieldOwner::WordOffset
+        } else {
+            InstanceFieldOwner::Class(class.offset)
+        };
+        instance_field_types(class.fields, owner, class_offset, &types, imports)
+    };
+    let field_types = layout(applet)?;
     let mut helper_fields = BTreeMap::<u16, Vec<FieldType>>::new();
     let mut field_bases = BTreeMap::new();
     for (&owner, info) in helpers {
         if info.extends_applet && !family(owner) {
             continue;
         }
-        let fields =
-            instance_field_types(classes[&owner].fields, owner, class_offset, &types, imports)?;
+        let fields = layout(&classes[&owner])?;
         if fields.len() != usize::from(info.field_count)
             || fields.iter().enumerate().any(|(i, ty)| {
                 ty.reference() != (info.first_ref..info.first_ref + info.ref_count).contains(&i)
@@ -1003,6 +1040,23 @@ pub(super) fn check_descriptors(
                 return Err(Error::Encoding);
             }
         }
+        if Some(pkg) == imports.suspend_resume
+            && matches!(kind, 3 | 6)
+            && !(kind == 3 && token == 0)
+        {
+            use DescriptorType::Primitive as P;
+            let signature: &[_] = match (kind, class, token) {
+                (6, 2, 0 | 1) | (3, 2, 2) => &[P(4), P(1)],
+                (3, 2, 1) => &[P(4)],
+                (6, 3, 0) => &[P(3), P(4), P(4), P(3), P(4), P(2)],
+                (6, 3, 1) => &[P(3), P(4), P(0xb), P(4), P(4)],
+                (6, 3, 2) => &[P(0xb), P(4), P(4), P(4)],
+                _ => return Err(Error::Unsupported),
+            };
+            if types[index].1 != signature {
+                return Err(Error::Encoding);
+            }
+        }
         if Some(pkg) == imports.uicc_system && (kind, class) == (6, 0) {
             use DescriptorType::Primitive as P;
             let result = DescriptorType::Reference {
@@ -1018,10 +1072,23 @@ pub(super) fn check_descriptors(
                 return Err(Error::Encoding);
             }
         }
-        if let [6, pkg, 1, 0] = *entry {
-            if Some(pkg) == imports.uicc_system
-                && types[index].1 != [DescriptorType::Primitive(0xb)]
-            {
+        if Some(pkg) == imports.uicc_system
+            && class != 0
+            && matches!(kind, 3 | 6)
+            && !(kind == 3 && token == 0)
+        {
+            use DescriptorType::Primitive as P;
+            let signature: &[_] = match (kind, class, token) {
+                (6, 1, 0) => &[P(0xb)],
+                (6, 3, 0) => &[DescriptorType::Reference {
+                    array: false,
+                    class: u16::from_be_bytes([imports.toolkit.ok_or(Error::Unsupported)?, 1]),
+                }],
+                (6, 4, 0 | 1) | (3, 4, 2) => &[P(4), P(1)],
+                (3, 4, 1) => &[P(4)],
+                _ => return Err(Error::Unsupported),
+            };
+            if types[index].1 != signature {
                 return Err(Error::Encoding);
             }
         }
@@ -1235,9 +1302,19 @@ pub(super) fn check_descriptors(
             let field = static_fields
                 .binary_search_by_key(&address, |field| field.0)
                 .map_err(|_| Error::Encoding)?;
-            if types[index].1 != [static_fields[field].1.descriptor(imports, class_offset)?] {
+            // Compact 2.1 can erase Object[] to Object in the declaration.
+            // Narrow only after a matching pool entry. Subsequent entries
+            // must agree, even if no instruction references them.
+            let declared = &mut static_fields[field].1;
+            let expected = if offsets && *declared == FieldType::Object {
+                FieldType::ObjectArray
+            } else {
+                *declared
+            };
+            if types[index].1 != [expected.descriptor(imports, class_offset)?] {
                 return Err(Error::Encoding);
             }
+            *declared = expected;
         }
         if let [2, hi, owner, slot] = *entry {
             let owner = u16::from_be_bytes([hi, owner]);
@@ -1270,6 +1347,10 @@ pub(super) fn check_descriptors(
                 return Err(Error::Encoding);
             }
         }
+    }
+    // No pool evidence, or an ordinary descriptor with an Object field.
+    if static_fields.iter().any(|&(_, ty)| ty == FieldType::Object) {
+        return Err(Error::Unsupported);
     }
     // Static-method references identify constructors, private methods and invokestatic
     // targets. The descriptor flags distinguish them independently of order.

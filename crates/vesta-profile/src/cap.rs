@@ -530,6 +530,8 @@ fn instance_field_type(
                     MethodType::Interface(id) => Ok(FieldType::Interface(id)),
                     MethodType::Helper(class) => Ok(FieldType::Helper(class)),
                     MethodType::ToolkitException
+                    | MethodType::UiccSystemException
+                    | MethodType::SuspendException
                     | MethodType::AdminException
                     | MethodType::DateTimeException
                     | MethodType::Throwable
@@ -574,9 +576,14 @@ fn instance_field_type(
     }
 }
 
+enum InstanceFieldOwner {
+    Class(u16),
+    WordOffset,
+}
+
 fn instance_field_types(
     field_descriptors: &[[u8; 7]],
-    owner: u16,
+    owner: InstanceFieldOwner,
     class_offset: u16,
     types: &[(usize, Vec<DescriptorType>)],
     imports: Imports,
@@ -591,9 +598,13 @@ fn instance_field_types(
         if flags & 8 != 0 {
             continue;
         }
+        let expected = match owner {
+            InstanceFieldOwner::Class(offset) => offset,
+            InstanceFieldOwner::WordOffset => u16::from(slot) * 2,
+        };
         if flags & !0x17 != 0
             || !matches!(flags & 7, 0 | 1 | 2 | 4)
-            || u16::from_be_bytes([hi, lo]) != owner
+            || u16::from_be_bytes([hi, lo]) != expected
             || token != slot
         {
             return Err(Error::Encoding);
@@ -645,7 +656,7 @@ fn instance_field_types(
 struct InterfaceImports<'a> {
     security: Option<u8>,
     crypto: Option<u8>,
-    reason_exception_classes: [Option<u16>; 10],
+    reason_exception_classes: [Option<u16>; 12],
     tlv: Option<u8>,
     io_exception_class: Option<u16>,
     usim_access: Option<u8>,
@@ -920,6 +931,10 @@ fn package_exports<'a>(
         .ok_or(Error::RequiredLibrary)
 }
 
+/// ETSI TS 102 241 version for the UICC API packages in SGP.22 Table 2.
+/// Annex C maps this release to uicc.access 1.2, uicc.system 1.2 and uicc.toolkit 1.12.
+pub const TS_102_241_VERSION: [u8; 3] = [17, 0, 0];
+
 /// Versions are expressed as major, minor in SAIP headers. CAP imports store
 /// these two octets in the opposite order (JCVM §6.8).
 #[derive(Clone, Copy)]
@@ -940,6 +955,7 @@ pub(super) enum Library {
     Suci,
     Usat,
     UiccSystem,
+    SuspendResume,
     ApduUtil,
     Apdu,
     GlobalPlatform,
@@ -999,14 +1015,17 @@ impl Library {
             [0xa0, 0, 0, 0, 0x62, 2, 8, 4] => (String, 0),
             [0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x11, 0, 0, 0] => (UiccAccess, 2),
             [0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x11, 1, 0, 0] => (UiccAdmin, 0),
-            [0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x12, 0, 0, 0] => (Toolkit, 6),
+            [0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x12, 0, 0, 0] => (Toolkit, 12),
             [0xa0, 0, 0, 0, 0x87, 0x10, 5, 255, 255, 255, 255, 0x89, 0x13, 0x10, 0, 0] => {
                 (UsimAccess, 3)
             }
             [0xa0, 0, 0, 0, 0x87, 0x10, 5, 255, 255, 255, 255, 0x89, 0x13, 0x20, 0, 0] => {
                 (Usat, 11)
             }
-            [0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x13, 0, 0, 0] => (UiccSystem, 0),
+            [0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x13, 0, 0, 0] => (UiccSystem, 2),
+            // TS 102 241 Table C.6. The v17.0.0 EXP incorrectly uses 0x14,
+            // allocated to uicc.scws by TS 102 588 Table C.1.
+            [0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x17, 0, 0, 0] => (SuspendResume, 0),
             [0xa0, 0, 0, 0, 0x62, 2, 9, 1] => (ApduUtil, 0),
             [0xa0, 0, 0, 0, 0x62, 2, 9] => (Apdu, 0),
             [0xa0, 0, 0, 1, 0x51, 0] => (GlobalPlatform, 6),

@@ -706,6 +706,19 @@ impl InstalledProfile {
             .filter(|(p, _)| Some(p.aid.as_slice()) != removed_package)
         {
             let statics = fields.access();
+            if statics
+                .arrays
+                .borrow()
+                .native_owners(&p.interfaces)
+                .any(|owner| {
+                    self.applets
+                        .iter()
+                        .enumerate()
+                        .any(|(slot, app)| removed & (1 << slot) != 0 && app.aid() == owner)
+                })
+            {
+                return Err(Error::Conflict);
+            }
             for ((_, ty), value) in p.static_fields.iter().zip(&statics.values) {
                 if *ty == FieldType::Aid
                     && (1..=MAX_APPLETS as i16).contains(&value.get())

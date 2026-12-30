@@ -393,6 +393,47 @@ fn polling_negotiation_and_registrations_survive_host_restart() {
 }
 
 #[test]
+#[ignore = "requires the generated VESTA-TERMINAL-CAPABILITY UPP"]
+fn rel17_negotiation_commits_the_interval_with_the_callback() {
+    let lab = std::env::var_os("VESTA_TEST_LAB").unwrap();
+    let upp = std::fs::read(Path::new(&lab).join("smdpp-data/upp/VESTA-TERMINAL-CAPABILITY.der"))
+        .unwrap();
+    let path = database_with_upp("rel17-poll", &upp, None);
+    let mut host = open_ota_terminal(&path, None);
+    applet_trace(
+        &mut host,
+        "01A4040C07F0564553540101 9000\n\
+         8010000021000060000100000000000000000000000000000000000000000000000000000004 910E\n\
+         801200000E D00C81030105008202818299011C9000\n\
+         801400000C810301050082028281830100 9000\n\
+         8142000F 9000\n\
+         80C200000DD60B99011C820282818402011E00 9101028402010F9000\n\
+         80C200000DD60B99011C820282818402010A00 9000\n\
+         8141000007 00240003D6000A9000",
+    );
+    host.db
+        .execute_batch(
+            "CREATE TEMP TRIGGER full_storage BEFORE INSERT ON applet_fields
+             BEGIN SELECT RAISE(ABORT,'poll negotiation'); END",
+        )
+        .unwrap();
+    applet_trace(&mut host, "80C200000DD60B99011C820282818402010500 6581");
+    drop(host);
+    // The power-on capability event is the fourth committed callback. The
+    // first poll command must still use the last committed interval (10 s).
+    let mut host = open_ota_terminal(&path, None);
+    applet_trace(
+        &mut host,
+        "01A4040C07F0564553540101 9000\n\
+         8141000007 0083000407000A9000\n\
+         8010000003000060 910F\n\
+         801200000F D00D8103010300820281828402010A9000",
+    );
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "requires the generated VESTA-TIMER UPP"]
 fn timer_expirations_reach_the_same_owner_after_host_restart() {
     toolkit_restart_traces(

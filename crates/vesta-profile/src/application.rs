@@ -161,6 +161,8 @@ pub struct AppletSession<'a> {
     pub writable_files: Option<&'a dyn crate::WritableFiles>,
     pub file_control: Option<&'a dyn FileControl>,
     pub terminal_profile: &'a [u8],
+    /// Value of the last accepted TERMINAL CAPABILITY A9 TLV on this port.
+    pub terminal_capability: Option<&'a [u8]>,
     pub location_pending: bool,
     /// Poll interval accepted by the terminal in this power session, in seconds.
     pub poll_interval: Option<u16>,
@@ -202,6 +204,7 @@ impl From<ApduTransport> for AppletSession<'_> {
             basic_channel_applet: None,
             other_channels: &[],
             terminal_profile: &[],
+            terminal_capability: None,
             location_pending: false,
             poll_interval: None,
             clock: None,
@@ -393,7 +396,7 @@ impl SharedStatics {
                 || (*ty == FieldType::Aid
                     && !(value == -1 && package.interfaces.static_aids.contains(index))
                     && usize::try_from(value).map_or(true, |v| v > applets.len()))
-                || (matches!(ty, FieldType::Helper(_))
+                || (matches!(ty, FieldType::Helper(_) | FieldType::Interface(_))
                     && !dynamic.valid_object_root(value, *ty, &package.interfaces))
                 || (package.interfaces.native_static_roots.contains_key(&index) && value != 0)
                 || (*ty == FieldType::Resources && !matches!(value, 0 | 1))
@@ -401,13 +404,24 @@ impl SharedStatics {
                 return Err(Error::Encoding);
             }
         }
-        for app in applets.iter().filter(|a| a.package.aid == package.aid) {
+        // An ID can occur at most once in its owner's heap. Reject orphaned
+        // package records before changing any of the applets' live bindings.
+        let mut native = 0;
+        let instances = applets.iter().filter(|a| a.package.aid == package.aid);
+        for app in instances.clone() {
             dynamic.validate_views(&app.arrays.borrow())?;
-            dynamic.validate_object_views(&app.objects.borrow())?;
+            native += dynamic.validate_object_views(
+                &app.objects.borrow(),
+                app.aid(),
+                &package.interfaces,
+            )?;
         }
-        for app in applets.iter().filter(|a| a.package.aid == package.aid) {
+        if native != dynamic.native_owners(&package.interfaces).count() {
+            return Err(Error::Encoding);
+        }
+        for app in instances {
             dynamic.bind_views(&mut app.arrays.borrow_mut())?;
-            dynamic.bind_object_views(&mut app.objects.borrow_mut())?;
+            dynamic.bind_object_views(&mut app.objects.borrow_mut());
         }
         statics.arrays.replace(dynamic);
         for (slot, value) in statics.values.iter().zip(words) {
@@ -495,8 +509,10 @@ impl Package {
             file_access: None,
             outside_selected_context: false,
             terminal_profile: session.terminal_profile,
+            terminal_capability: session.terminal_capability,
             location_pending: session.location_pending,
             poll_interval: session.poll_interval,
+            poll_limit: None,
             poll_request: None,
             watches: None,
             exclusive_events: None,

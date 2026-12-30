@@ -907,6 +907,7 @@ impl Execution<'_> {
             Op::FileView(_, method) => method.args().len() + usize::from(!method.factory()),
             Op::Handler(call) => call.args().len() + usize::from(!call.factory()),
             Op::TerminalProfile(method) => method.arguments().len(),
+            Op::SuspendUtil(method) => method.arguments().len(),
             Op::Registry(_, method) => {
                 method.args().len() + usize::from(*method != super::registry::Method::Entry)
             }

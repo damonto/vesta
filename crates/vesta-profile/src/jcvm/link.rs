@@ -847,6 +847,8 @@ impl Program {
                         }
                         [6, p, class, 0]
                             if (Some(p) == imports.uicc_admin && class == 1)
+                                || (Some(p) == imports.uicc_system && class == 4)
+                                || (Some(p) == imports.suspend_resume && class == 2)
                                 || (Some(p) == imports.time && class == 0) =>
                         {
                             Op::ConstructReasonException(u16::from_be_bytes([p, class]))
@@ -1439,6 +1441,15 @@ impl Program {
                             },
                             _ => return Err(Error::Unsupported),
                         }
+                    } else if Some(package) == imports.suspend_resume {
+                        match (opcode, kind, class, token) {
+                            (0x8d, 6, 2, 1) => Op::Raise(ExceptionClass::Suspend),
+                            (0x8b, 3, 2, 1 | 2) => {
+                                Op::virtual_reason(MethodType::SuspendException, token)
+                            }
+                            (0x8d, 6, 3, t) => Op::SuspendUtil(suspend::Method::resolve(t)?),
+                            _ => return Err(Error::Unsupported),
+                        }
                     } else if Some(package) == imports.uicc_system {
                         match (opcode, kind, class, token) {
                             (0x8d, 6, 0, token @ 0..=1) => Op::Handler(handler::Call::builder(
@@ -1446,6 +1457,17 @@ impl Program {
                                 token,
                             )),
                             (0x8d, 6, 1, 0) => Op::UiccVolatileArray,
+                            (0x8d, 6, 3, 0) => Op::Handler(handler::Call {
+                                owner: u16::from_be_bytes([
+                                    imports.toolkit.ok_or(Error::Unsupported)?,
+                                    1,
+                                ]),
+                                method: handler::Method::TerminalCapability,
+                            }),
+                            (0x8d, 6, 4, 1) => Op::Raise(ExceptionClass::UiccSystem),
+                            (0x8b, 3, 4, 1 | 2) => {
+                                Op::virtual_reason(MethodType::UiccSystemException, token)
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.apdu_util {

@@ -8,17 +8,9 @@ pub(crate) enum PollCommand {
     Off,
 }
 
-fn duration_seconds(value: &[u8]) -> Result<u16> {
-    let [unit, count @ 1..=255, ..] = value else {
-        return Err(Sw::DATA);
-    };
-    let count = u16::from(*count);
-    match unit {
-        0 => Ok(count * 60),
-        1 => Ok(count),
-        2 => Ok(count.div_ceil(10)),
-        _ => Err(Sw::DATA),
-    }
+pub(super) fn duration_seconds(value: &[u8]) -> Result<u16> {
+    let tenths = vesta_profile::apdu::poll_duration_tenths(value).ok_or(Sw::DATA)?;
+    Ok(tenths.div_ceil(10) as u16)
 }
 
 impl PollCommand {
@@ -129,15 +121,16 @@ impl Polling {
 
     // TS 102 223 §7.5.22. A terminal may poll faster than the shortest
     // maximum requested by the applets.
-    pub(super) fn negotiate(&mut self, proposed: &[u8], maximum: u16) -> Result<Vec<u8>> {
-        if self.active_seconds.is_none() {
-            return Err(Sw::CONDITIONS);
-        }
-        let seconds = duration_seconds(proposed)?;
-        if seconds <= maximum {
+    pub(super) fn negotiate(&mut self, seconds: u16, maximum: Option<u16>) -> Result<Vec<u8>> {
+        // TS 102 241 §6.7.1.4. This response already negotiates the new
+        // request. Do not issue a duplicate proactive command afterwards.
+        self.attempted = Some(maximum.map_or(PollCommand::Off, |limit| {
+            PollCommand::Interval(PollCommand::duration(limit))
+        }));
+        let Some(maximum) = maximum.filter(|&limit| limit < seconds) else {
             self.active_seconds = Some(seconds);
             return Ok(Vec::new());
-        }
+        };
         let duration = PollCommand::duration(maximum);
         self.active_seconds = Some(duration_seconds(&duration)?);
         Ok(vec![0x91, 1, 2, 0x84, 2, duration[0], duration[1]])

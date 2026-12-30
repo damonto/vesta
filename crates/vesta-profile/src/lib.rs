@@ -51,13 +51,14 @@ pub use saip::{
 };
 use saip::{interpret_package, interpret_profile, Interpreter, PePosition};
 use tree::{file_size, fill_pattern};
+use zeroize::Zeroizing;
 
 pub use application::ARA_M_AID;
 pub use application::{
     ApduTransport, Applet, AppletResponse, AppletSession, CardClock, FileControl,
     GeographicalLocationListener, PersonalizationTarget, PostedEnvelope, T0ContinuationEvent,
 };
-pub use cap::{check_import_access, load_file_module_aids};
+pub use cap::{check_import_access, load_file_module_aids, TS_102_241_VERSION};
 pub use eap::{split_eap_type, EapClient};
 pub use jcvm::registry::ToolkitEvent;
 pub use jcvm::signature::retail_mac_method_1;
@@ -142,6 +143,27 @@ pub const NON_IMSI_USIM_PREFIX: &[u8] = &[0xa0, 0, 0, 0, 0x87, 0x10, 0x0b];
 /// ETSI TS 101 220 application code for ISIM.
 pub const ISIM_PREFIX: &[u8] = &[0xa0, 0, 0, 0, 0x87, 0x10, 0x04];
 const CSIM_PREFIX: &[u8] = &[0xa0, 0, 0, 3, 0x43, 0x10, 2];
+
+/// TS 31.102 EF.IMSI is a length-prefixed mobile identity. EF.AD supplies
+/// the MNC length even when the third digit of a two-digit MNC would be zero.
+pub fn imsi_digits(ef: &[u8], mnc_length: u8) -> Option<Zeroizing<Vec<u8>>> {
+    let (&length, body) = ef.split_first()?;
+    let body = body.get(..usize::from(length))?;
+    let (&first, rest) = body.split_first()?;
+    if body.len() > 8 || !matches!(first & 15, 1 | 9) || !matches!(mnc_length, 2 | 3) {
+        return None;
+    }
+    let mut digits = Zeroizing::new(Vec::with_capacity(1 + rest.len() * 2));
+    digits.push(first >> 4);
+    digits.extend(rest.iter().flat_map(|byte| [byte & 15, byte >> 4]));
+    if first & 8 == 0 && digits.pop() != Some(15) {
+        return None;
+    }
+    if digits.len() <= 3 + usize::from(mnc_length) || digits.iter().any(|&d| d > 9) {
+        return None;
+    }
+    Some(digits)
+}
 
 /// TS 31.102 Annex N assigns both AID ranges to USIM applications.
 pub fn is_usim_aid(aid: &[u8]) -> bool {

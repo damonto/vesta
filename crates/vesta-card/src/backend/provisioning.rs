@@ -1,6 +1,16 @@
 use crate::{Card, CardProfile, Result, Sw};
 use alloc::vec::Vec;
 
+/// Terminal state on the port delivering the current BPP segment.
+#[derive(Clone, Copy, Default)]
+pub struct DownloadTerminal<'a> {
+    pub profile: &'a [u8],
+    /// Value of the most recent TERMINAL CAPABILITY A9, including private fields.
+    pub capability: Option<&'a [u8]>,
+    /// Negotiated LPA interfaces remain in force when a later A9 omits tag 83.
+    pub lpa_capabilities: u8,
+}
+
 /// Remote Profile provisioning, metadata and eUICC memory reset.
 pub trait RspBackend {
     /// Persist an accepted ES10c reset before applying its directory changes.
@@ -15,9 +25,8 @@ pub trait RspBackend {
     fn exchange_download(
         &mut self,
         segment: &[u8],
-        _terminal_profile: &[u8],
+        _terminal: DownloadTerminal<'_>,
         _free_nvm: u32,
-        _lpa_capabilities: u8,
     ) -> Result<Vec<u8>> {
         self.exchange(segment)
     }

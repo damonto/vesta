@@ -122,8 +122,8 @@ pub(super) fn exception(cx: &mut Execution<'_>, class: ExceptionClass) -> Vec<u8
         Remote => 12,
         ApduError => 0x20,
         Card => 0x21,
-        CardRuntime | DateTime | Suci | Geo | SimView | UiccAccess | UiccAdmin | Toolkit
-        | String => 0x22,
+        CardRuntime | DateTime | Suci | Geo | SimView | UiccAccess | UiccSystem | Suspend
+        | UiccAdmin | Toolkit | String => 0x22,
         Iso => 0x23,
         Pin => 0x24,
         System => 0x25,

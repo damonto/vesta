@@ -836,6 +836,58 @@ fn ordinary_interface_keeps_its_context_boundary_after_import() {
 }
 
 #[test]
+fn library_file_views_require_an_explicit_uicc_access_binding() {
+    let aid = b"library".as_slice();
+    let exporter = InterfaceTable {
+        file_view_class: Some(0x8000),
+        scalar_fields: Some(crate::jcvm::LibraryFields::new(
+            aid,
+            alloc::vec![(0, FieldType::Interface(0x8000))],
+            alloc::vec![0],
+        )),
+        ..Default::default()
+    };
+    let imports = || [(0x81, (Shared::from(aid), &exporter))].into();
+    // The provider's slot 0 is java.lang in the client.
+    let mut client = InterfaceTable {
+        java_lang: Some(0x80),
+        file_view_class: Some(0x8200),
+        ..Default::default()
+    };
+    client
+        .import_packages(imports(), Default::default())
+        .unwrap();
+    assert_eq!(client.library_field_components[aid][&0x8000], 0x8200);
+    let mut missing = InterfaceTable {
+        java_lang: Some(0x80),
+        ..Default::default()
+    };
+    assert!(matches!(
+        missing.import_packages(imports(), Default::default()),
+        Err(Error::Unsupported)
+    ));
+    let server = InterfaceTable {
+        applet_family: alloc::vec![7],
+        file_view_class: Some(0x8000),
+        shareable: 0x8102,
+        exported: [(0, 2)].into(),
+        parents: [(2, alloc::vec![0x8102])].into(),
+        ..Default::default()
+    };
+    let mut client = InterfaceTable {
+        shareable: 0x8002,
+        ..Default::default()
+    };
+    client
+        .import_packages(
+            [(0x81, (Shared::from(aid), &server))].into(),
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(client.parents[&0x8100], [0x8002]);
+}
+
+#[test]
 fn library_field_types_follow_the_dependency_aid_across_import_tables() {
     let dependency: Shared<[u8]> = [0xf0, 1, 2, 3, 4].as_slice().into();
     let provider: Shared<[u8]> = [0xf0, 1, 2, 3, 5].as_slice().into();
@@ -1849,6 +1901,119 @@ fn helper_and_applet_descriptors_can_arrive_in_either_order() {
     Package::link(&reordered).unwrap();
 }
 
+fn with_word_offsets(block: &[u8], fields: &[usize]) -> Vec<u8> {
+    let mut cap = block.to_vec();
+    let desc = &mut cap[component_range(block, 11)];
+    for &start in fields {
+        let field = &mut desc[start..start + 7];
+        assert_eq!(field[0], field[4]);
+        let offset = 2 * u16::from(field[4]);
+        field[2..4].copy_from_slice(&offset.to_be_bytes());
+    }
+    cap
+}
+
+#[test]
+fn word_offsets_require_a_consistent_compact_21_descriptor() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/package-object-graph.der"
+    ));
+    // Node at offset 0 and PackageObjectGraph at offset 10 each have two fields.
+    let original = Package::link(block).unwrap();
+    let cap = with_word_offsets(block, &[10, 17, 52, 59]);
+    let linked = Package::link(&cap).unwrap();
+    assert_eq!(linked.helper_fields, original.helper_fields);
+    assert_eq!(linked.field_types, original.field_types);
+    for invalid in [
+        with_word_offsets(block, &[17]),     // A single bad Classref.
+        with_word_offsets(block, &[52, 59]), // Only the applet uses word offsets.
+    ] {
+        assert!(matches!(Package::link(&invalid), Err(Error::Encoding)));
+    }
+
+    let desc = component_range(block, 11);
+    for (at, byte) in [
+        (17, 0),    // Node.value token disagrees with slot 1.
+        (18, 2),    // The applet cannot access a private Node.value.
+        (18, 0x10), // The applet cannot write a final Node.value.
+    ] {
+        let mut invalid = cap.clone();
+        invalid[desc.start + at] = byte;
+        assert!(matches!(Package::link(&invalid), Err(Error::Encoding)));
+    }
+
+    let newer = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/counter.der"
+    ));
+    assert_eq!(newer[component_range(newer, 1).start + 4], 3);
+    Package::link(newer).unwrap();
+    let invalid = with_word_offsets(newer, &[10, 17, 24]);
+    assert!(matches!(Package::link(&invalid), Err(Error::Encoding)));
+}
+
+#[test]
+fn word_offsets_allow_erased_static_arrays_only_with_an_object_array_pool_type() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/package-object-graph.der"
+    ));
+    let cap = with_word_offsets(block, &[10, 17, 52, 59]);
+    let object = (component_range(block, 11).len() - 102) as u8; // Type table starts at 102.
+    let object_array = 0x37;
+    let link = |input: &[u8], pool_type| {
+        let mut parsed = parse_components(input).unwrap();
+        let mut desc = parsed.standard[11].unwrap().to_vec();
+        // Erase shared's declaration to java.lang.Object and vary its
+        // CONSTANT_StaticFieldref signature independently.
+        assert_eq!(&desc[47..52], &[0, 0, 0, 0, object_array]);
+        assert_eq!(&desc[130..132], &[0, object_array]);
+        desc.extend([5, 0x68, 0, 0]);
+        desc[51] = object;
+        desc[131] = pool_type;
+        let mut directory = parsed.standard[2].unwrap().to_vec();
+        directory[20..22].copy_from_slice(&(desc.len() as u16).to_be_bytes());
+        parsed.standard[2] = Some(&directory);
+        parsed.standard[11] = Some(&desc);
+        Package::link_against(&parsed, &[])
+    };
+    assert_eq!(
+        link(&cap, object_array).unwrap()[0].static_fields,
+        [(0, FieldType::ObjectArray)]
+    );
+    // An Object or a short in the pool cannot justify Object[] storage.
+    for wrong in [object, 0x2c] {
+        assert!(matches!(link(&cap, wrong), Err(Error::Encoding)));
+    }
+    // A normal descriptor still requires the field and pool types to agree.
+    assert!(matches!(link(block, object_array), Err(Error::Encoding)));
+    // Never reinterpret a public, protected or final declaration.
+    let field = component_range(block, 11).start + 45;
+    for header in [[0, 9], [0, 12], [0xff, 0x1a]] {
+        let mut exposed = cap.clone();
+        exposed[field..field + 2].copy_from_slice(&header);
+        assert!(matches!(
+            link(&exposed, object_array),
+            Err(Error::Unsupported)
+        ));
+    }
+
+    // Replace the final throwIt with shared = null, preserving relocation
+    // positions. CP #18 now aliases #13 and must agree with its type.
+    let mut alias = cap.clone();
+    let method = component_range(block, 7).end;
+    assert_eq!(
+        &alias[method - 7..method],
+        &[0x11, 0x6d, 0, 0x8d, 0, 18, 0x7a]
+    );
+    alias[method - 7..method - 3].copy_from_slice(&[0, 0, 1, 0x7f]);
+    let pool = component_range(block, 5).end;
+    alias[pool - 4..pool].copy_from_slice(&[5, 0, 0, 0]);
+    let signature = component_range(block, 11).start + 102 + 2 + 18 * 2;
+    alias[signature + 1] = object_array;
+    link(&alias, object_array).unwrap();
+    alias[signature + 1] = object;
+    assert!(matches!(link(&alias, object_array), Err(Error::Encoding)));
+}
+
 #[test]
 fn int_instance_tokens_reserve_the_second_cell() {
     let imports = Imports {
@@ -1857,7 +2022,13 @@ fn int_instance_tokens_reserve_the_second_cell() {
     };
     let field = |slot, ty| [slot, 2, 0, 0, slot, 0x80, ty];
     assert_eq!(
-        instance_field_types(&[field(2, 4), field(0, 5)], 0, 0, &[], imports),
+        instance_field_types(
+            &[field(2, 4), field(0, 5)],
+            InstanceFieldOwner::Class(0),
+            0,
+            &[],
+            imports
+        ),
         Ok(alloc::vec![
             FieldType::Int,
             FieldType::IntLow,
@@ -1865,7 +2036,13 @@ fn int_instance_tokens_reserve_the_second_cell() {
         ])
     );
     assert_eq!(
-        instance_field_types(&[field(0, 5), field(1, 4)], 0, 0, &[], imports),
+        instance_field_types(
+            &[field(0, 5), field(1, 4)],
+            InstanceFieldOwner::Class(0),
+            0,
+            &[],
+            imports
+        ),
         Err(Error::Encoding)
     );
     let locations = |deltas| Locations {
@@ -2343,6 +2520,51 @@ fn static_resources_require_unique_ids_and_exact_payload_sizes() {
 }
 
 #[test]
+fn static_toolkit_registry_requires_a_callback_owner() {
+    for (fixture, has_callback) in [
+        (
+            include_bytes!("../../../vesta-testkit/fixtures/javacard/terminal-profile.der")
+                .as_slice(),
+            false,
+        ),
+        (
+            include_bytes!("../../../vesta-testkit/fixtures/javacard/registry.der").as_slice(),
+            true,
+        ),
+    ] {
+        let mut components = parse_components(load_block(fixture)).unwrap();
+        let mut descriptor = components.standard[11].unwrap().to_vec();
+        assert_eq!(descriptor[0], 1);
+        let first_field = 10 + 2 * usize::from(descriptor[5]);
+        let fields = u16::from_be_bytes([descriptor[6], descriptor[7]]);
+        let methods = u16::from_be_bytes([descriptor[8], descriptor[9]]);
+        let type_table = first_field + 7 * usize::from(fields) + 12 * usize::from(methods);
+        let [hi, lo] = u16::try_from(descriptor.len() - type_table)
+            .unwrap()
+            .to_be_bytes();
+        descriptor[6..8].copy_from_slice(&(fields + 1).to_be_bytes());
+        descriptor.splice(first_field..first_field, [0xff, 0x0a, 0, 0, 0, hi, lo]);
+        descriptor.extend([5, 0x68, 0x10, 0x90]);
+        let mut directory = components.standard[2].unwrap().to_vec();
+        directory[20..22].copy_from_slice(&(descriptor.len() as u16).to_be_bytes());
+        directory[28..30].copy_from_slice(&2u16.to_be_bytes());
+        components.standard[2] = Some(&directory);
+        components.standard[8] = Some(&[0, 2, 0, 1, 0, 0, 0, 0, 0, 0]);
+        components.standard[11] = Some(&descriptor);
+
+        let result = Package::link_against(&components, &[]);
+        if has_callback {
+            let modules = result.unwrap();
+            let table = &modules[0].interfaces;
+            assert!(table.native_static_roots.contains_key(&0));
+            assert!(!table.opaque_native(table.registry_class));
+        } else {
+            assert!(matches!(result, Err(Error::Unsupported)));
+        }
+    }
+}
+
+#[test]
 fn toolkit_interface_requires_an_implemented_process_callback() {
     let block = load_block(include_bytes!(
         "../../../vesta-testkit/fixtures/javacard/registry.der"
@@ -2624,6 +2846,63 @@ fn field_imports() -> Imports<'static> {
 }
 
 #[test]
+fn rel17_uicc_imports_allow_earlier_versions_and_reject_future_exports() {
+    // TS 102 241 v17.0.0 Annex C, Tables C.1a, C.1b, C.2 and C.6.
+    for (package, minor) in [(0x11, 2), (0x12, 12), (0x13, 2), (0x17, 0)] {
+        let aid = [
+            0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, package, 0, 0, 0,
+        ];
+        for supported in 0..=minor {
+            assert!(Library::resolve(&aid, 1, supported).is_ok());
+        }
+        for (major, minor) in [(1, minor + 1), (2, 0)] {
+            assert!(matches!(
+                Library::resolve(&aid, major, minor),
+                Err(Error::RequiredLibrary)
+            ));
+        }
+    }
+}
+
+#[test]
+fn suspend_mechanism_uses_all_three_export_slots_with_or_without_descriptor() {
+    let block = load_block(include_bytes!(
+        "../../../vesta-testkit/fixtures/javacard/suspension.der"
+    ));
+    let mut stripped = block.to_vec();
+    let descriptor = component_range(block, 11);
+    stripped.drain(descriptor.start - 3..descriptor.end);
+    for cap in [block, &stripped] {
+        let package = Package::link(cap).unwrap();
+        let table = &package.interfaces;
+        let id = u16::from_be_bytes([table.suspend_resume_package.unwrap(), 1]);
+        let methods = &table.implementations[&(None, id)];
+        assert_eq!(methods.len(), 3);
+        let mut invalid = cap.to_vec();
+        let class = component_range(cap, 6);
+        let slots = invalid[class.clone()]
+            .windows(3)
+            .position(|s| s == [0x81, 1, 3])
+            .unwrap()
+            + class.start
+            + 3;
+        invalid[slots + 2] = invalid[slots];
+        assert!(Package::link(&invalid).is_err());
+    }
+}
+
+#[test]
+fn scws_aid_does_not_resolve_to_suspend_resume() {
+    let scws = [
+        0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x14, 0, 0, 0,
+    ];
+    assert!(!matches!(
+        Library::resolve(&scws, 1, 0),
+        Ok(Library::SuspendResume)
+    ));
+}
+
+#[test]
 fn usat_import_resolves_the_release_17_interface() {
     let aid = [
         0xa0, 0, 0, 0, 0x87, 0x10, 5, 255, 255, 255, 255, 0x89, 0x13, 0x20, 0, 0,
@@ -2714,7 +2993,13 @@ fn converter_mixed_field_tokens_determine_slot_order() {
         [1, 4, 0, 0, 1, 0, 0x12],
     ];
     assert_eq!(
-        instance_field_types(&descriptors, 0, 0, &table, field_imports()),
+        instance_field_types(
+            &descriptors,
+            InstanceFieldOwner::Class(0),
+            0,
+            &table,
+            field_imports()
+        ),
         Ok(alloc::vec![
             FieldType::Short,
             FieldType::ByteArray,
@@ -2725,7 +3010,13 @@ fn converter_mixed_field_tokens_determine_slot_order() {
     descriptors[0][1] = 4;
     descriptors[3][1] = 2;
     assert_eq!(
-        instance_field_types(&descriptors, 0, 0, &table, field_imports()),
+        instance_field_types(
+            &descriptors,
+            InstanceFieldOwner::Class(0),
+            0,
+            &table,
+            field_imports()
+        ),
         Err(Error::Encoding)
     );
 }

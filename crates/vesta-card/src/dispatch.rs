@@ -51,6 +51,9 @@ impl Card {
             self.port
                 .channels
                 .reconcile_record_limits(&mut profile.image, None);
+            self.port
+                .eap
+                .reconcile(&profile.image, &mut self.port.channels);
         }
         let (mut data, sw) = match response {
             Ok((data, mut sw)) => {
@@ -200,6 +203,7 @@ impl Card {
                 {
                     ch.t0_empty_status = None;
                     ch.pending.clear();
+                    ch.finish_eap_response();
                     ch.response_lost = true;
                 }
             }
@@ -249,8 +253,18 @@ impl Card {
         if self.suspension != suspension::State::AwaitingResume
             && core::mem::take(&mut self.port.awaiting_first_apdu)
         {
-            self.notify_toolkit_event(vesta_profile::ToolkitEvent::FirstCommandAfterAtr)?;
+            let first =
+                self.notify_toolkit_event(vesta_profile::ToolkitEvent::FirstCommandAfterAtr);
             self.report_aborted_file_updates();
+            // TS 102 241 §§6.1, 6.2. Each queued event must expose its own A9.
+            for mut capability in core::mem::take(&mut self.port.queued_capabilities) {
+                core::mem::swap(&mut capability, &mut self.port.terminal_capability);
+                // The original APDU has already completed. A queued REPLY_BUSY
+                // cannot change RESUME's status or suppress later notifications.
+                let _ = self.notify_toolkit_event(vesta_profile::ToolkitEvent::TerminalCapability);
+                self.port.terminal_capability = capability;
+            }
+            first?;
         }
         Ok(())
     }
@@ -276,7 +290,13 @@ impl Card {
                 rsp,
             );
         }
+        let awaiting_resume = self.suspension == suspension::State::AwaitingResume;
         self.observe_resume_window(command.as_ref().ok(), rsp)?;
+        if awaiting_resume && self.suspension == suspension::State::Idle {
+            // Cancellation includes a malformed APDU or an invalid P1. Replay
+            // now, even if this command fails before normal dispatch.
+            let _ = self.start_terminal_session();
+        }
         if let Ok(c) = &command {
             if (c.cla, c.ins) == (0x80, 0x76) && self.supports_suspension() && !self.port.terminated
             {
@@ -289,7 +309,11 @@ impl Card {
                 if c.p1 == 0 {
                     self.start_terminal_session()?;
                 }
-                return self.suspend_uicc(c, rsp);
+                let reply = self.suspend_uicc(c, rsp);
+                if c.p1 == 1 && reply.is_err() {
+                    let _ = self.start_terminal_session();
+                }
+                return reply;
             }
         }
         let previous = self.port.envelope.take();
@@ -700,9 +724,11 @@ impl Card {
             }
             success_status = ch.pending_status;
             authenticated_status = core::mem::take(&mut ch.pending_authenticated);
+            ch.finish_eap_response();
             Vec::from(core::mem::take(&mut ch.pending))
         } else {
             ch.pending.clear();
+            ch.finish_eap_response();
             ch.pending_authenticated = false;
             if c.ins != 0xe2 {
                 ch.reset_store_blocks();
@@ -748,7 +774,10 @@ impl Card {
                 && c.p1 == 0
                 && (c.data == [0x3f, 0] || c.data.is_empty());
             let eap = if !proprietary && matches!(c.ins, 0x88 | 0x89) && selected.is_none() {
-                enabled.map(|p| eap::selected(p, ch)).transpose()?.flatten()
+                enabled
+                    .map(|p| eap::selected(&p.image, ch))
+                    .transpose()?
+                    .flatten()
             } else {
                 None
             };
@@ -1273,10 +1302,28 @@ impl Card {
                 _ => return Err(Sw::DATA),
             }
         }
+        let defer = self.suspension == suspension::State::AwaitingResume;
+        if defer
+            && self.active_profile().is_some_and(|p| {
+                p.image
+                    .applets
+                    .iter()
+                    .any(|app| app.subscribes_to(vesta_profile::ToolkitEvent::TerminalCapability))
+            })
+        {
+            // Bound the queue while the terminal can indefinitely postpone RESUME.
+            if self.port.queued_capabilities.len() == usize::from(u8::MAX) {
+                return Err(Sw(0x6a84));
+            }
+            self.port.queued_capabilities.push(c.data.to_vec());
+        }
         self.port.terminal_capability = c.data.to_vec();
         self.port.extended_channels |= extended;
         if let Some(caps) = lpa_capabilities {
             self.port.lpa_capabilities = caps;
+        }
+        if !defer {
+            self.notify_toolkit_event(vesta_profile::ToolkitEvent::TerminalCapability)?;
         }
         Ok(Vec::new())
     }

@@ -143,13 +143,13 @@ impl PackageArrays {
         ty: FieldType,
         table: &InterfaceTable,
     ) -> bool {
-        let FieldType::Helper(class) = ty else {
+        if !matches!(ty, FieldType::Helper(_) | FieldType::Interface(_)) {
             return false;
-        };
+        }
         word == 0
             || object_id(word)
                 .and_then(|id| self.objects.0.get(&id))
-                .is_some_and(|obj| table.is_subclass(obj.class, class))
+                .is_some_and(|obj| obj.matches_field(ty, table))
     }
 
     fn collect_objects(
@@ -157,12 +157,16 @@ impl PackageArrays {
         schemas: &BTreeMap<u16, Vec<FieldType>>,
         views: &[HeapArray],
         statics: impl Iterator<Item = u16>,
+        native: &BTreeSet<u16>,
     ) {
+        // Ignore the owning instance's own view of a native handle.
+        // Package statics, object graphs and other holders (including a
+        // library or a suspended caller) independently keep it alive.
         let mut roots: Vec<_> = self
             .objects
             .0
             .values()
-            .filter(|o| Shared::strong_count(&o.id) > 1)
+            .filter(|o| Shared::strong_count(&o.id) > 1 + usize::from(native.contains(&o.id)))
             .map(|o| *o.id)
             .collect();
         roots.extend(
@@ -197,35 +201,59 @@ impl PackageArrays {
         self.objects.0.retain(|id, _| live.contains(id));
     }
 
-    pub(crate) fn validate_object_views(&self, objects: &[HeapObject]) -> Result<()> {
-        let mut seen = BTreeSet::new();
-        for object in objects {
-            if let Some(id) = object.package_id.as_deref() {
-                let root = self.objects.0.get(id).ok_or(Error::Encoding)?;
-                if object.class.unwrap_or(u16::MAX) != root.class
-                    || !seen.insert(*id)
-                    || object.fields.iter().any(|w| w.get() != 0)
-                {
-                    return Err(Error::Encoding);
-                }
-            }
-        }
-        Ok(())
+    pub(crate) fn native_owners<'a>(
+        &'a self,
+        table: &'a InterfaceTable,
+    ) -> impl Iterator<Item = &'a [u8]> {
+        // Both publication and PackageObjects::validate require a native owner.
+        self.objects
+            .0
+            .values()
+            .filter(|obj| table.opaque_native(Some(obj.class)))
+            .filter_map(|obj| obj.owner.as_deref())
     }
 
-    pub(crate) fn bind_object_views(&self, objects: &mut [HeapObject]) -> Result<()> {
-        self.validate_object_views(objects)?;
+    /// Count native payloads after checking that each has its own package ID
+    /// and that the package record names the applet holding the payload.
+    pub(crate) fn validate_object_views(
+        &self,
+        objects: &[HeapObject],
+        owner: &[u8],
+        table: &InterfaceTable,
+    ) -> Result<usize> {
+        let mut seen = BTreeSet::new();
+        let mut native = 0;
+        for object in objects {
+            let Some(id) = object.package_id.as_deref() else {
+                continue;
+            };
+            let root = self.objects.0.get(id).ok_or(Error::Encoding)?;
+            if object.class.unwrap_or(u16::MAX) != root.class || !seen.insert(*id) {
+                return Err(Error::Encoding);
+            }
+            if table.opaque_native(object.class) {
+                if root.owner.as_deref() != Some(owner) {
+                    return Err(Error::Encoding);
+                }
+                native += 1;
+            } else if object.fields.iter().any(|w| w.get() != 0) {
+                return Err(Error::Encoding);
+            }
+        }
+        Ok(native)
+    }
+
+    pub(crate) fn bind_object_views(&self, objects: &mut [HeapObject]) {
         for object in objects {
             if let Some(id) = object.package_id.as_deref() {
                 object.package_id = Some(self.objects.0[id].id.clone());
             }
         }
-        Ok(())
     }
 }
 
 impl Execution<'_> {
-    pub(super) fn collect_package(&self, heap: &mut PackageArrays) {
+    pub(super) fn collect_package(&mut self, heap: &mut PackageArrays) {
         // The current graph may be missing edges restored by an abort or
         // failed installation. Avoid recycling their identities prematurely.
         if self.transaction.is_some() || self.delegated.is_some() || self.installing {
@@ -241,6 +269,12 @@ impl Execution<'_> {
         heap.collect_arrays(env.object_schemas, self.arrays, statics.clone());
         if let (Some(schemas), Some(table)) = (env.object_schemas, env.interfaces) {
             let before = heap.objects.0.len();
+            let native = self
+                .objects
+                .iter()
+                .filter(|o| table.opaque_native(o.class))
+                .filter_map(|o| o.package_id.as_deref().copied())
+                .collect();
             heap.collect_objects(
                 schemas,
                 self.arrays,
@@ -248,8 +282,26 @@ impl Execution<'_> {
                     .object_fields
                     .iter()
                     .filter_map(|&slot| object_id(env.statics.get(slot)?.get())),
+                &native,
             );
             if before != heap.objects.0.len() {
+                for obj in self
+                    .objects
+                    .iter_mut()
+                    .filter(|o| table.opaque_native(o.class))
+                {
+                    if obj
+                        .package_id
+                        .as_deref()
+                        .is_some_and(|id| !heap.objects.0.contains_key(id))
+                    {
+                        obj.package_id = None;
+                        self.dirty.set(true);
+                    }
+                }
+                if let Some(dirty) = env.static_dirty {
+                    dirty.set(true);
+                }
                 heap.collect_arrays(env.object_schemas, self.arrays, statics);
             }
         }
@@ -347,7 +399,15 @@ impl Execution<'_> {
             }
             let class = obj.class.unwrap_or(u16::MAX);
             let schema = PackageObjects::class_schema(class, schemas, table).map_err(|_| FAULT)?;
-            if schema.len() != obj.fields.len() {
+            let native = table.opaque_native(obj.class);
+            if native
+                && self
+                    .environment
+                    .aids
+                    .get(self.environment.current)
+                    .is_none()
+                || !native && schema.len() != obj.fields.len()
+            {
                 return Err(FAULT);
             }
             let Some(id) = free.next() else {
@@ -368,7 +428,11 @@ impl Execution<'_> {
             }
             if let Some(call) = &self.delegated {
                 cost += size_of::<(usize, crate::Weak<u16>, Vec<i16>)>()
-                    + fields.len() * size_of::<i16>();
+                    + obj.fields.len() * size_of::<i16>();
+                if native {
+                    staged.push((local, id, class, fields));
+                    continue;
+                }
                 let mut old = call.original_object_fields(self.environment.current, local);
                 if let Some(storage) = call.install_storage {
                     for (slot, word) in
@@ -455,8 +519,10 @@ impl Execution<'_> {
                 ));
             }
             self.objects[local].package_id = Some(key);
-            for slot in &self.objects[local].fields {
-                slot.set(0);
+            if !table.opaque_native(Some(class)) {
+                for slot in &self.objects[local].fields {
+                    slot.set(0);
+                }
             }
             if let Some(tx) = &mut self.transaction {
                 tx.package_objects.published.push((local, id));
@@ -506,6 +572,18 @@ impl Execution<'_> {
         }
         let heap = self.environment.package_arrays.ok_or(FAULT)?.borrow();
         let root = heap.objects.0.get(&id).ok_or(FAULT)?;
+        // Never fabricate an empty native instance in a sibling's heap.
+        // The reference can be compared or forwarded but the receiver
+        // firewall prevents access to the owner's private state.
+        if self
+            .environment
+            .interfaces
+            .is_some_and(|t| t.opaque_native(Some(root.class)))
+        {
+            let reference = library_fields::ReferenceRoot::object(root)?;
+            drop(heap);
+            return Ok(Some(library_fields::foreign_object(self, reference)));
+        }
         if self.objects.len() >= MAX_OBJECTS || root.fields.len() * 2 > self.remaining_heap_bytes()
         {
             drop(heap);
@@ -787,7 +865,7 @@ mod tests {
             );
         }
         let local_proxy = heap.objects.0[&1].id.clone();
-        heap.collect_objects(&schema, &[], core::iter::empty());
+        heap.collect_objects(&schema, &[], core::iter::empty(), &BTreeSet::new());
         assert_eq!(heap.objects.0.keys().copied().collect::<Vec<_>>(), [1, 2]);
         drop(local_proxy);
         let array = HeapArray {
@@ -796,7 +874,7 @@ mod tests {
             bytes: handle(2).to_be_bytes().into(),
             ..Default::default()
         };
-        heap.collect_objects(&schema, &[array], core::iter::empty());
+        heap.collect_objects(&schema, &[array], core::iter::empty(), &BTreeSet::new());
         assert_eq!(heap.objects.0.len(), 2);
         let table = InterfaceTable::default();
         let ty = FieldType::Helper(class);
@@ -805,9 +883,14 @@ mod tests {
         assert!(!heap.valid_object_root(handle(1), FieldType::Helper(class + 1), &table));
         assert!(!heap.valid_object_root(-1, ty, &table));
         assert!(!heap.valid_object_root(handle(3), ty, &table));
-        heap.collect_objects(&schema, &[], object_id(handle(1)).into_iter());
+        heap.collect_objects(
+            &schema,
+            &[],
+            object_id(handle(1)).into_iter(),
+            &BTreeSet::new(),
+        );
         assert_eq!(heap.objects.0.len(), 2);
-        heap.collect_objects(&schema, &[], core::iter::empty());
+        heap.collect_objects(&schema, &[], core::iter::empty(), &BTreeSet::new());
         assert!(heap.objects.0.is_empty());
     }
 }

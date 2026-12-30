@@ -69,10 +69,14 @@ impl vesta_card::CardBackend for Backend<'_> {
         crate::runtime::platform_entropy(out).map_err(|_| Sw(0x6982))
     }
 
-    fn store_suspension(&mut self, context: &[u8], seconds: u32) -> Result<[u8; 8]> {
+    fn check_suspension(&self) -> Result<()> {
         if self.session.is_active() {
             return Err(Sw::CONDITIONS);
         }
+        Ok(())
+    }
+
+    fn store_suspension(&mut self, context: &[u8], seconds: u32) -> Result<[u8; 8]> {
         let mut token = [0; 8];
         self.random_bytes(&mut token)?;
         self.storage_result(suspension::store(self.db, &token, context, seconds))?;

@@ -235,7 +235,7 @@ fn annex_m_values_on_the_isdr_interface() {
             if tag == 0xbf22 {
                 assert_eq!(field(info, 0x81), [2, 3, 1]);
                 assert_eq!(field(info, 0xaf), [4, 3, 3, 3, 1]);
-                assert_eq!(field(info, 0x85), [0, 0x7f, 0xba, 0xff, 0xff]);
+                assert_eq!(field(info, 0x85), [0, 0x7f, 0xbe, 0xff, 0xff]);
                 assert_eq!(field(info, 0x90), [0]);
             }
         }

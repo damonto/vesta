@@ -1,5 +1,5 @@
 //! ETSI TS 102 310 §5.2 and TCA §§8.2, 8.3.4.7.
-use super::{required, take, BTreeSet, Error, InstalledProfile, Result};
+use super::{required, take, BTreeMap, BTreeSet, Error, InstalledProfile, Result, Vec};
 
 /// A method advertised by EF.DIR for a specific subscription and application.
 pub struct EapClient<'a> {
@@ -27,16 +27,15 @@ pub fn split_eap_type(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((kind, rest))
 }
 
-fn method_for(mut service: &[u8], fid: u16) -> Result<Option<&[u8]>> {
+fn methods(mut service: &[u8]) -> Result<BTreeMap<u16, &[u8]>> {
     let mut types = required(&mut service, 0x80)?;
     let mut files = required(&mut service, 0x81)?;
     required(&mut service, 0x82)?; // application label
     if !service.is_empty() || types.is_empty() {
         return Err(Error::Encoding);
     }
-    let mut found = None;
+    let mut clients = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    let mut seen_files = BTreeSet::new();
     while !types.is_empty() {
         let (method, rest) = split_eap_type(types).ok_or(Error::Encoding)?;
         if matches!(method, [0..=3 | 254] | [254, 0, 0, 0, 0, 0, 0, 3]) {
@@ -45,32 +44,92 @@ fn method_for(mut service: &[u8], fid: u16) -> Result<Option<&[u8]>> {
         types = rest;
         let (file, rest) = files.split_first_chunk::<2>().ok_or(Error::Encoding)?;
         files = rest;
-        if !seen.insert(method) || !seen_files.insert(*file) {
+        if !seen.insert(method) || clients.insert(u16::from_be_bytes(*file), method).is_some() {
             return Err(Error::Encoding);
-        }
-        if u16::from_be_bytes(*file) == fid {
-            found = Some(method);
         }
     }
     if !files.is_empty() {
         return Err(Error::Encoding);
     }
-    Ok(found)
+    Ok(clients)
+}
+
+fn method_for(service: &[u8], fid: u16) -> Result<Option<&[u8]>> {
+    Ok(methods(service)?.get(&fid).copied())
+}
+
+fn permanent_identity(imsi: &[u8], mnc: u8) -> Option<Vec<u8>> {
+    let mut digits = super::imsi_digits(imsi, mnc)?;
+    for digit in digits.iter_mut() {
+        *digit += b'0';
+    }
+    let mut name =
+        Vec::with_capacity(1 + digits.len() + b"@wlan.mnc000.mcc000.3gppnetwork.org".len());
+    name.push(b'0');
+    name.extend_from_slice(&digits);
+    name.extend_from_slice(b"@wlan.mnc");
+    if mnc == 2 {
+        name.push(b'0');
+    }
+    name.extend_from_slice(&digits[3..3 + usize::from(mnc)]);
+    name.extend_from_slice(b".mcc");
+    name.extend_from_slice(&digits[..3]);
+    name.extend_from_slice(b".3gppnetwork.org");
+    Some(name)
 }
 
 impl InstalledProfile {
     /// Resolve a DF.EAP against the current EF.DIR, including OTA changes.
+    /// An advertised but unusable DF returns [Error::Conflict]. Only an
+    /// unadvertised DF permits fallback to native NAA authentication.
     pub fn eap_method(&self, aid: &[u8], fid: u16) -> Result<Option<&[u8]>> {
-        let Some(dir) = self.entry(&[], 0x2f00) else {
+        let services = self.eap_services(Some(aid))?;
+        let Some(service) = services.get(aid) else {
             return Ok(None);
+        };
+        let method = method_for(service, fid)?;
+        if method.is_some() && self.eap_scope(aid, fid).is_none() {
+            return Err(Error::Conflict);
+        }
+        Ok(method)
+    }
+
+    fn active_transparent(&self, path: &[u8], fid: u16) -> Option<&[u8]> {
+        let ef = self.entry(path, fid)?;
+        if !matches!(ef.life_cycle, 5 | 7) || ef.descriptor.first()? & 7 != 1 {
+            return None;
+        }
+        Some(&self.files.get(ef.content_index)?.data)
+    }
+
+    // TS 102 310 §§5.2, 7.2. Use the same binding at admission and
+    // after a file update, whether PE-EAP or GFM created the directory.
+    fn eap_scope(&self, aid: &[u8], fid: u16) -> Option<[u8; 4]> {
+        let adf = self.adf(aid)?;
+        let &[a, b] = adf.path.as_slice() else {
+            return None;
+        };
+        let [hi, lo] = fid.to_be_bytes();
+        let scope = [a, b, hi, lo];
+        (matches!(adf.life_cycle, 5 | 7)
+            && matches!(self.directory(&scope)?.life_cycle, 5 | 7)
+            && matches!(self.active_transparent(&scope, 0x4f02)?, [0..=3]))
+        .then_some(scope)
+    }
+
+    // An OTA change to another ADF must not invalidate the selected client.
+    // Mandatory service admission checks all advertised AIDs together.
+    fn eap_services(&self, selected: Option<&[u8]>) -> Result<BTreeMap<&[u8], &[u8]>> {
+        let mut found = BTreeMap::new();
+        let Some(dir) = self.entry(&[], 0x2f00) else {
+            return Ok(found);
         };
         let [kind, 0x21, 0, len @ 1..=255] = dir.descriptor.as_slice() else {
-            return Ok(None);
+            return Ok(found);
         };
-        if kind & 7 != 2 {
-            return Ok(None);
+        if kind & 7 != 2 || !matches!(dir.life_cycle, 5 | 7) {
+            return Ok(found);
         }
-        let mut found = None;
         for mut record in self
             .content(&[], 0x2f00)
             .ok_or(Error::Encoding)?
@@ -79,7 +138,10 @@ impl InstalledProfile {
             let Ok(mut app) = required(&mut record, 0x61) else {
                 continue;
             };
-            if required(&mut app, 0x4f) != Ok(aid) {
+            let Ok(aid) = required(&mut app, 0x4f) else {
+                continue;
+            };
+            if selected.is_some_and(|id| id != aid) {
                 continue;
             }
             while !app.is_empty() {
@@ -89,68 +151,108 @@ impl InstalledProfile {
                 }
                 while !template.is_empty() {
                     let (tag, service) = take(&mut template)?;
-                    if tag == 0xa0 {
-                        if found.is_some() {
-                            return Err(Error::Encoding);
-                        }
-                        found = Some(method_for(service, fid)?);
+                    if tag == 0xa0 && found.insert(aid, service).is_some() {
+                        return Err(Error::Encoding);
                     }
                 }
             }
         }
-        Ok(found.flatten())
+        Ok(found)
     }
 
-    // The header precedes both EF.DIR and the PE-EAPs. Check the actual
-    // EF.ICCID and every requested client once personalization is complete.
-    pub(super) fn supports_eap(&self, accepts: &dyn Fn(EapClient<'_>) -> bool) -> bool {
-        let mut clients = self
-            .provisioning
-            .iter()
-            .filter(|p| p.tag == 0xbb)
-            .peekable();
-        clients.peek().is_some()
-            && clients.all(|pe| {
-                let [a, b, hi, lo] = pe.scope.as_slice() else {
-                    return false;
-                };
-                let Some(adf) = self.directory(&[*a, *b]).filter(|d| d.is_application()) else {
-                    return false;
-                };
-                let aid = &adf.application;
-                let fid = u16::from_be_bytes([*hi, *lo]);
-                let Ok(Some(method)) = self.eap_method(aid, fid) else {
-                    return false;
-                };
-                matches!(self.content(&pe.scope, 0x4f02), Some([0..=3]))
+    fn usim_aka(&self, aid: &[u8]) -> bool {
+        super::is_usim_aid(aid)
+            && self.provisioning.iter().any(|p| {
+                p.tag == 0xa4
                     && self
-                        .entry(&pe.scope, 0x4f02)
-                        .is_some_and(|f| f.descriptor.first().is_some_and(|v| v & 7 == 1))
-                    && accepts(EapClient {
+                        .provisioned_directory(&p.scope)
+                        .is_some_and(|dir| dir.application == aid)
+            })
+    }
+
+    /// Permanent EAP-AKA NAI for the selected USIM (RFC 4187 §4.1.1
+    /// and 3GPP TS 23.003 §14.3). Recheck the current files on each use.
+    pub fn eap_aka_identity(&self, aid: &[u8]) -> Option<Vec<u8>> {
+        let adf = self.adf(aid)?;
+        if !aid.starts_with(super::IMSI_USIM_PREFIX)
+            || !self.usim_aka(aid)
+            || !matches!(adf.life_cycle, 5 | 7)
+        {
+            return None;
+        }
+        let mnc = self.active_transparent(&adf.path, 0x6fad)?.get(3)? & 15;
+        permanent_identity(self.active_transparent(&adf.path, 0x6f07)?, mnc)
+    }
+
+    // TCA §8.1 makes PE-EAP optional. Generic File Management may have
+    // created the DFs, so enumerate EF.DIR after all PEs and also require
+    // every explicit PE-EAP to have an advertised binding.
+    pub(super) fn supports_eap(&self, accepts: &dyn Fn(EapClient<'_>) -> bool) -> bool {
+        let mut clients = BTreeSet::new();
+        let Ok(services) = self.eap_services(None) else {
+            return false;
+        };
+        for (aid, service) in services {
+            let Ok(bindings) = methods(service) else {
+                return false;
+            };
+            for (fid, method) in bindings {
+                let Some(scope) = self.eap_scope(aid, fid) else {
+                    return false;
+                };
+                if !clients.insert(scope) {
+                    return false;
+                }
+                let supported = if method == [23] {
+                    self.eap_aka_identity(aid).is_some()
+                } else {
+                    accepts(EapClient {
                         iccid: super::swap_iccid_nibbles(self.iccid),
                         aid,
                         fid,
                         method,
                         gsm_authentication: method == [18]
-                            && super::is_usim_aid(aid)
+                            && self.usim_aka(aid)
                             && self
                                 .application_content(aid, 0x6f38)
                                 .and_then(|ust| ust.get(4))
-                                .is_some_and(|byte| byte & 0x20 != 0)
-                            && self.provisioning.iter().any(|p| {
-                                p.tag == 0xa4
-                                    && self
-                                        .provisioned_directory(&p.scope)
-                                        .is_some_and(|dir| dir.application == *aid)
-                            }),
+                                .is_some_and(|byte| byte & 0x20 != 0),
                     })
-            })
+                };
+                if !supported {
+                    return false;
+                }
+            }
+        }
+        !clients.is_empty()
+            && self
+                .provisioning
+                .iter()
+                .filter(|p| p.tag == 0xbb)
+                .all(|p| clients.contains(p.scope.as_slice()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aka_realm_uses_the_mnc_length_from_ef_ad() {
+        let mut imsi = [8, 0x29, 0x44, 0x70, 0x10, 0, 0, 0, 0x10];
+        assert_eq!(
+            permanent_identity(&imsi, 2).unwrap(),
+            b"0244070100000001@wlan.mnc007.mcc244.3gppnetwork.org"
+        );
+        assert_eq!(
+            permanent_identity(&imsi, 3).unwrap(),
+            b"0244070100000001@wlan.mnc070.mcc244.3gppnetwork.org"
+        );
+        assert!(permanent_identity(&imsi, 0xf).is_none());
+        assert!(permanent_identity(&imsi[..8], 2).is_none());
+        imsi[2] = 0xf4;
+        assert!(permanent_identity(&imsi, 2).is_none());
+    }
 
     #[test]
     fn expanded_ietf_methods_share_their_single_octet_assignment() {

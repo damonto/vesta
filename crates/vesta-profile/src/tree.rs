@@ -1359,6 +1359,17 @@ impl InstalledProfile {
             .map(|f| (f.aid.as_slice(), f.fid, f.data.len()))
     }
 
+    /// Whether file contents, structure or life cycle have changed since
+    /// the last [Self::clear_modified], including changes through a link.
+    pub fn has_file_changes(&self) -> bool {
+        self.files
+            .iter()
+            .any(|f| f.modified || f.modified_status || f.entry_state.dirty)
+            || self
+                .directories
+                .iter()
+                .any(|d| d.modified_status || d.entry_state.dirty)
+    }
     pub fn modified_files(&self) -> impl Iterator<Item = (&[u8], u16, &[u8])> {
         self.files
             .iter()

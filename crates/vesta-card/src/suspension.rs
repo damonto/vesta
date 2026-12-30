@@ -4,6 +4,7 @@ use crate::{
     CardProfile, Channel, Command, FileQuota, PlatformDomain, Result, Sw,
 };
 use alloc::{collections::BTreeMap, vec::Vec};
+use vesta_profile::{apdu::suspension_seconds, Applet};
 
 const CHECKPOINT_MAGIC: &[u8; 4] = b"UCSN";
 
@@ -101,18 +102,6 @@ fn valid_equipment_identity(identity: &[u8; 9]) -> bool {
         }
 }
 
-fn seconds(unit: u8, count: u8) -> Result<u32> {
-    let multiplier = match unit {
-        0 => 1,
-        1 => 60,
-        2 => 3600,
-        3 => 86400,
-        4 => 864000,
-        _ => return Err(Sw::DATA),
-    };
-    Ok(multiplier * u32::from(count))
-}
-
 impl Card {
     pub(super) fn supports_suspension(&self) -> bool {
         self.other_ports.is_empty()
@@ -202,6 +191,16 @@ impl Card {
             }
             let saved = rsp.take_suspension(token)?;
             self.restore_session(&saved)?;
+            // TS 102 241 §10.2.3. Notify only after restoring the entire session.
+            if self.has_suspension_callbacks() {
+                let channels = self.applet_channels();
+                self.with_applets(&channels, |apps, session| {
+                    for app in apps {
+                        app.resume_indication(session);
+                    }
+                    Ok(())
+                })?;
+            }
             return Ok((Vec::new(), 0x9000));
         }
         if c.p1 != 0 || c.p2 != 0 {
@@ -216,13 +215,39 @@ impl Card {
         if c.le.is_some_and(|le| le < 10) {
             return Err(Sw::correct_length(10));
         }
-        let maximum = seconds(max_unit, max_count)?;
-        if seconds(min_unit, min_count)? > maximum {
+        let minimum = suspension_seconds([min_unit, min_count]).ok_or(Sw::DATA)?;
+        let mut duration = [max_unit, max_count];
+        let mut maximum = suspension_seconds(duration).ok_or(Sw::DATA)?;
+        if minimum > maximum {
             return Err(Sw::DATA);
+        }
+        rsp.check_suspension()?;
+        self.check_suspension_state()?;
+        if self.has_suspension_callbacks() {
+            let channels = self.applet_channels();
+            let original = [min_unit, min_count, max_unit, max_count];
+            self.with_applets(&channels, |apps, session| {
+                // §10.2.2.2. Every request carries the original terminal bounds.
+                // Stop at the first rejection before notifying any participant.
+                for app in apps.iter().filter(|app| app.participates_in_suspension()) {
+                    let limit = app.suspend_request(original, session).ok_or(Sw(0x9864))?;
+                    let seconds = suspension_seconds(limit)
+                        .filter(|&n| n >= minimum)
+                        .ok_or(Sw(0x9864))?;
+                    if seconds < maximum {
+                        duration = limit;
+                        maximum = seconds;
+                    }
+                }
+                for app in apps {
+                    app.suspend_operation(duration, session);
+                }
+                Ok(())
+            })?;
         }
         let context = self.session_checkpoint()?;
         let token = rsp.store_suspension(&context, maximum)?;
-        let mut response = Vec::from([max_unit, max_count]);
+        let mut response = Vec::from(duration);
         response.extend(token);
         self.suspension = State::Issued;
         if self.transport == ApduTransport::T0 && c.le.is_none() {
@@ -238,7 +263,20 @@ impl Card {
         Ok((response, 0x9000))
     }
 
-    fn session_checkpoint(&self) -> Result<Vec<u8>> {
+    fn has_suspension_callbacks(&self) -> bool {
+        self.active_profile().is_some_and(|p| {
+            p.image
+                .applets
+                .iter()
+                .any(Applet::participates_in_suspension)
+        })
+    }
+
+    fn applet_channels(&self) -> [Option<usize>; 20] {
+        core::array::from_fn(|i| self.port.channels[i].as_ref().and_then(|ch| ch.applet))
+    }
+
+    fn check_suspension_state(&self) -> Result<()> {
         let p = &self.port;
         // Secure messaging, an active proactive exchange or an open BIP channel
         // cannot be suspended. Decline any other context we cannot restore.
@@ -262,6 +300,21 @@ impl Card {
         {
             return Err(Sw::CONDITIONS);
         }
+        if let Some(profile) = self.active_profile() {
+            let apps = &profile.image.applets;
+            self.validate_applet_channels(apps, self.applet_channels())?;
+            if !apps.iter().all(Applet::can_suspend) {
+                return Err(Sw::CONDITIONS);
+            }
+        }
+        for channel in p.channels.iter().flatten() {
+            channel.check_suspendable()?;
+        }
+        Ok(())
+    }
+
+    fn session_checkpoint(&self) -> Result<Vec<u8>> {
+        let p = &self.port;
         let profile = self.active_profile();
         let mut out = CHECKPOINT_MAGIC.to_vec();
         let registry = p
@@ -296,14 +349,6 @@ impl Card {
             if let Some(clock) = p.clock {
                 wire::put(&mut out, 0x86, &clock.elapsed().to_be_bytes());
             }
-            self.validate_applet_channels(
-                &profile.image.applets,
-                core::array::from_fn(|index| {
-                    p.channels[index]
-                        .as_ref()
-                        .and_then(|channel| channel.applet)
-                }),
-            )?;
             for app in &profile.image.applets {
                 let mut instance = wire::tlv(0x4f, app.aid());
                 wire::put(&mut instance, 0x84, app.package_aid());
@@ -533,6 +578,7 @@ impl Card {
         self.port.clock = context.clock;
         self.port.extended_channels = extended != 0;
         self.port.lpa_capabilities = lpa;
+        self.port.queued_capabilities.clear();
         self.port.terminal_capability = capability.into();
         self.port.terminal_profile = terminal_profile.into();
         self.port.gsm_files_invalidated = gsm_files_invalidated;
@@ -686,14 +732,15 @@ impl Card {
 }
 
 impl Channel {
-    fn suspended_selection(&self, profile: Option<&CardProfile>) -> Result<Vec<u8>> {
+    fn check_suspendable(&self) -> Result<()> {
         if !self.applet_scp.is_empty()
             || !self.csim.is_idle()
             || self.mobile_ip.is_some()
-            || self.eap_blocks.context().is_some()
-            || self.auth_blocks.context().is_some_and(|context| {
-                profile.is_none_or(|p| !AuthenticationBlocks::allowed_on(context, p, &self.aid))
-            })
+            || self.eap_transfer.is_some()
+            || self
+                .domain
+                .as_ref()
+                .is_some_and(|domain| !domain.can_suspend())
             || self.segment.is_empty() && self.next_block != 0
             || !self.segment.is_empty() && self.platform != Some(PlatformDomain::Isdr)
             || !self.remote_verified_pins.is_empty()
@@ -702,14 +749,20 @@ impl Channel {
         {
             return Err(Sw::CONDITIONS);
         }
+        Ok(())
+    }
+
+    fn suspended_selection(&self, profile: Option<&CardProfile>) -> Result<Vec<u8>> {
+        if self.auth_blocks.context().is_some_and(|context| {
+            profile.is_none_or(|p| !AuthenticationBlocks::allowed_on(context, p, &self.aid))
+        }) {
+            return Err(Sw::CONDITIONS);
+        }
         let mut out = if let Some(ara) = &self.ara {
             let mut selection = alloc::vec![5];
             selection.extend(ara.checkpoint()?);
             wire::tlv(0x80, &selection)
-        } else if let Some(domain) = &self.domain {
-            if !domain.can_suspend() {
-                return Err(Sw::CONDITIONS);
-            }
+        } else if self.domain.is_some() {
             wire::tlv(0x80, &[4])
         } else {
             let selection: &[u8] = match self.platform {

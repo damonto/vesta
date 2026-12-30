@@ -78,7 +78,9 @@ impl Applet {
                 && Some(package) == table.security_package
                 && matches!(token, 11 | 14 | 21 | 26)
         });
+        // A native object can be rooted solely by a package or library static.
         if heap_engine
+            || !table.package_natives.is_empty()
             || !self.package.interfaces.owner_pin_slots.is_empty()
             || self.package.interfaces.registry_class.is_some()
             || self.package.interfaces.suci_package.is_some()
@@ -121,9 +123,7 @@ impl Applet {
             .then(|| self.encode_fields(SnapshotKind::Persistent))
     }
 
-    /// Capture one quiescent instance for a TS 102 221 suspension, including
-    /// objects reachable only through transient reference arrays.
-    pub fn suspension_checkpoint(&self) -> Result<Vec<u8>> {
+    fn suspension_declarations(&self) -> Result<u8> {
         if self.t0.borrow().is_some()
             || self.suspended.borrow().is_some()
             || Shared::strong_count(&self.heap_pin) > 1
@@ -137,11 +137,21 @@ impl Applet {
         {
             return Err(Error::Conflict);
         }
-        let declared = self
-            .services
+        self.services
             .session()
             .suspended_declarations()
-            .ok_or(Error::Conflict)?;
+            .ok_or(Error::Conflict)
+    }
+
+    /// Check for pending work before the first SuspendMechanism callback.
+    pub fn can_suspend(&self) -> bool {
+        self.suspension_declarations().is_ok()
+    }
+
+    /// Capture one quiescent instance for a TS 102 221 suspension, including
+    /// objects reachable only through transient reference arrays.
+    pub fn suspension_checkpoint(&self) -> Result<Vec<u8>> {
+        let declared = self.suspension_declarations()?;
         let mut out = Vec::from(*b"JCS1");
         out.push(declared);
         // The library field can be the only reference to the array. Store its
@@ -237,8 +247,10 @@ impl Applet {
                         .unwrap_or(0)
                         .to_be_bytes(),
                 );
-                if object.package_id.is_some() {
-                    // The package record owns the fields and cyclic references.
+                if object.package_id.is_some()
+                    && !self.package.interfaces.opaque_native(object.class)
+                {
+                    // Ordinary object fields and cycles live in the package image.
                     continue;
                 }
                 if let Some(class) = object.class {
@@ -446,7 +458,8 @@ impl Applet {
                     if usize::from(uid) > crate::jcvm::MAX_OBJECTS
                         || (class >= 0x8000
                             && class != u16::MAX
-                            && !self.package.interfaces.class_imports.contains_key(&class))
+                            && !self.package.interfaces.class_imports.contains_key(&class)
+                            && !self.package.interfaces.opaque_native(Some(class)))
                         || !package_ids.insert(uid)
                     {
                         return Err(Error::Encoding);
@@ -464,7 +477,9 @@ impl Applet {
                         .get(&class)
                         .ok_or(Error::Encoding)?;
                     let is_registry = Some(class) == self.package.interfaces.registry_class;
-                    let stored = if object.package_id.is_some() {
+                    let stored = if object.package_id.is_some()
+                        && !self.package.interfaces.opaque_native(object.class)
+                    {
                         0
                     } else {
                         schema.len()
@@ -827,14 +842,25 @@ impl Applet {
     }
 
     fn bind_package_views(&self, decoded: &mut DecodedFields<'_>) -> Result<()> {
-        if decoded.arrays.iter().any(|a| a.package_id.is_some())
+        if !self.package.interfaces.package_natives.is_empty()
+            || decoded.arrays.iter().any(|a| a.package_id.is_some())
             || decoded.objects.iter().any(|o| o.package_id.is_some())
         {
             let statics = self.statics.access();
             let roots = statics.arrays.borrow();
             roots.validate_views(&decoded.arrays)?;
+            let table = &self.package.interfaces;
+            let native = roots.validate_object_views(&decoded.objects, self.aid(), table)?;
+            if native
+                != roots
+                    .native_owners(table)
+                    .filter(|&aid| aid == self.aid())
+                    .count()
+            {
+                return Err(Error::Encoding);
+            }
             roots.bind_views(&mut decoded.arrays)?;
-            roots.bind_object_views(&mut decoded.objects)?;
+            roots.bind_object_views(&mut decoded.objects);
         }
         Ok(())
     }

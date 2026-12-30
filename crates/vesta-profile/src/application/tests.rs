@@ -390,13 +390,7 @@ fn transient_edges_release_their_subgraph_on_the_clear_event() {
     }
 }
 
-#[test]
-fn interface_snapshot_checks_concrete_membership_and_preserves_aliases() {
-    const READING: u16 = 2;
-    const METER: u16 = 3;
-    const NON_READER: u16 = 4;
-    const ABSTRACT_READER: u16 = 5;
-
+fn snapshot_applet() -> Applet {
     let mut input: &[u8] = include_bytes!("../../../vesta-testkit/fixtures/javacard/echo.der");
     let mut pe = required(&mut input, 0xa8).unwrap();
     required(&mut pe, 0xa0).unwrap();
@@ -411,7 +405,83 @@ fn interface_snapshot_checks_concrete_membership_and_preserves_aliases() {
         None,
     )
     .unwrap();
-    let mut app = applets.pop().unwrap();
+    applets.pop().unwrap()
+}
+
+#[test]
+fn native_static_requires_one_private_payload_in_the_named_applet() {
+    const VIEW: u16 = 0x8100;
+    let mut app = snapshot_applet();
+    let package = Shared::get_mut(&mut app.package).unwrap();
+    package.storage_cells = 0;
+    package.field_types = None;
+    package.static_fields = alloc::vec![(0, FieldType::Interface(VIEW))];
+    package
+        .helper_fields
+        .insert(VIEW, alloc::vec![FieldType::ByteArray]);
+    package.interfaces = Shared::new(crate::jcvm::InterfaceTable {
+        file_view_class: Some(VIEW),
+        package_natives: [VIEW].into(),
+        implementations: [((Some(VIEW), VIEW), Vec::new())].into(),
+        object_fields: alloc::vec![0],
+        ..Default::default()
+    });
+    app.statics = SharedStatics::new(&[0]);
+    app.fields.clear();
+    app.dirty.set(true);
+    let empty = app.modified_fields().unwrap();
+    // A package record has a class and owner, but no FileView state.
+    let mut record = Vec::from(*b"\x80\x01JCO1\0\x01\x80\x01\x81\0");
+    record.push(app.aid().len() as u8);
+    record.extend(app.aid());
+    let restore = |app: &Applet, data: &[u8]| {
+        app.statics
+            .restore_static_fields(data, &app.package, core::slice::from_ref(app), &[])
+    };
+    assert_eq!(restore(&app, &record), Err(Error::Encoding));
+    app.objects.get_mut().push(HeapObject {
+        package_id: Some(Shared::new(1)),
+        class: Some(VIEW),
+        fields: alloc::vec![1.into()],
+        ..Default::default()
+    });
+    app.arrays.get_mut().push(HeapArray {
+        bytes: alloc::vec![0; 12],
+        ..Default::default()
+    });
+    let mut unknown = record.clone();
+    *unknown.last_mut().unwrap() ^= 1;
+    assert_eq!(restore(&app, &unknown), Err(Error::Encoding));
+    let mut no_owner = record[..12].to_vec();
+    no_owner[8] = 0;
+    assert_eq!(restore(&app, &no_owner), Err(Error::Encoding));
+    restore(&app, &record).unwrap();
+    app.collect_objects();
+    let saved = app.modified_fields().unwrap();
+    app.restore_fields(&saved).unwrap();
+    assert_eq!(app.objects.borrow()[0].fields[0].get(), 1);
+    assert_eq!(app.arrays.borrow()[0].bytes.len(), 12);
+    assert_eq!(app.restore_fields(&empty), Err(Error::Encoding));
+    let mut corrupt = saved.clone();
+    // Header, owner mask, count, class, package ID, private byte array slot.
+    assert_eq!(&corrupt[14..20], &[0x81, 0, 0, 1, 0, 1]);
+    for offset in [17, 19] {
+        corrupt[offset] = 2;
+        assert_eq!(app.restore_fields(&corrupt), Err(Error::Encoding));
+        corrupt[offset] = 1;
+    }
+    app.dirty.set(true);
+    assert_eq!(app.modified_fields().unwrap(), saved);
+}
+
+#[test]
+fn interface_snapshot_checks_concrete_membership_and_preserves_aliases() {
+    const READING: u16 = 2;
+    const METER: u16 = 3;
+    const NON_READER: u16 = 4;
+    const ABSTRACT_READER: u16 = 5;
+
+    let mut app = snapshot_applet();
     let package = Shared::get_mut(&mut app.package).unwrap();
     let interface = FieldType::Interface(READING);
     package.storage_cells = 3;
@@ -480,21 +550,7 @@ fn interface_snapshot_checks_concrete_membership_and_preserves_aliases() {
 #[test]
 fn object_snapshot_checks_reachability_types_and_aliases_before_replacing_state() {
     // Exercise the snapshot boundary directly with a mixed declared field schema.
-    let mut input: &[u8] = include_bytes!("../../../vesta-testkit/fixtures/javacard/echo.der");
-    let mut pe = required(&mut input, 0xa8).unwrap();
-    required(&mut pe, 0xa0).unwrap();
-    let mut applets = Vec::new();
-    install(
-        pe,
-        true,
-        ApduTransport::T0.into(),
-        core::iter::empty(),
-        &mut Vec::new(),
-        &mut applets,
-        None,
-    )
-    .unwrap();
-    let mut app = applets.pop().unwrap();
+    let mut app = snapshot_applet();
     let schema = alloc::vec![
         FieldType::ByteArray,
         FieldType::Object, // aliases the concrete field

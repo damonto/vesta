@@ -306,6 +306,18 @@ pub(super) enum StaticFieldOwner {
     Library,
 }
 
+pub(super) fn shareable_static_type(ty: FieldType, imports: Imports) -> bool {
+    match ty {
+        FieldType::Interface(id) => match id.to_be_bytes() {
+            [p, 0] if Some(p) == imports.uicc_access => true,
+            [p, 10 | 20 | 23] if Some(p) == imports.security => true,
+            _ => false,
+        },
+        FieldType::Helper(id) => Some(id) == imports.crypto.map(|p| u16::from_be_bytes([p, 1])),
+        _ => false,
+    }
+}
+
 pub(super) fn described_static_fields(
     descriptors: &[[u8; 7]],
     types: &[(usize, Vec<DescriptorType>)],
@@ -329,25 +341,24 @@ pub(super) fn described_static_fields(
         }
         let ty = instance_field_type(u16::from_be_bytes([th, tl]), types, imports, class_offset)?;
         // A library may declare an uninitialized reference of any field type.
-        // Native FileView and ToolkitRegistry roots are bound to the sole
-        // instance heap by the applet linker.
-        let native = matches!(ty, FieldType::Interface(id) if
-            Some(id) == imports.uicc_access.map(|p| u16::from_be_bytes([p, 0]))
-            || Some(id) == imports.toolkit.map(|p| u16::from_be_bytes([p, 9])));
         let supported = match owner {
             StaticFieldOwner::Library => ty.reference() || flags & 0x10 == 0,
-            StaticFieldOwner::Applet => {
-                ty.array_kind().is_some()
-                    || (flags & 0x10 == 0
-                        && (!ty.reference()
-                            || native
-                            || matches!(
-                                ty,
-                                FieldType::Aid
-                                    | FieldType::Resources
-                                    | FieldType::Helper(0..=0x7fff)
-                            )))
-            }
+            StaticFieldOwner::Applet if ty.array_kind().is_some() => true,
+            StaticFieldOwner::Applet if flags & 0x10 != 0 => false,
+            StaticFieldOwner::Applet => match ty {
+                // The descriptor checker must prove Object[] from the pool
+                // before publishing a non-exported, erased reference.
+                FieldType::Object => flags & 5 == 0,
+                FieldType::Aid | FieldType::Resources | FieldType::Helper(0..=0x7fff) => true,
+                FieldType::Interface(id)
+                    if imports
+                        .toolkit
+                        .is_some_and(|package| id.to_be_bytes() == [package, 9]) =>
+                {
+                    true
+                }
+                _ => !ty.reference() || shareable_static_type(ty, imports),
+            },
         };
         if !supported {
             return Err(Error::Unsupported);

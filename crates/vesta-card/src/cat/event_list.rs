@@ -258,7 +258,12 @@ impl Card {
                 if terminal_supports(terminal, 11) && (rat_dependent_ussd || cdma_sms_control) {
                     desired.0 |= 1 << 11;
                 }
-                if self.port.polling.active_seconds.is_some()
+                if (self.port.polling.active_seconds.is_some()
+                    || active
+                        .image
+                        .applets
+                        .iter()
+                        .any(|app| app.subscribes_to(PollIntervalNegotiation)))
                     && self
                         .port
                         .terminal_profile
@@ -339,11 +344,10 @@ impl Card {
             if !matches!(devices, Some([0x82, 0x81, ..])) {
                 return Err(Sw::DATA);
             }
-            let maximum = self.requested_poll_seconds().ok_or(Sw::CONDITIONS)?;
-            return self
-                .port
-                .polling
-                .negotiate(duration.ok_or(Sw::DATA)?, maximum);
+            let seconds = super::poll::duration_seconds(duration.ok_or(Sw::DATA)?)?;
+            self.dispatch_toolkit_event(PollIntervalNegotiation, Some((0xd6, original)))?;
+            let maximum = self.requested_poll_seconds();
+            return self.port.polling.negotiate(seconds, maximum);
         }
         let event = toolkit_event(id)?;
         let services = if matches!(event, MtCall | CallConnected | CallDisconnected) {

@@ -177,6 +177,7 @@ impl Execution<'_> {
                     selected: e.selected.get(),
                     usat_selected: e.usat_selected.get(),
                 }),
+                capability_cursor: self.capability_cursor.get(),
                 proactive: self.proactive,
                 reasons: self.reasons,
                 remaining: self.remaining,
@@ -199,6 +200,7 @@ impl Execution<'_> {
         match value {
             Value::Array(id, _) => self.arrays[id].global || self.arrays[id].read_only,
             Value::GeoInfo
+            | Value::TerminalCapabilityHandler
             | Value::EnvelopeHandler
             | Value::UsatEnvelopeHandler
             | Value::ProactiveHandler
@@ -643,7 +645,8 @@ impl Execution<'_> {
             }
             if matches!(
                 value,
-                Value::EnvelopeHandler
+                Value::TerminalCapabilityHandler
+                    | Value::EnvelopeHandler
                     | Value::UsatEnvelopeHandler
                     | Value::ProactiveHandler
                     | Value::ProactiveResponseHandler
@@ -672,7 +675,8 @@ impl Execution<'_> {
                     (
                         Value::EnvelopeHandler | Value::UsatEnvelopeHandler,
                         0 | 1 | 3
-                    ) | (Value::EnvelopeResponseHandler, 0 | 2 | 4)
+                    ) | (Value::TerminalCapabilityHandler, 0 | 1)
+                        | (Value::EnvelopeResponseHandler, 0 | 2 | 4)
                         | (Value::ProactiveHandler, 0 | 2 | 5)
                         | (Value::ProactiveResponseHandler, 0 | 6)
                 ) && self.environment.interfaces.and_then(|i| i.toolkit_package)

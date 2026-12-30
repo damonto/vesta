@@ -1,6 +1,8 @@
-//! RFC 4186 full and fast authentication, using the selected USIM's GSM triplets.
+//! EAP-SIM and EAP-AKA share packet sequencing, notifications and key export.
+use super::ClientState;
 use crate::{CardBackend, CardProfile, EapSimReauth, EapSimState, Result, Sw};
 use alloc::vec::Vec;
+mod aka;
 mod prf;
 mod wire;
 
@@ -11,6 +13,13 @@ use wire::{actual, encrypted_counter, packet, response, signed_response, verify,
 use zeroize::Zeroizing;
 
 const DISCARD: Sw = Sw(0x6200);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Method {
+    #[default]
+    Sim = 18,
+    Aka = 23,
+}
 
 #[derive(Default, PartialEq, Eq)]
 enum FastPhase {
@@ -28,10 +37,13 @@ pub(super) struct Client {
     pub key: u8,
     pub identity: Vec<u8>,
     permanent: Vec<u8>,
+    method: Method,
+    // RFC 4187 §10.13 hashes method-specific identity round trips only.
+    checkcode: Option<Sha1>,
     saved: EapSimState,
     pending: Option<EapSimState>,
     fast: FastPhase,
-    pub status: u8,
+    pub(super) state: ClientState,
     last_request: Vec<u8>,
     last_response: Vec<u8>,
     nonce: [u8; 16],
@@ -41,7 +53,6 @@ pub(super) struct Client {
     keys: Option<Zeroizing<[u8; 160]>>,
     result_indication: bool,
     notified: bool,
-    failed: bool,
 }
 
 impl Client {
@@ -59,13 +70,29 @@ impl Client {
                 .clone(),
             permanent,
             saved,
-            status: 1,
             ..Default::default()
         }
     }
 
+    pub fn aka(aid: &[u8], df: u16, key: u8, permanent: Vec<u8>) -> Self {
+        Self {
+            method: Method::Aka,
+            ..Self::new(aid, df, key, permanent, EapSimState::default())
+        }
+    }
+
+    pub fn matches(&self, method: &[u8], image: &vesta_profile::InstalledProfile) -> bool {
+        method == [self.method as u8]
+            && (self.method != Method::Aka
+                || image.eap_aka_identity(&self.aid).as_deref() == Some(&self.permanent))
+    }
+
     pub fn key_byte(&self, offset: usize, file_len: usize) -> u8 {
-        let Some(keys) = self.keys.as_ref().filter(|_| self.status == 2) else {
+        let Some(keys) = self
+            .keys
+            .as_ref()
+            .filter(|_| self.state == ClientState::Authenticated)
+        else {
             return 0xff;
         };
         let index = offset / 66;
@@ -85,7 +112,7 @@ impl Client {
         profile: &CardProfile,
         backend: &mut impl CardBackend,
     ) -> Result<Vec<u8>> {
-        if self.status != 1 {
+        if matches!(self.state, ClientState::Authenticated | ClientState::Held) {
             return Err(DISCARD);
         }
         let id = input[1];
@@ -93,19 +120,23 @@ impl Client {
             if self.last_request.get(1) != Some(&id) {
                 return Err(DISCARD);
             }
-            if input[0] == 3 && self.keys.is_some() && !self.result_indication && !self.failed {
-                if let Some(state) = &self.pending {
-                    backend.save_eap_sim_state(profile, &self.aid, self.df, self.key, state)?;
-                    self.pending = None;
+            return match (input[0], self.state) {
+                (3, ClientState::Authenticating)
+                    if self.keys.is_some() && !self.result_indication =>
+                {
+                    if let Some(state) = &self.pending {
+                        backend.save_eap_sim_state(profile, &self.aid, self.df, self.key, state)?;
+                        self.pending = None;
+                    }
+                    self.state = ClientState::Authenticated;
+                    Ok(Vec::new())
                 }
-                self.status = 2;
-                return Ok(Vec::new());
-            }
-            if input[0] == 4 && self.failed {
-                self.status = 3;
-                return Err(Sw(0x9862));
-            }
-            return Err(DISCARD);
+                (4, ClientState::AwaitingFailure) => {
+                    self.state = ClientState::Held;
+                    Err(Sw(0x9862))
+                }
+                _ => Err(DISCARD),
+            };
         }
         if self.last_request.get(1) == Some(&id) {
             return if input == self.last_request {
@@ -114,7 +145,7 @@ impl Client {
                 Err(DISCARD)
             };
         }
-        if self.failed {
+        if self.state == ClientState::AwaitingFailure {
             return Err(DISCARD);
         }
         let (kind, payload) = split_eap_type(&input[4..]).ok_or(DISCARD)?;
@@ -139,14 +170,14 @@ impl Client {
                 Vec::new()
             }
             (1, [2]) => packet(id, &input[4..header_end], &[]),
-            (1, [18]) => {
+            (1, [n]) if *n == self.method as u8 => {
                 let result = self.method(input, header_end, profile, backend);
                 match result {
                     Ok(response) => response,
                     Err(MethodError::Backend(sw)) => return Err(sw),
                     Err(MethodError::Client(code)) => {
                         self.fail();
-                        response(id, 14, &[22, 1, 0, code])
+                        response(self.method, id, 14, &[22, 1, 0, code])
                     }
                 }
             }
@@ -171,7 +202,7 @@ impl Client {
     }
 
     fn fail(&mut self) {
-        self.failed = true;
+        self.state = ClientState::AwaitingFailure;
         self.keys = None;
         self.pending = None;
         self.saved.reauth = None;
@@ -188,13 +219,17 @@ impl Client {
         let [subtype, _, _, fields @ ..] = &input[header_end..] else {
             return Err(INVALID);
         };
-        match *subtype {
-            10 if self.keys.is_none() => self.start(id, fields, backend),
-            11 if !self.versions.is_empty() && self.keys.is_none() => {
+        match (self.method, *subtype) {
+            (Method::Aka, 5) if self.keys.is_none() => self.aka_identity(input, fields),
+            (Method::Aka, 1) if self.keys.is_none() => {
+                self.aka_challenge(input, fields, profile, backend)
+            }
+            (Method::Sim, 10) if self.keys.is_none() => self.start(id, fields, backend),
+            (Method::Sim, 11) if !self.versions.is_empty() && self.keys.is_none() => {
                 self.challenge(id, input, fields, profile, backend)
             }
-            12 if !self.notified => self.notification(id, input, fields, backend),
-            13 if self.fast == FastPhase::Offered && self.keys.is_none() => {
+            (_, 12) if !self.notified => self.notification(id, input, fields, backend),
+            (Method::Sim, 13) if self.fast == FastPhase::Offered && self.keys.is_none() => {
                 self.reauthenticate(id, input, fields, backend)
             }
             _ => Err(INVALID),
@@ -207,7 +242,7 @@ impl Client {
         fields: &[u8],
         backend: &mut impl CardBackend,
     ) -> MethodResult<Vec<u8>> {
-        let attrs = Attributes::parse(fields, &[10, 13, 15, 17])?;
+        let attrs = Attributes::parse(self.method, fields, &[10, 13, 15, 17])?;
         let versions = actual(attrs.required(15)?)?;
         let (offers, tail) = versions.as_chunks::<2>();
         if !tail.is_empty() {
@@ -216,14 +251,7 @@ impl Client {
         if !offers.contains(&[0, 1]) {
             return Err(MethodError::Client(1));
         }
-        let mut round = None;
-        for (tag, n) in [(13, 1), (17, 2), (10, 3)] {
-            if let Some(field) = attrs.get(tag) {
-                if field.len() != 4 || round.replace(n).is_some() {
-                    return Err(INVALID);
-                }
-            }
-        }
+        let round = attrs.identity_request()?;
         let next = round.unwrap_or(3);
         if next <= self.start_round {
             return Err(INVALID);
@@ -262,16 +290,9 @@ impl Client {
             } else {
                 self.permanent.clone()
             };
-            let len = self.identity.len();
-            if len > 1016 {
-                return Err(INVALID);
-            }
-            out.extend([14, ((len + 4).div_ceil(4)) as u8]);
-            out.extend((len as u16).to_be_bytes());
-            out.extend(&self.identity);
-            out.resize(out.len().next_multiple_of(4), 0);
+            wire::identity(&mut out, &self.identity)?;
         }
-        Ok(response(id, 10, &out))
+        Ok(response(self.method, id, 10, &out))
     }
 
     fn challenge(
@@ -282,7 +303,7 @@ impl Client {
         profile: &CardProfile,
         backend: &mut impl CardBackend,
     ) -> MethodResult<Vec<u8>> {
-        let attrs = Attributes::parse(fields, &[1, 11, 129, 130, 135])?;
+        let attrs = Attributes::parse(self.method, fields, &[1, 11, 129, 130, 135])?;
         let rands = &attrs.required(1)?[4..];
         if rands.len() < 32 {
             return Err(MethodError::Client(2));
@@ -327,13 +348,14 @@ impl Client {
             pseudonym: self.saved.pseudonym.clone(),
             reauth: None,
         };
-        if attrs.get(129).is_some() || attrs.get(130).is_some() {
+        if attrs.encrypted() {
             let plain = attrs.decrypt(&keys[..16])?;
-            let inner = Attributes::nested(&plain, &[6, 132, 133])?;
-            if let Some(mut name) = inner.identity(132)? {
+            let inner = Attributes::nested(self.method, &plain, &[6, 132, 133])?;
+            if let Some(name) = inner.identity(132)? {
                 if name.contains(&b'@') {
                     return Err(INVALID);
                 }
+                let mut name = name.to_vec();
                 if let Some(start) = self.permanent.iter().position(|&b| b == b'@') {
                     name.extend_from_slice(&self.permanent[start..]);
                 }
@@ -343,15 +365,15 @@ impl Client {
                 state.pseudonym = Some(name);
             }
             state.reauth = inner.identity(133)?.map(|identity| EapSimReauth {
-                identity,
+                identity: identity.to_vec(),
                 mk: *mk,
                 counter: 0,
             });
         }
         let mut out = Vec::new();
-        self.result_indication = attrs.result_indication(&mut out)?;
+        self.result_indication = attrs.result_indication(&mut out);
         self.pending = Some(state);
-        let reply = signed_response(&keys[16..32], id, 11, &mut out, &responses)?;
+        let reply = signed_response(self.method, &keys[16..32], id, 11, &mut out, &responses)?;
         self.keys = Some(keys);
         Ok(reply)
     }
@@ -365,10 +387,10 @@ impl Client {
     ) -> MethodResult<Vec<u8>> {
         let credential = self.saved.reauth.as_ref().ok_or(INVALID)?;
         let mut keys = expand(&credential.mk);
-        let attrs = Attributes::parse(fields, &[11, 129, 130, 135])?;
+        let attrs = Attributes::parse(self.method, fields, &[11, 129, 130, 135])?;
         verify(&keys[16..32], input, attrs.required(11)?, &[])?;
         let plain = attrs.decrypt(&keys[..16])?;
-        let inner = Attributes::nested(&plain, &[6, 19, 21, 133])?;
+        let inner = Attributes::nested(self.method, &plain, &[6, 19, 21, 133])?;
         let counter = inner.counter()?;
         let nonce = inner.required(21)?;
         if nonce.len() != 20 {
@@ -376,8 +398,8 @@ impl Client {
         }
         let stale = counter <= credential.counter;
         let mut out = encrypted_counter(&keys[..16], counter, stale, backend)?;
-        let result_indication = attrs.result_indication(&mut out)?;
-        let reply = signed_response(&keys[16..32], id, 13, &mut out, &nonce[4..])?;
+        let result_indication = attrs.result_indication(&mut out);
+        let reply = signed_response(self.method, &keys[16..32], id, 13, &mut out, &nonce[4..])?;
         if stale {
             self.fast = FastPhase::CounterRejected;
         } else {
@@ -391,7 +413,7 @@ impl Client {
             self.pending = Some(EapSimState {
                 pseudonym: self.saved.pseudonym.clone(),
                 reauth: inner.identity(133)?.map(|identity| EapSimReauth {
-                    identity,
+                    identity: identity.to_vec(),
                     mk: credential.mk,
                     counter,
                 }),
@@ -411,7 +433,7 @@ impl Client {
         fields: &[u8],
         backend: &mut impl CardBackend,
     ) -> MethodResult<Vec<u8>> {
-        let attrs = Attributes::parse(fields, &[11, 12, 129, 130])?;
+        let attrs = Attributes::parse(self.method, fields, &[11, 12, 129, 130])?;
         let note = attrs.required(12)?;
         if note.len() != 4 {
             return Err(INVALID);
@@ -425,25 +447,22 @@ impl Client {
                 }
                 let mut out = if let FastPhase::Authenticated(counter) = self.fast {
                     let plain = attrs.decrypt(&keys[..16])?;
-                    if Attributes::nested(&plain, &[6, 19])?.counter()? != counter {
+                    if Attributes::nested(self.method, &plain, &[6, 19])?.counter()? != counter {
                         return Err(INVALID);
                     }
                     encrypted_counter(&keys[..16], counter, false, backend)?
                 } else {
-                    if attrs.get(129).is_some() || attrs.get(130).is_some() {
+                    if attrs.encrypted() {
                         return Err(INVALID);
                     }
                     Vec::new()
                 };
-                signed_response(&keys[16..32], id, 12, &mut out, &[])?
+                signed_response(self.method, &keys[16..32], id, 12, &mut out, &[])?
             }
             (None, true)
-                if attrs.get(11).is_none()
-                    && attrs.get(129).is_none()
-                    && attrs.get(130).is_none()
-                    && value & 0x8000 == 0 =>
+                if attrs.get(11).is_none() && !attrs.encrypted() && value & 0x8000 == 0 =>
             {
-                response(id, 12, &[])
+                response(self.method, id, 12, &[])
             }
             _ => return Err(INVALID),
         };

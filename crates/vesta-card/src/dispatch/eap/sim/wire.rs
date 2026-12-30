@@ -1,5 +1,5 @@
-//! RFC 4186 packets, authenticated attributes and encrypted counter responses.
-use super::{MethodError, MethodResult, INVALID};
+//! RFC 4186 and RFC 4187 packets, authenticated attributes and encrypted counters.
+use super::{Method, MethodError, MethodResult, INVALID};
 use crate::CardBackend;
 use aes::cipher::{
     block_padding::NoPadding, BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit,
@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 pub(super) struct Attributes<'a>(Vec<&'a [u8]>);
 impl<'a> Attributes<'a> {
-    pub(super) fn parse(mut tail: &'a [u8], allowed: &[u8]) -> MethodResult<Self> {
+    pub(super) fn parse(method: Method, mut tail: &'a [u8], allowed: &[u8]) -> MethodResult<Self> {
         let mut attrs = Self(Vec::new());
         while !tail.is_empty() {
             let &[tag, len, ..] = tail else {
@@ -23,23 +23,39 @@ impl<'a> Attributes<'a> {
             let (field, rest) = tail.split_at_checked(usize::from(len) * 4).ok_or(INVALID)?;
             tail = rest;
             if allowed.contains(&tag) {
-                if attrs.get(tag).is_some() {
+                // RFC 4186 §10 and RFC 4187 §10. Check the outer framing
+                // before a Challenge can consume a USIM authentication.
+                let valid_length = match tag {
+                    129 => len == 5,                               // AT_IV
+                    130 => len > 1 && (len - 1).is_multiple_of(4), // AT_ENCR_DATA
+                    134 => matches!(len, 1 | 6),                   // AT_CHECKCODE
+                    135 => len == 1,                               // AT_RESULT_IND
+                    _ => true,
+                };
+                if !valid_length || attrs.get(tag).is_some() {
                     return Err(INVALID);
                 }
                 attrs.0.push(field);
-            } else if tag < 128 || matches!(tag, 129 | 130 | 132 | 133 | 135) {
+            } else if tag < 128
+                || matches!(tag, 129 | 130 | 132 | 133 | 135)
+                || method == Method::Aka && tag == 134
+            {
                 return Err(INVALID);
             }
         }
+        if attrs.get(129).is_some() != attrs.get(130).is_some() {
+            return Err(INVALID);
+        }
         Ok(attrs)
+    }
+
+    pub(super) fn encrypted(&self) -> bool {
+        self.get(130).is_some()
     }
 
     pub(super) fn decrypt(&self, key: &[u8]) -> MethodResult<Zeroizing<Vec<u8>>> {
         let iv = self.required(129)?;
         let data = self.required(130)?;
-        if iv.len() != 20 || data.len() <= 4 {
-            return Err(INVALID);
-        }
         let mut plain = Zeroizing::new(data[4..].to_vec());
         cbc::Decryptor::<aes::Aes128>::new_from_slices(key, &iv[4..])
             .map_err(|_| INVALID)?
@@ -48,8 +64,8 @@ impl<'a> Attributes<'a> {
         Ok(plain)
     }
 
-    pub(super) fn nested(plain: &'a [u8], allowed: &[u8]) -> MethodResult<Self> {
-        let attrs = Self::parse(plain, allowed)?;
+    pub(super) fn nested(method: Method, plain: &'a [u8], allowed: &[u8]) -> MethodResult<Self> {
+        let attrs = Self::parse(method, plain, allowed)?;
         if let Some(pad) = attrs.get(6) {
             if pad.len() > 12
                 || pad.as_ptr_range().end != plain.as_ptr_range().end
@@ -61,14 +77,26 @@ impl<'a> Attributes<'a> {
         Ok(attrs)
     }
 
-    pub(super) fn identity(&self, tag: u8) -> MethodResult<Option<Vec<u8>>> {
+    pub(super) fn identity(&self, tag: u8) -> MethodResult<Option<&'a [u8]>> {
         self.get(tag)
             .map(|field| {
                 let value = actual(field)?;
                 core::str::from_utf8(value).map_err(|_| INVALID)?;
-                Ok(value.to_vec())
+                Ok(value)
             })
             .transpose()
+    }
+
+    pub(super) fn identity_request(&self) -> MethodResult<Option<u8>> {
+        let mut round = None;
+        for (tag, n) in [(13, 1), (17, 2), (10, 3)] {
+            if let Some(field) = self.get(tag) {
+                if field.len() != 4 || round.replace(n).is_some() {
+                    return Err(INVALID);
+                }
+            }
+        }
+        Ok(round)
     }
 
     pub(super) fn counter(&self) -> MethodResult<u16> {
@@ -78,15 +106,12 @@ impl<'a> Attributes<'a> {
         Ok(u16::from_be_bytes([hi, lo]))
     }
 
-    pub(super) fn result_indication(&self, out: &mut Vec<u8>) -> MethodResult<bool> {
-        if let Some(field) = self.get(135) {
-            if field.len() != 4 {
-                return Err(INVALID);
-            }
+    pub(super) fn result_indication(&self, out: &mut Vec<u8>) -> bool {
+        let requested = self.get(135).is_some();
+        if requested {
             out.extend([135, 1, 0, 0]);
-            return Ok(true);
         }
-        Ok(false)
+        requested
     }
 
     pub(super) fn get(&self, tag: u8) -> Option<&'a [u8]> {
@@ -96,6 +121,18 @@ impl<'a> Attributes<'a> {
     pub(super) fn required(&self, tag: u8) -> MethodResult<&'a [u8]> {
         self.get(tag).ok_or(INVALID)
     }
+}
+
+pub(super) fn identity(out: &mut Vec<u8>, name: &[u8]) -> MethodResult<()> {
+    let len = name.len();
+    if !(1..=1016).contains(&len) {
+        return Err(INVALID);
+    }
+    out.extend([14, ((len + 4).div_ceil(4)) as u8]);
+    out.extend((len as u16).to_be_bytes());
+    out.extend(name);
+    out.resize(out.len().next_multiple_of(4), 0);
+    Ok(())
 }
 
 pub(super) fn encrypted_counter(
@@ -143,8 +180,8 @@ pub(super) fn packet(id: u8, kind: &[u8], body: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(super) fn response(id: u8, subtype: u8, body: &[u8]) -> Vec<u8> {
-    packet(id, &[18, subtype, 0, 0], body)
+pub(super) fn response(method: Method, id: u8, subtype: u8, body: &[u8]) -> Vec<u8> {
+    packet(id, &[method as u8, subtype, 0, 0], body)
 }
 
 pub(super) fn verify(key: &[u8], input: &[u8], field: &[u8], extra: &[u8]) -> MethodResult<()> {
@@ -161,6 +198,7 @@ pub(super) fn verify(key: &[u8], input: &[u8], field: &[u8], extra: &[u8]) -> Me
 }
 
 pub(super) fn signed_response(
+    method: Method,
     key: &[u8],
     id: u8,
     subtype: u8,
@@ -169,7 +207,7 @@ pub(super) fn signed_response(
 ) -> MethodResult<Vec<u8>> {
     attrs.extend([11, 5, 0, 0]);
     attrs.resize(attrs.len() + 16, 0);
-    let mut response = response(id, subtype, attrs);
+    let mut response = response(method, id, subtype, attrs);
     let mut mac = Hmac::<Sha1>::new_from_slice(key).map_err(|_| INVALID)?;
     mac.update(&response);
     mac.update(extra);

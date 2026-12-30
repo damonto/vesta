@@ -66,15 +66,50 @@ impl FieldLayouts<'_> {
     }
 }
 
+// JCVM §6.9.2.4. GP Application, Personalization and HTTPReportListener
+// have one slot each. SuspendMechanism has three slots in export token order.
+pub(super) fn imported_callbacks(
+    applet: &ClassInfo,
+    globalplatform: Option<u8>,
+    suspend_mechanism: Option<u16>,
+) -> Result<Vec<(u16, &[u8])>> {
+    let mut callbacks = Vec::new();
+    let mut seen = BTreeSet::new();
+    let interfaces = &applet.interfaces;
+    let gp = globalplatform
+        .into_iter()
+        .flat_map(|package| [0, 8, 10].map(|token| (u16::from_be_bytes([package, token]), 1)));
+    for (id, count) in gp.chain(suspend_mechanism.map(|id| (id, 3))) {
+        let Some(slots) = interfaces.declared.get(&id) else {
+            continue;
+        };
+        if slots.len() != count
+            || slots.iter().any(|&slot| {
+                slot > 127
+                    || applet.applet_callback(slot).is_some()
+                    || interfaces.multi.is_some_and(|pair| pair.contains(&slot))
+                    || interfaces.uninstall == Some(slot)
+                    || interfaces.process_toolkit == Some(slot)
+                    || !seen.insert(slot)
+            })
+        {
+            return Err(Error::Encoding);
+        }
+        callbacks.push((id, slots.as_slice()));
+    }
+    Ok(callbacks)
+}
+
 // The framework exports fix these signatures when the Descriptor component
 // is absent (§6.14). Applet overrides are optional. Declared callbacks must
 // have an entry in the virtual method table.
 pub(super) fn callbacks(
     applet: &ClassInfo,
-    shareable: u16,
+    imports: &InterfaceTable,
+    imported_callbacks: &[(u16, &[u8])],
     starts: &mut Vec<(usize, Entry)>,
 ) -> Result<()> {
-    use MethodType::{Aid, Buffer, Interface, Object, Short, This};
+    use MethodType::{Aid, Interface, Object, Short, This};
     let mut register = |slot, offset, arguments: &[MethodType], result| {
         starts.push((
             offset,
@@ -93,7 +128,7 @@ pub(super) fn callbacks(
             slot,
             offset,
             &[This, Aid, Short],
-            Some(Interface(shareable)),
+            Some(Interface(imports.shareable)),
         );
     }
     let offset = |slot| applet.virtual_offset(slot).ok_or(Error::Encoding);
@@ -102,19 +137,21 @@ pub(super) fn callbacks(
         register(select, offset(select)?, &[This, Short], Some(Short));
         register(deselect, offset(deselect)?, &[This, Short], None);
     }
-    if let Some(slot) = interfaces.process_data[0] {
-        register(slot, offset(slot)?, &[This, Buffer, Short, Short], None);
-    }
-    if let Some(slot) = interfaces.process_data[1] {
-        register(
-            slot,
-            offset(slot)?,
-            &[This, Buffer, Short, Short, Buffer, Short],
-            Some(Short),
-        );
-    }
     if let Some(slot) = interfaces.uninstall {
         register(slot, offset(slot)?, &[This], None);
+    }
+    // Use the same export as invokeinterface, with the applet as receiver.
+    for &(id, slots) in imported_callbacks {
+        for (token, &slot) in slots.iter().enumerate() {
+            let mut method = imports
+                .methods
+                .get(&(id, token as u8))
+                .ok_or(Error::Encoding)?
+                .clone();
+            method.invocation = Invocation::Virtual(slot);
+            Shared::make_mut(&mut method.arguments)[0] = This;
+            starts.push((offset(slot)?, Entry::Method(method)));
+        }
     }
     Ok(())
 }

@@ -293,16 +293,6 @@ impl AuthenticationBlocks {
     }
 }
 
-// TS 31.103 §7.1.2.2 uses one-octet field lengths rather than BER lengths.
-fn digest_field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
-    let (&length, bytes) = input.split_first().ok_or(Sw::LENGTH)?;
-    let (value, rest) = bytes
-        .split_at_checked(usize::from(length))
-        .ok_or(Sw::LENGTH)?;
-    *input = rest;
-    Ok(value)
-}
-
 fn supports_gba(profile: &CardProfile, aid: &[u8], require_local_keys: bool) -> bool {
     let (fid, gba, local) = if aid.starts_with(ISIM_PREFIX) {
         (0x6f07, 2, 4)
@@ -407,9 +397,9 @@ impl Card {
             }
         } else if isim_digest {
             let mut data = c.data;
-            let realm = digest_field(&mut data)?;
-            let nonce = digest_field(&mut data)?;
-            let cnonce = digest_field(&mut data)?;
+            let realm = wire::take_lv(&mut data).ok_or(Sw::LENGTH)?;
+            let nonce = wire::take_lv(&mut data).ok_or(Sw::LENGTH)?;
+            let cnonce = wire::take_lv(&mut data).ok_or(Sw::LENGTH)?;
             if !data.is_empty() {
                 return Err(Sw::LENGTH);
             }

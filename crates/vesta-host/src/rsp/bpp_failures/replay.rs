@@ -38,8 +38,7 @@ fn replay() {
                 vesta_card::FIRST_ISDP_AID,
                 meta,
                 &upp,
-                &[],
-                DeviceCapabilities::default(),
+                DownloadTerminal::default(),
             )
         })
         .unwrap()

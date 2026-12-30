@@ -42,6 +42,7 @@ pub(crate) struct T0Continuation {
     selecting: bool,
     reselecting: bool,
     csf_length_256: bool,
+    capability_cursor: i16,
     remaining: u32,
     reasons: [u16; ExceptionClass::REASON_SLOTS],
     volatile_array: Option<usize>,
@@ -122,6 +123,7 @@ impl Execution<'_> {
                 selecting: self.selecting,
                 reselecting: self.environment.reselecting,
                 csf_length_256: self.csf_length_256,
+                capability_cursor: self.capability_cursor.get(),
                 remaining: self.remaining,
                 reasons: self.reasons,
                 volatile_array: self.volatile_array,
@@ -153,6 +155,7 @@ impl Program {
         cx.command_le = saved.le;
         cx.selecting = saved.selecting;
         cx.csf_length_256 = saved.csf_length_256;
+        cx.capability_cursor.set(saved.capability_cursor);
         cx.output = saved.output;
         cx.expected = saved.expected;
         cx.incoming = &saved.incoming;

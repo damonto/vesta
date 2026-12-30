@@ -58,13 +58,16 @@ pub const RSP_V3: bool = cfg!(feature = "rsp-v3");
 /// The v2 interface version, or the v3 compatibility SVN required by Annex M.
 pub(crate) const RSP_SVN: [u8; 3] = if RSP_V3 { [2, 1, 0] } else { [2, 5, 0] };
 
+// TCA 3.3.1 UICCCapability, javacard(14) in the second octet.
+const JAVACARD_CAPABILITY: u8 = 0x02;
+
 pub use addresses::Addresses;
 pub use ara::{AraClientRegistry, ARA_M_AID};
 pub use backend::{
     AraManagement, AraSession, CardBackend, CsimBackend, CsimKeyAgreement, CsimRootKeyAgreement,
-    CsimService, CsimUak, EapSimReauth, EapSimState, GsmDiallingNumber, IsimDigestResponse,
-    MessagingBackend, MobileIpSession, NetworkBackend, ProseResponse, ProseUpload, RspBackend,
-    SecurityDomainBackend, SmsPpOutcome, SmsPpReceiver,
+    CsimService, CsimUak, DownloadTerminal, EapSimReauth, EapSimState, GsmDiallingNumber,
+    IsimDigestResponse, MessagingBackend, MobileIpSession, NetworkBackend, ProseResponse,
+    ProseUpload, RspBackend, SecurityDomainBackend, SmsPpOutcome, SmsPpReceiver,
 };
 pub use cat::{
     CatTpEndpoint, DeferredCatTpCommand, DeferredCatTpOta, EcatClient, GeographicalLocationResult,
@@ -321,7 +324,7 @@ impl Card {
             installation_receipt_available: true,
             free_nvm_bytes: 0,
             free_ram_bytes: 0,
-            uicc_capabilities: [0; 4],
+            uicc_capabilities: [0, JAVACARD_CAPABILITY, 0, 0],
             env_classes: None,
             factory_umpc: None,
             sas_accreditation_number: String::new(),

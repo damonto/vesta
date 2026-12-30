@@ -46,6 +46,7 @@ pub enum ToolkitEvent {
     CsgCellSelection = 33,
     FramesInformationChanged = 34,
     ContactlessStateRequest = 35,
+    PollIntervalNegotiation = 36,
     DataConnectionStatus = 37,
     CagCellSelection = 118,
     ImsRegistration = 119,
@@ -60,6 +61,8 @@ pub enum ToolkitEvent {
     FirstCommandAfterGsmSelect = -2,
     FirstCommandAfterAtr = 127,
     MultipleAccessTechnologyChange = 128,
+    TerminalApplications = 130,
+    TerminalCapability = 131,
 }
 
 impl ToolkitEvent {
@@ -117,6 +120,9 @@ impl ToolkitEvent {
             Self::FormattedSmsPpEnv => 38,
             Self::FormattedSmsPpUpdate => 39,
             Self::FormattedUssd => 40,
+            Self::PollIntervalNegotiation => 41,
+            Self::TerminalApplications => 42,
+            Self::TerminalCapability => 43,
             Self::ExternalFileUpdate
             | Self::RemoteFileUpdate
             | Self::MenuSelection
@@ -160,6 +166,7 @@ impl ToolkitEvent {
             33 => Some(Self::CsgCellSelection),
             34 => Some(Self::FramesInformationChanged),
             35 => Some(Self::ContactlessStateRequest),
+            36 => Some(Self::PollIntervalNegotiation),
             37 => Some(Self::DataConnectionStatus),
             118 => Some(Self::CagCellSelection),
             119 => Some(Self::ImsRegistration),
@@ -170,6 +177,8 @@ impl ToolkitEvent {
             126 => Some(Self::ApplicationDeselect),
             127 => Some(Self::FirstCommandAfterAtr),
             128 => Some(Self::MultipleAccessTechnologyChange),
+            130 => Some(Self::TerminalApplications),
+            131 => Some(Self::TerminalCapability),
             _ => None,
         }
     }
@@ -201,8 +210,8 @@ pub(super) enum Method {
 }
 
 pub(super) fn validate(entry: &HeapObject) -> super::Result<()> {
-    // Every bit through FormattedUssd has an assigned event.
-    let supported = (ToolkitEvent::FormattedUssd.mask() << 1) - 1;
+    // Every bit through TerminalCapability has an assigned event.
+    let supported = (ToolkitEvent::TerminalCapability.mask() << 1) - 1;
     match entry.fields.as_slice() {
         [_, cached, _, _, _]
             if super::unpack_object(cached.get()).is_some()
@@ -595,7 +604,11 @@ impl Method {
                     .ok_or(util::UtilError::InvalidArguments)?;
                 if !(-1..=15300).contains(duration) {
                     cx.raise_with_reason(ExceptionClass::Toolkit, 5); // REGISTRY_ERROR
-                } else if request.replace(*duration) != *duration {
+                } else if !poll_seconds(*duration)
+                    .zip(cx.environment.poll_limit)
+                    .is_some_and(|(seconds, limit)| seconds > limit)
+                    && request.replace(*duration) != *duration
+                {
                     cx.dirty.set(true);
                 }
                 return Ok(None);
@@ -690,7 +703,7 @@ mod tests {
             ..Default::default()
         };
         let mut assigned = 0;
-        for number in -1..=128 {
+        for number in -1..=131 {
             if let Ok(mask) = register(0, number, true) {
                 assert!(mask.is_power_of_two(), "event {number}");
                 assert_eq!(assigned & mask, 0, "event {number}");

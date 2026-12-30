@@ -9,7 +9,7 @@ mod sessions;
 pub use csim::CsimBackend;
 pub use messaging::MessagingBackend;
 pub use network::{EapSimReauth, EapSimState, NetworkBackend};
-pub use provisioning::RspBackend;
+pub use provisioning::{DownloadTerminal, RspBackend};
 pub use security_domain::SecurityDomainBackend;
 
 pub use sessions::{
@@ -29,6 +29,11 @@ pub trait CardBackend:
     /// Fill the UICC challenge with fresh bytes from the platform RNG.
     fn random_bytes(&mut self, _out: &mut [u8]) -> Result<()> {
         Err(Sw(0x6a81))
+    }
+
+    /// Reject a busy platform before sending suspension requests to applets.
+    fn check_suspension(&self) -> Result<()> {
+        Ok(())
     }
 
     /// Save the session for the negotiated duration and issue a fresh resume token.
@@ -71,4 +76,8 @@ impl CsimBackend for Unsupported {}
 
 impl NetworkBackend for Unsupported {}
 
-impl CardBackend for Unsupported {}
+impl CardBackend for Unsupported {
+    fn check_suspension(&self) -> Result<()> {
+        Err(Sw::CONDITIONS)
+    }
+}

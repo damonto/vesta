@@ -2122,6 +2122,8 @@ for fixture, order in [
     ("proactive.der", "VESTA-PROACTIVE"),
     ("menu.der", "VESTA-MENU"),
     ("polling.der", "VESTA-POLLING"),
+    ("terminal-capability.der", "VESTA-TERMINAL-CAPABILITY"),
+    ("suspension.der", "VESTA-SUSPENSION"),
     ("activity-events.der", "VESTA-ACTIVITY-EVENTS"),
     ("receiver.der", "VESTA-RECEIVER"),
     ("registry.der", "VESTA-REGISTRY"),

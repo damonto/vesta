@@ -87,3 +87,25 @@ pub fn tlv(tag: u16, value: &[u8]) -> Vec<u8> {
     put(&mut r, tag, value);
     r
 }
+
+pub(crate) const SUSPENSION_UNITS: [u32; 5] = [1, 60, 3600, 86_400, 864_000];
+
+/// Convert a TS 102 221 SUSPEND UICC unit and unsigned count to seconds.
+pub fn suspension_seconds([unit, count]: [u8; 2]) -> Option<u32> {
+    Some(SUSPENSION_UNITS.get(usize::from(unit))? * u32::from(count))
+}
+
+/// Decode a nonzero TS 102 223 Duration for polling, preserving tenths of a
+/// second until the caller compares a request or reports a whole-second value.
+pub fn poll_duration_tenths(value: &[u8]) -> Option<u32> {
+    let [unit, count @ 1..=255, ..] = value else {
+        return None;
+    };
+    let scale = match unit {
+        0 => 600,
+        1 => 10,
+        2 => 1,
+        _ => return None,
+    };
+    Some(u32::from(*count) * scale)
+}

@@ -81,6 +81,7 @@ impl Package {
         let mut usat = None;
         let mut usim_access = None;
         let mut uicc_system = None;
+        let mut suspend_resume = None;
         let mut apdu_util = None;
         let mut framework = None;
         let mut framework_service = None;
@@ -127,6 +128,7 @@ impl Package {
                 Library::UsimAccess => &mut usim_access,
                 Library::Usat => &mut usat,
                 Library::UiccSystem => &mut uicc_system,
+                Library::SuspendResume => &mut suspend_resume,
                 Library::ApduUtil => &mut apdu_util,
                 Library::Apdu => &mut apdu_package,
                 Library::GlobalPlatform => &mut globalplatform,
@@ -163,6 +165,8 @@ impl Package {
             uicc_admin.map(|p| u16::from_be_bytes([p, 1])),
             time.map(|p| u16::from_be_bytes([p, 0])),
             uicc_exception_class,
+            uicc_system.map(|p| u16::from_be_bytes([p, 4])),
+            suspend_resume.map(|p| u16::from_be_bytes([p, 2])),
             security.map(|p| u16::from_be_bytes([p, 12])),
             string.map(|p| u16::from_be_bytes([p, 0])),
             array_logic.map(|p| u16::from_be_bytes([p, 1])),
@@ -171,6 +175,7 @@ impl Package {
         let io_exception_class = java_io.map(|p| u16::from_be_bytes([p, 0]));
         let mut imports_table = InterfaceTable {
             framework: Some(framework),
+            file_view_class: uicc_access.map(|p| u16::from_be_bytes([p, 0])),
             io_exception_class,
             java_lang,
             remote_marker,
@@ -244,6 +249,12 @@ impl Package {
         imports_table.import_usim_access(usim_access, &mut external_interfaces);
         // ETSI TS 102 241 and TS 31.130 Annex B. The USIM constants
         // interface extends the UICC constants interface. Neither has methods.
+        let suspend_constants = suspend_resume.map(|p| u16::from_be_bytes([p, 0]));
+        let suspend_mechanism = suspend_resume.map(|p| u16::from_be_bytes([p, 1]));
+        if let Some(id) = suspend_mechanism {
+            imports_table.import_suspend_mechanism(id, &mut external_interfaces);
+        }
+        let service_constants = uicc_system.map(|p| u16::from_be_bytes([p, 2]));
         let uicc_constants = uicc_access.map(|p| u16::from_be_bytes([p, 1]));
         // TS 43.019 Annex B, sim.toolkit.ToolkitConstants has no methods.
         let sim_constants = sim_toolkit.map(|p| u16::from_be_bytes([p, 0]));
@@ -254,6 +265,8 @@ impl Package {
         for id in [
             Some(iso7816),
             uicc_constants,
+            service_constants,
+            suspend_constants,
             toolkit_constants,
             sim_constants,
             usat_constants,
@@ -444,11 +457,18 @@ impl Package {
                 }
             }
         }
+        let imported_callbacks = if stripped.is_some() {
+            stripped_applets::imported_callbacks(&applet_class, globalplatform, suspend_mechanism)?
+        } else {
+            Vec::new()
+        };
         let constant_marker = |id: u16, slots: &[u8]| {
             let [package, token] = id.to_be_bytes();
             slots.is_empty()
                 && (id == iso7816
                     || (Some(package) == usim_access && token <= 1)
+                    || Some(id) == service_constants
+                    || Some(id) == suspend_constants
                     || Some(id) == uicc_constants
                     || Some(id) == toolkit_constants
                     || (Some(id) == usat_constants && toolkit_constants.is_some()))
@@ -469,9 +489,11 @@ impl Package {
             }
         }) || (stripped.is_some() && !applet_ancestors.is_empty())
             || interfaces.declared.iter().any(|(&id, slots)| {
-                let [package, token] = id.to_be_bytes();
-                let personalization = Some(package) == globalplatform && matches!(token, 0 | 8);
-                !interface_ids.contains(&id) && !constant_marker(id, slots) && !personalization
+                !interface_ids.contains(&id)
+                    && !constant_marker(id, slots)
+                    && !imported_callbacks
+                        .iter()
+                        .any(|&(interface, _)| interface == id)
             }))
             && components[11].is_none()
         {
@@ -505,6 +527,7 @@ impl Package {
             sim_toolkit,
             usat,
             uicc_system,
+            suspend_resume,
             apdu_util,
             array_logic,
             intx,
@@ -568,6 +591,7 @@ impl Package {
                         pool: entries,
                         imported_methods: &imports_table,
                         import_count: n,
+                        minor,
                         imports: imported,
                     },
                     table,
@@ -630,7 +654,12 @@ impl Package {
                 }
                 (Some(types), statics, access, helper_fields)
             } else {
-                stripped_applets::callbacks(&applet_class, shareable, &mut starts)?;
+                stripped_applets::callbacks(
+                    &applet_class,
+                    &imports_table,
+                    &imported_callbacks,
+                    &mut starts,
+                )?;
                 let inferred = stripped.as_ref().ok_or(Error::Encoding)?;
                 let access = inferred.methods(index, modules, &helper_classes, &mut starts)?;
                 starts.push((inferred.constructors[index], Entry::Constructor));
@@ -849,7 +878,7 @@ impl Package {
                 alloc::vec![FieldType::Short],
             );
         }
-        interface_table.file_view_class = uicc_access.map(view_class);
+        interface_table.file_view_class = imports_table.file_view_class;
         interface_table.admin_file_view_class = uicc_admin.map(view_class);
         for (class, base) in [
             (interface_table.sim_view_class, None),
@@ -906,6 +935,8 @@ impl Package {
                     .insert(class(token), parents.iter().copied().map(class).collect());
             }
         }
+        interface_table.uicc_system_package = uicc_system;
+        interface_table.suspend_resume_package = suspend_resume;
         interface_table.toolkit_package = toolkit;
         for class in reason_exception_classes.into_iter().flatten() {
             helper_fields.insert(class, alloc::vec![FieldType::Short]);
@@ -1073,7 +1104,9 @@ impl Package {
         interface_table.object_fields = static_fields
             .iter()
             .enumerate()
-            .filter_map(|(i, (_, ty))| matches!(ty, FieldType::Helper(_)).then_some(i))
+            .filter_map(|(i, (_, ty))| {
+                matches!(ty, FieldType::Helper(_) | FieldType::Interface(_)).then_some(i)
+            })
             .collect();
         interface_table.array_fields = static_fields
             .iter()
@@ -1291,16 +1324,15 @@ impl Package {
         // A stripped compact CAP has no Descriptor dispatch table. Its Class
         // mapping and the framework export determine the callback signature.
         if components[11].is_none() {
-            if let Some(package) = globalplatform {
-                for (class, slot) in [0, 8].into_iter().zip(interfaces.process_data) {
-                    if let Some(token) = slot {
-                        let method = resolve_callback(token)?;
-                        interface_table.implementations.insert(
-                            (None, u16::from_be_bytes([package, class])),
-                            alloc::vec![method],
-                        );
-                    }
-                }
+            for (interface, slots) in imported_callbacks {
+                let methods = slots
+                    .iter()
+                    .copied()
+                    .map(resolve_callback)
+                    .collect::<Result<_>>()?;
+                interface_table
+                    .implementations
+                    .insert((None, interface), methods);
             }
             if let Some(token) = interfaces.uninstall {
                 let method = resolve_callback(token)?;
@@ -1380,23 +1412,39 @@ impl Package {
             }
         }
         interface_table.include_library_interfaces();
-        // The applet, its registry and its file views are instance-local. Keep
-        // these roots in its traced, transactional field image, outside the
-        // range addressable by getfield/putfield and before the RMI word.
+        // Keep instance-local roots outside the range addressable by
+        // getfield/putfield and before the RMI word. A library can retain
+        // a FileView across entries from different instances, so give it
+        // a package identity in a client of such a library.
         let private_cells = usize::from(interface_table.remote_applet_class.is_some());
         let storage_cells = field_types
             .as_ref()
             .map_or(usize::from(field_count), Vec::len);
         let field_count = u8::try_from(storage_cells - private_cells).map_err(|_| Error::Limit)?;
+        if let Some(view) = interface_table.file_view_class.filter(|id| {
+            interface_table
+                .library_field_components
+                .values()
+                .any(|fields| fields.values().any(|c| c == id))
+        }) {
+            interface_table
+                .package_natives
+                .extend([view, crate::jcvm::file_view::adf_class(view)]);
+        }
         for (slot, &(_, ty)) in static_fields.iter().enumerate() {
             match ty {
                 FieldType::Interface(id)
-                    if Some(id) != interface_table.registry_class
-                        && Some(id) != interface_table.file_view_class =>
+                    if Some(id) == interface_table.registry_class
+                        || (Some(id) == interface_table.file_view_class
+                            && !interface_table.opaque_native(Some(id))) => {}
+                FieldType::This => (),
+                FieldType::Interface(id) | FieldType::Helper(id)
+                    if shareable_static_type(ty, imported) =>
                 {
-                    return Err(Error::Unsupported);
+                    interface_table.package_natives.insert(id);
+                    continue;
                 }
-                FieldType::This | FieldType::Interface(_) => (),
+                FieldType::Interface(_) => return Err(Error::Unsupported),
                 _ => continue,
             }
             if modules.len() != 1 {

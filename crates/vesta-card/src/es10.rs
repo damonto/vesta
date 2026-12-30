@@ -56,9 +56,12 @@ impl Card {
             self.require_lpa(0xbf36)?;
             return rsp.exchange_download(
                 segment,
-                &self.port.terminal_profile,
+                DownloadTerminal {
+                    profile: &self.port.terminal_profile,
+                    capability: self.port.capability_value(),
+                    lpa_capabilities: self.port.lpa_capabilities,
+                },
                 self.free_nvm_bytes,
-                self.port.lpa_capabilities,
             );
         }
         let mut remaining = segment;

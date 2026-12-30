@@ -1,3 +1,4 @@
+mod common;
 use std::process::Command;
 use vesta_profile::install;
 
@@ -78,6 +79,56 @@ fn gp_exports_link_and_dispatch_without_a_cvm_provider() {
     for (ins, expected) in [(1, Ok(vec![])), (2, Err(0x6201)), (3, Err(0x6202))] {
         assert_eq!(applet.process(&[0x80, ins, 0, 0], false), expected);
     }
+}
+
+#[test]
+fn stripped_http_report_listener_uses_the_public_short_callback() {
+    // GpImports.java calls its own listener via invokeinterface. Remove the
+    // optional final Descriptor component and adjust the enclosing DER lengths.
+    let mut fixture = include_bytes!("fixtures/gp-imports.der").to_vec();
+    let pe = common::tlv(&fixture, 0);
+    let load = common::tlv(&fixture, common::tlv(&fixture, pe.0).1);
+    let cap = common::tlv(&fixture, common::tlv(&fixture, load.0).1);
+    let mut descriptor = cap.0;
+    while fixture[descriptor] != 11 {
+        let size = u16::from_be_bytes([fixture[descriptor + 1], fixture[descriptor + 2]]);
+        descriptor += 3 + usize::from(size);
+    }
+    let removed = fixture.drain(descriptor..cap.1).count();
+    for (start, end) in [pe, load, cap] {
+        let len = u16::try_from(end - start - removed).unwrap();
+        assert!(len > 255 && fixture[start - 3] == 0x82);
+        fixture[start - 2..start].copy_from_slice(&len.to_be_bytes());
+    }
+    let profile = install(&profile_with_applets(&fixture)).unwrap();
+    assert_eq!(
+        profile.applets[0].process(&[0x80, 3, 0, 0], false),
+        Err(0x6202)
+    );
+
+    let mapping = fixture
+        .windows(4)
+        .position(|w| w == [0x81, 10, 1, 8])
+        .unwrap();
+    for slot in [7, 9, 0x80] {
+        // Applet.process, absent virtual method, package-private token.
+        let mut invalid = fixture.clone();
+        invalid[mapping + 3] = slot;
+        assert!(matches!(
+            install(&profile_with_applets(&invalid)),
+            Err(vesta_profile::Error::Encoding)
+        ));
+    }
+    // A reference load cannot consume the status word.
+    let callback = fixture
+        .windows(4)
+        .position(|w| w == [2, 0x20, 0x1d, 0xb7])
+        .unwrap();
+    fixture[callback + 2] = 0x19;
+    assert!(matches!(
+        install(&profile_with_applets(&fixture)),
+        Err(vesta_profile::Error::Encoding)
+    ));
 }
 
 #[test]

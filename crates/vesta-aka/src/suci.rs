@@ -62,25 +62,8 @@ fn select_scheme(mut data: &[u8]) -> Result<Scheme<'_>> {
     Ok(selected)
 }
 
-// TS 31.102 EF.IMSI is a length-prefixed mobile identity. EF.AD supplies
-// the MNC length even when the third digit of a two-digit MNC would be zero.
 pub fn imsi_digits(ef: &[u8], mnc_length: u8) -> Result<Zeroizing<Vec<u8>>> {
-    let (&length, body) = ef.split_first().ok_or(Sw::CONDITIONS)?;
-    let body = body.get(..usize::from(length)).ok_or(Sw::CONDITIONS)?;
-    let (&first, rest) = body.split_first().ok_or(Sw::CONDITIONS)?;
-    if body.len() > 8 || !matches!(first & 15, 1 | 9) || !matches!(mnc_length, 2 | 3) {
-        return Err(Sw::CONDITIONS);
-    }
-    let mut digits = Zeroizing::new(Vec::with_capacity(1 + rest.len() * 2));
-    digits.push(first >> 4);
-    digits.extend(rest.iter().flat_map(|byte| [byte & 15, byte >> 4]));
-    if first & 8 == 0 && digits.pop() != Some(15) {
-        return Err(Sw::CONDITIONS);
-    }
-    if digits.len() <= 3 + usize::from(mnc_length) || digits.iter().any(|&d| d > 9) {
-        return Err(Sw::CONDITIONS);
-    }
-    Ok(digits)
+    vesta_profile::imsi_digits(ef, mnc_length).ok_or(Sw::CONDITIONS)
 }
 
 fn imsi_parts(ef: &[u8], mnc_length: u8) -> Result<([u8; 3], Vec<u8>)> {

@@ -61,6 +61,8 @@ pub(crate) struct InterfaceTable {
     pub tlv_package: Option<u8>,
     pub string_package: Option<u8>,
     pub util_package: Option<u8>,
+    pub uicc_system_package: Option<u8>,
+    pub suspend_resume_package: Option<u8>,
     pub toolkit_package: Option<u8>,
     pub sim_toolkit_package: Option<u8>,
     pub toolkit_interface: Option<u16>,
@@ -84,6 +86,8 @@ pub(crate) struct InterfaceTable {
     pub static_arrays: Vec<StaticArray>,
     /// Static slot to private heap root for instance-owned native interfaces.
     pub native_static_roots: BTreeMap<usize, usize>,
+    /// Native classes whose identity can outlive a call through a static field.
+    pub package_natives: alloc::collections::BTreeSet<u16>,
     pub object_fields: Vec<usize>,
     pub array_fields: Vec<usize>,
     pub applet_family: Vec<u16>,
@@ -367,6 +371,12 @@ impl InterfaceTable {
             return Some(ExceptionClass::Io);
         }
         let [package, token] = class.to_be_bytes();
+        if Some(package) == self.suspend_resume_package && token == 2 {
+            return Some(ExceptionClass::Suspend);
+        }
+        if Some(package) == self.uicc_system_package && token == 4 {
+            return Some(ExceptionClass::UiccSystem);
+        }
         if Some(package) == self.string_package && token == 0 {
             return Some(ExceptionClass::String);
         }
@@ -428,6 +438,12 @@ impl InterfaceTable {
             || file_view::is_native(class, self.admin_file_view_class)
     }
 
+    // Only identity is shared for these native objects. Selection state,
+    // keys and cipher buffers stay in the creating instance's traced heap.
+    pub(crate) fn opaque_native(&self, class: Option<u16>) -> bool {
+        class.is_some_and(|id| self.package_natives.contains(&id))
+    }
+
     pub(crate) fn is_secret_key(&self, class: Option<u16>) -> bool {
         matches!(class.map(u16::to_be_bytes), Some([p, 10 | 20 | 23]) if Some(p) == self.security_package)
     }
@@ -449,6 +465,8 @@ impl InterfaceTable {
         core::iter::successors(Some(a), |class| {
             let [package, token] = class.to_be_bytes();
             if (Some(package) == self.toolkit_package && token == 13)
+                || (Some(package) == self.uicc_system_package && token == 4)
+                || (Some(package) == self.suspend_resume_package && token == 2)
                 || Some(*class) == self.file_view_class.map(|id| id | 2)
             {
                 self.framework.map(|p| u16::from_be_bytes([p, 5]))

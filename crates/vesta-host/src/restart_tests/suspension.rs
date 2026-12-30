@@ -1,4 +1,5 @@
 use super::*;
+mod applets;
 mod isdr;
 mod terminal;
 
@@ -303,6 +304,38 @@ fn cold_resume_preserves_two_selected_instances_and_rejects_partial_heaps() {
     assert_eq!(host.transmit(&resume), hex("6985"));
     exchange(&mut host, APPLET, "9000");
     assert_eq!(host.transmit(&hex("8110000006"))[5..], [0, 0x90, 0]);
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires VESTA-TERMINAL-CAPABILITY from prepare-lab.py"]
+fn rel17_resume_discards_or_replays_terminal_capability_events() {
+    // Each host power-on sends its own TERMINAL CAPABILITY before these APDUs.
+    let path = profile_database("rel17", "VESTA-TERMINAL-CAPABILITY.der");
+    let mut host = open_ota_terminal(&path, None);
+    exchange(&mut host, CAPABILITY, "9000");
+    exchange(&mut host, APPLET, "9000");
+    exchange(&mut host, "8141000007", "008300020700009000");
+    let resume = suspend(&mut host);
+    drop(host);
+
+    let mut host = open_ota_terminal(&path, None);
+    exchange(&mut host, CAPABILITY, "9000");
+    assert_eq!(host.transmit(&resume), hex("9000"));
+    exchange(&mut host, "8141000007", "008300020700009000");
+    let mut invalid = suspend(&mut host);
+    drop(host);
+
+    let mut host = open_ota_terminal(&path, None);
+    exchange(&mut host, CAPABILITY, "9000");
+    exchange(&mut host, "80aa000005a903830103", "9000");
+    invalid[5] ^= 1;
+    assert_eq!(host.transmit(&invalid), hex("6982"));
+    exchange(&mut host, APPLET, "9000");
+    exchange(&mut host, "8141000007", "008300050300009000");
+    // Replaying the last A9 three times would give 03 03 instead of 07 03.
+    exchange(&mut host, "8147000002", "07039000");
     drop(host);
     std::fs::remove_file(path).unwrap();
 }

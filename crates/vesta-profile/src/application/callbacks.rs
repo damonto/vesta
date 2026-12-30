@@ -1,7 +1,69 @@
-//! Deliver toolkit, location and SUCI callbacks to an applet.
+//! Deliver suspension, toolkit, location and SUCI callbacks to an applet.
 use super::*;
+use crate::jcvm::SuspensionCallback;
 
 impl Applet {
+    fn suspension_methods(&self) -> Option<&[usize; 3]> {
+        let table = &self.package.interfaces;
+        let id = u16::from_be_bytes([table.suspend_resume_package?, 1]);
+        table
+            .implementations
+            .get(&(None, id))?
+            .as_slice()
+            .try_into()
+            .ok()
+    }
+
+    /// Whether this instance implements TS 102 241 SuspendMechanism.
+    pub fn participates_in_suspension(&self) -> bool {
+        self.suspension_methods().is_some()
+    }
+
+    fn suspension_callback(
+        &self,
+        callback: SuspensionCallback,
+        session: AppletSession<'_>,
+    ) -> Option<i16> {
+        let methods = self.suspension_methods()?;
+        let statics = self.statics.access();
+        // §10.2.1 temporarily selects the target without select() or deselect().
+        let result = self.package.program.suspension_callback(
+            methods,
+            callback,
+            InstanceFields {
+                slots: &self.fields,
+                arrays: &mut self.execution_arrays(&statics).arrays,
+                engines: &mut self.engines.borrow_mut(),
+                objects: &mut self.objects.borrow_mut(),
+                pins: &mut self.pins.borrow_mut(),
+            },
+            &self.dirty,
+            self.environment(session, &statics),
+        );
+        self.collect_after_entry(session);
+        result.ok().flatten()
+    }
+
+    /// Return the participating applet's time limit. An exception rejects the request.
+    pub fn suspend_request(
+        &self,
+        interval: [u8; 4],
+        session: AppletSession<'_>,
+    ) -> Option<[u8; 2]> {
+        self.suspension_callback(SuspensionCallback::Request(interval), session)
+            .map(i16::to_be_bytes)
+    }
+
+    /// Notify the instance before capturing its state. Exceptions do not veto suspension.
+    pub fn suspend_operation(&self, maximum: [u8; 2], session: AppletSession<'_>) {
+        self.suspension_callback(SuspensionCallback::Operation(maximum), session);
+    }
+
+    /// Notify the instance only after all applet and channel state has been restored.
+    pub fn resume_indication(&self, session: AppletSession<'_>) {
+        self.suspension_callback(SuspensionCallback::Resume, session);
+    }
+
     /// Trigger the subscribed ETSI PROFILE DOWNLOAD event in the applet context.
     pub fn profile_download(
         &self,
@@ -127,6 +189,7 @@ impl Applet {
             | ToolkitEvent::ExternalFileUpdate
             | ToolkitEvent::RemoteFileUpdate => 0xd8, // intra-UICC event
             ToolkitEvent::TimerExpiration => 0xd7,
+            ToolkitEvent::TerminalApplications => 0xdc,
             _ => 0xd6,
         };
         self.deliver_toolkit_event(event, envelope.map(|list| (tag, list)), None, session)

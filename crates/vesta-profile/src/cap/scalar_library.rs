@@ -19,6 +19,7 @@ pub(super) fn link(
     let mut java_lang = None;
     let mut java_io = None;
     let mut framework = None;
+    let mut uicc_access = None;
     let mut external = ImportedPackages::new();
     let mut seen = BTreeSet::new();
     for index in 0..header.import_count {
@@ -32,6 +33,7 @@ pub(super) fn link(
             Some(Library::Framework) => framework = Some(package),
             Some(Library::Io) => java_io = Some(package),
             Some(Library::Lang) => java_lang = Some(package),
+            Some(Library::UiccAccess) => uicc_access = Some(package),
             None => {
                 external.insert(
                     package,
@@ -49,11 +51,14 @@ pub(super) fn link(
     }
     let lang = java_lang.ok_or(Error::Unsupported)?;
     let io_exception_class = java_io.map(|p| u16::from_be_bytes([p, 0]));
+    let shareable = framework.map_or(u16::MAX, |p| u16::from_be_bytes([p, 2]));
+    let file_view_class = uicc_access.map(|p| u16::from_be_bytes([p, 0]));
     let mut imported = InterfaceTable {
         framework,
         io_exception_class,
         java_lang,
-        shareable: u16::MAX,
+        shareable,
+        file_view_class,
         ..Default::default()
     };
     let visible = external
@@ -73,7 +78,7 @@ pub(super) fn link(
                 .iter()
                 .find(|(_, (id, _))| id.as_ref() == aid)
                 .map(|(&slot, _)| slot)
-        });
+        })?;
         if let Some(image) = &exports.scalar_fields {
             for (&(class, token), &slot) in &exports.field_exports {
                 if let Some(field) = crate::jcvm::BoundLibraryField::imported(image, slot, &binding)
@@ -132,6 +137,7 @@ pub(super) fn link(
         match entry {
             // Method tokens and their complete descriptors are checked below.
             [3 | 6, pkg, _, _] if Some(*pkg) == framework => {}
+            [1, pkg, 0, 0] if Some(*pkg) == uicc_access => {}
             [1, pkg, 0, 0] if *pkg == lang || Some(*pkg) == java_io => {}
             [1, hi, lo, 0] if array_component(*hi, *lo) => {
                 library_class_array_signatures = true;
@@ -212,9 +218,12 @@ pub(super) fn link(
     interfaces.framework = framework;
     interfaces.io_exception_class = io_exception_class;
     interfaces.java_lang = java_lang;
-    interfaces.shareable = u16::MAX;
+    interfaces.shareable = shareable;
     interfaces.imported = core::mem::take(&mut imported.imported);
     interfaces.parents = core::mem::take(&mut imported.parents);
+    if framework.is_some() {
+        interfaces.parents.insert(shareable, Vec::new());
+    }
     while !class_data.is_empty() {
         let offset = u16::try_from(class_size - class_data.len()).map_err(|_| Error::Encoding)?;
         if class_data[0] & 0x80 != 0 {
@@ -224,7 +233,7 @@ pub(super) fn link(
             let (parents, _) = read_interface(
                 &mut class_data,
                 offset,
-                None,
+                framework,
                 InterfaceImports {
                     imported_parents: Some(&interfaces.parents),
                     ..Default::default()
@@ -241,8 +250,10 @@ pub(super) fn link(
                     return Err(Error::Encoding);
                 }
             }
+            if !parents.contains(&shareable) {
+                interfaces.ordinary_interfaces.insert(offset);
+            }
             interfaces.parents.insert(offset, parents);
-            interfaces.ordinary_interfaces.insert(offset);
             interface_ids.push(offset);
             continue;
         }
@@ -312,6 +323,7 @@ pub(super) fn link(
     }
     let field_imports = Imports {
         framework: framework.unwrap_or(0),
+        uicc_access,
         external_classes: &external_classes,
         external_interfaces: &external_interfaces,
         interfaces: &interface_ids,
@@ -334,6 +346,14 @@ pub(super) fn link(
                 .filter_map(|&[tag, hi, lo, _]| (tag == 1).then_some(u16::from_be_bytes([hi, lo]))),
         )
         .collect();
+    // An unused Import entry imposes no runtime requirement. Propagate
+    // FileView for class references, signatures and transitive library code.
+    interfaces.file_view_class = file_view_class.filter(|id| {
+        referenced_types.contains(id)
+            || external
+                .values()
+                .any(|(_, lib)| lib.requires_file_view_binding())
+    });
     // Internal superclass offsets precede their subclasses in the Class component.
     declarations.sort_by_key(|d| d.offset);
     let local_tokens: BTreeMap<_, _> = declarations.iter().map(|d| (d.offset, d.token)).collect();
@@ -431,7 +451,7 @@ pub(super) fn link(
         // allocates a subclass. Keep non-exported slots in its physical layout.
         exported_class.fields = instance_field_types(
             class.fields,
-            class.offset,
+            InstanceFieldOwner::Class(class.offset),
             u16::MAX, // A library class denotes an ordinary object, including self references.
             &types,
             field_imports,
@@ -763,6 +783,9 @@ pub(super) fn link(
             let class = u16::from_be_bytes([package, token]);
             local_types.insert(class, field_imports.reference_type(class, u16::MAX)?);
         }
+    }
+    if let Some(class) = file_view_class {
+        local_types.insert(class, MethodType::Interface(class));
     }
     link_interface_methods(
         &mut interfaces,
@@ -1123,6 +1146,7 @@ pub(super) fn link(
                     java_lang: lang,
                     java_io,
                     framework,
+                    uicc_access,
                     resources: Some(resources.clone()),
                     external_classes: &external_classes,
                     external_interfaces: &external_interfaces,
@@ -1155,6 +1179,13 @@ pub(super) fn link(
                         return Err(Error::Encoding);
                     }
                     let index = usize::from(u16::from_be_bytes([*hi, *lo]));
+                    // JCVM §7.5.54 puts nargs before the Classref index.
+                    if relative >= 2
+                        && code[relative - 2] == 0x8e
+                        && matches!(pool.get(index), Some([1, pkg, 0, 0]) if Some(*pkg) == uicc_access)
+                    {
+                        return wide.consume(offset + relative);
+                    }
                     // checkcast and instanceof have an atype byte before the pool index.
                     if matches!(opcode, 0 | 14)
                         && matches!(
@@ -1453,6 +1484,32 @@ mod tests {
         let mut load = required(&mut application, 0xa1).unwrap();
         required(&mut load, 0x4f).unwrap();
         parse_components(required(&mut load, 0xc4).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn unused_uicc_access_import_does_not_bind_the_library_client() {
+        let mut caps = components(include_bytes!(
+            "../../../vesta-testkit/fixtures/javacard/scalar-library.der"
+        ));
+        let mut imports = caps.standard[4].unwrap().to_vec();
+        imports[0] += 1;
+        imports.extend([
+            2, 1, 16, 0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x11, 0, 0, 0,
+        ]);
+        let mut directory = caps.standard[2].unwrap().to_vec();
+        directory[6..8].copy_from_slice(&(imports.len() as u16).to_be_bytes());
+        directory[28] = imports[0];
+        caps.standard[2] = Some(&directory);
+        caps.standard[4] = Some(&imports);
+        let (_, _, library) = super::super::library::link(&caps, &[]).unwrap();
+        let client = InterfaceTable {
+            java_lang: Some(0x80),
+            ..Default::default()
+        };
+        library
+            .exports()
+            .bind_types(0x81, &client, |_| None)
+            .unwrap();
     }
 
     #[test]

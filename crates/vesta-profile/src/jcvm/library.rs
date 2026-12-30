@@ -64,6 +64,7 @@ pub(crate) struct LibraryMethodBody<'a> {
 #[derive(Default)]
 pub(crate) struct LibraryFieldLayout<'a> {
     pub(crate) framework: Option<u8>,
+    pub(crate) uicc_access: Option<u8>,
     pub(crate) resources: Option<Shared<super::ResourceDirectory>>,
     pub(crate) library_dependencies: Option<&'a LibraryDependencies>,
     pub(crate) imported_classes: Option<&'a BTreeMap<u16, Shared<LibraryClass>>>,
@@ -262,6 +263,7 @@ impl ScalarMethod {
                     | Op::InvokeDependencySuper(..)
                     | Op::InvokeDependencyVirtual(..)
                     | Op::GetShareable(_)
+                    | Op::FileView(..)
                     | Op::NewReferenceArray(_)
                     | Op::ConstructEmptyHelper(_)
                     | Op::Field { .. } => return false,
@@ -399,6 +401,7 @@ impl ScalarMethod {
     ) -> Result<Program> {
         let LibraryFieldLayout {
             framework,
+            uicc_access,
             resources,
             library_dependencies,
             imported_classes,
@@ -418,6 +421,7 @@ impl ScalarMethod {
         let constructor = matches!(signature.invocation, Invocation::HelperConstructor(_));
         let mut interfaces = InterfaceTable {
             framework,
+            file_view_class: uicc_access.map(|p| u16::from_be_bytes([p, 0])),
             java_lang: Some(java_lang),
             io_exception_class: java_io.map(|p| u16::from_be_bytes([p, 0])),
             shareable: framework.map_or(u16::MAX, |p| u16::from_be_bytes([p, 2])),
@@ -447,6 +451,7 @@ impl ScalarMethod {
             });
         let imports = Imports {
             framework: framework.unwrap_or(0),
+            uicc_access,
             library_dependencies,
             java_io,
             java_lang: Some(java_lang),
@@ -541,6 +546,7 @@ impl ScalarMethod {
             }
         }
         let supported = |op: &Op| match op {
+            Op::FileView(_, method) => !method.factory(),
             Op::NewReferenceArray(_) => typed_arrays,
             Op::Field {
                 owner: MethodType::Helper(_),

@@ -10,6 +10,7 @@ struct Issuer {
     external_sim: bool,
     sim_state: vesta_card::EapSimState,
     response_iv: bool,
+    aka: Option<(&'static str, Result<Vec<u8>>)>,
 }
 
 impl vesta_card::RspBackend for Issuer {
@@ -69,10 +70,17 @@ impl vesta_card::NetworkBackend for Issuer {
     fn authenticate_naa(
         &mut self,
         _: &CardProfile,
-        _: &[u8],
+        aid: &[u8],
         context: u8,
         data: &[u8],
     ) -> Result<Vec<u8>> {
+        if context == 0x81 && data.len() == 34 {
+            let (request, reply) = self.aka.take().expect("unexpected USIM challenge");
+            assert!(vesta_profile::is_usim_aid(aid));
+            assert_eq!(data, hex(request));
+            self.native += 1;
+            return reply;
+        }
         if context == 0x80 && data.len() == 17 {
             self.native += 1;
             let n = data[1];
@@ -158,13 +166,25 @@ fn card_with_method(method: &[u8]) -> (vesta_card::Card, Vec<u8>) {
             .create_file(&eap, &status, 1024, |_| false, |_, _| true)
             .unwrap();
         image.contents_mut(&eap, 0x4f02).unwrap()[0] = 0;
-        if method == [18] {
-            let mut keys = status;
-            keys[7] = 1;
-            keys[18] = 132;
+        if method == [23] {
             image
-                .create_file(&eap, &keys, 1024, |_| false, |_, _| true)
-                .unwrap();
+                .contents_mut(path, 0x6f07)
+                .unwrap()
+                .copy_from_slice(&hex("082944701000000010"));
+            image.contents_mut(path, 0x6fad).unwrap()[3] = 2;
+        }
+        if matches!(method, [18 | 23]) {
+            // Stale personalization must not stand in for a live EAP exchange.
+            image.contents_mut(&eap, 0x4f02).unwrap()[0] = 2;
+            for (id, size) in [(1, 132), (0x20, 64)] {
+                let mut ef = status;
+                ef[7] = id;
+                ef[18] = size;
+                image
+                    .create_file(&eap, &ef, 1024, |_| false, |_, _| true)
+                    .unwrap();
+            }
+            image.contents_mut(&eap, 0x4f20).unwrap().fill(0x55);
         }
     });
     (card, select)
@@ -285,6 +305,25 @@ fn expanded_ietf_type_in_ef_dir_accepts_both_packet_encodings() {
     // A Notification cannot be answered with a Nak.
     assert_eq!(send(&[1, 49, 0, 5, 2]), [0x6a, 0x80]);
     assert_eq!((issuer.native, issuer.client), (0, 4));
+}
+
+#[test]
+fn sim_and_aka_preserve_personalized_keys_before_authentication() {
+    for method in [18, 23] {
+        let (mut card, select) = card_with_method(&[method]);
+        assert_eq!(card.transmit(&select), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00a4000c026d35")), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00a4000c024f01")), [0x90, 0]);
+        assert_eq!(card.transmit(b"\x00\x20\x00\x0a\x0855555555"), [0x90, 0]);
+        let mut update = hex("00d60000428040");
+        update.resize(5 + 66, 0x55);
+        assert_eq!(card.transmit(&update), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00b0000102")), [64, 0x55, 0x90, 0]);
+        assert_eq!(card.transmit(&hex("00a4000c024f20")), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00b0000102")), [0xff, 0xff, 0x90, 0]);
+        assert_eq!(card.transmit(&hex("00a4000c024f02")), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00b0000001")), [0, 0x90, 0]);
+    }
 }
 
 #[test]
@@ -572,5 +611,349 @@ fn fast_protected_result_checks_the_encrypted_counter() {
         }
         assert!(issuer.sim_state.reauth.is_none());
         assert_eq!(issuer.native, 0);
+    }
+}
+
+// 3GPP TS 35.208 set 1 supplies the USIM response. The RFC 4187 §7
+// packets and keys use the independent PRF in check-eap-sim.py with
+// SHA1(NAI | IK | CK) and EAP type 23.
+const AKA_NAI: &[u8] = b"0244070100000001@wlan.mnc007.mcc244.3gppnetwork.org";
+const AKA_REQUEST: &str = "1023553cbe9637a89d218ae64dae47bf351055f328b43577b9b94a9ffac354dfafb3";
+const AKA_USIM: &str = concat!(
+    "db08a54211d5e3ba50bf10b40ba9a3c58b2a05bbf0d987b21bf8cb",
+    "10f769bcd751044604127672711c6d3441",
+);
+const AKA_IDENTITY: &str = "008800000c0101000c170500000a01000000";
+const AKA_CHALLENGE: &str = concat!(
+    "008800006001020060170100000105000023553cbe9637a89d218ae64dae47bf35",
+    "0205000055f328b43577b9b94a9ffac354dfafb3",
+    "860600002e6cde47da7f71487bf5a66f3a710e3661d5f81987010000",
+    "0b0500005aa256537af458aaaf6b8119e3a2b55700",
+);
+const AKA_DIRECT_CHALLENGE: &str = concat!(
+    "008800814801030048170100000105000023553cbe9637a89d218ae64dae47bf35",
+    "0205000055f328b43577b9b94a9ffac354dfafb386010000",
+    "0b0500004b02b19ff39df667d5878d7bba1a5b9700",
+);
+const AKA_DIRECT_RESPONSE: &str =
+    "020300281701000003030040a54211d5e3ba50bf0b050000d608b468f3d660a13a353e6a84a1f2519000";
+
+fn aka_identity_response() -> Vec<u8> {
+    [&hex("02010040170500000e0e0033")[..], AKA_NAI, &[0, 0x90, 0]].concat()
+}
+
+fn aka_card(request: &'static str, reply: Result<Vec<u8>>) -> (vesta_card::Card, Vec<u8>, Issuer) {
+    let (mut card, select) = card_with_method(&[23]);
+    let issuer = Issuer {
+        aka: Some((request, reply)),
+        ..Default::default()
+    };
+    assert_eq!(card.transmit(&select), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00a4000c026d35")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00a4000c024f02")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00b0000001")), [0, 0x90, 0]);
+    (card, select, issuer)
+}
+
+#[test]
+fn aka_full_authentication_checks_the_identity_and_protected_result() {
+    let (mut card, select, mut issuer) = aka_card(AKA_REQUEST, Ok(hex(AKA_USIM)));
+    assert_eq!(
+        card.transmit_with(&hex("0088000005010000050100"), &mut issuer),
+        [&hex("0200003801")[..], AKA_NAI, &[0x90, 0]].concat()
+    );
+    // RFC 4187 §10.13 covers the AKA-Identity round trip exactly once.
+    let identity = aka_identity_response();
+    for _ in 0..2 {
+        assert_eq!(
+            card.transmit_with(&hex(AKA_IDENTITY), &mut issuer),
+            identity
+        );
+    }
+    let challenge = hex(AKA_CHALLENGE);
+    let response = hex(concat!(
+        "0202002c1701000003030040a54211d5e3ba50bf87010000",
+        "0b050000e310ea391d36851c21b41ce5ce3d09cf9000",
+    ));
+    for _ in 0..2 {
+        assert_eq!(card.transmit_with(&challenge, &mut issuer), response);
+    }
+    assert_eq!((issuer.native, issuer.client), (1, 0));
+    assert_eq!(card.transmit(&hex("00b0000001")), [1, 0x90, 0]);
+    assert_eq!(card.transmit(&hex("00a4000c024f01")), [0x90, 0]);
+    // AT_RESULT_IND requires an authenticated notification before Success.
+    assert_eq!(
+        card.transmit_with(&hex("00880000040302000400"), &mut issuer),
+        [0x62, 0]
+    );
+    assert_eq!(card.transmit(&hex("00b0000002")), [0xff, 0xff, 0x90, 0]);
+    assert_eq!(
+        card.transmit_with(
+            &hex("008800002001030020170c00000c0180000b05000040a1f90c1a830313638766768645435700"),
+            &mut issuer,
+        ),
+        hex("0203001c170c00000b0500008b1dd159eee3f169a86c4628438780389000"),
+    );
+    assert_eq!(
+        card.transmit_with(&hex("00880000040303000400"), &mut issuer),
+        [0x90, 0]
+    );
+    assert_eq!(
+        card.transmit(&hex("00b0000084")),
+        hex(concat!(
+            "80402451434aea14e9addb5d8a4f71d84e46930752f96203872f49d3f150172b38f6",
+            "aa0fc7b610dd6f29b0251e14d785035935de1d81b8e6792ef86f112d97611ed1",
+            "8140a0f0e470a5623b9cf242158c31fc98cb4c54160bd298bf3e2b1aa0794b2b0919",
+            "4d40c34e8abe2d816fa7442aa4ba2b6c14b0b55f653e4565c287c57723858b2a9000",
+        ))
+    );
+    assert_eq!(card.transmit(&hex("00a4000c024f02")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00b0000001")), [2, 0x90, 0]);
+    assert_eq!(card.transmit(&select), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00a4000c026d35")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00a4000c024f01")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00b0000002")), [0xff, 0xff, 0x90, 0]);
+}
+
+#[test]
+fn aka_rejects_bad_autn_mac_or_checkcode_without_exporting_keys() {
+    // RFC 4187 §§6.3.1, 9.5 and 10.13. Requesting any identity instead
+    // of the permanent one changes the transcript but leaves AT_MAC valid.
+    let any_identity = "008800000c0101000c170500000d01000000";
+    let mut bad_mac = hex(AKA_CHALLENGE);
+    let last = bad_mac.len() - 2;
+    bad_mac[last] ^= 1;
+    let error = "0202000c170e0000160100009000";
+    for (identity, challenge, usim, expected) in [
+        (
+            AKA_IDENTITY,
+            hex(AKA_CHALLENGE),
+            Err(vesta_card::Sw(0x9862)),
+            "02020008170200009000",
+        ),
+        (AKA_IDENTITY, bad_mac, Ok(hex(AKA_USIM)), error),
+        (any_identity, hex(AKA_CHALLENGE), Ok(hex(AKA_USIM)), error),
+    ] {
+        let (mut card, _, mut issuer) = aka_card(AKA_REQUEST, usim);
+        assert_eq!(
+            card.transmit_with(&hex(identity), &mut issuer),
+            aka_identity_response()
+        );
+        assert_eq!(card.transmit_with(&challenge, &mut issuer), hex(expected));
+        assert_eq!((issuer.native, issuer.client), (1, 0));
+        assert_eq!(
+            card.transmit_with(&hex("00880000040302000400"), &mut issuer),
+            [0x62, 0]
+        );
+        assert_eq!(
+            card.transmit_with(&hex("00880000040402000400"), &mut issuer),
+            [0x98, 0x62]
+        );
+        assert_eq!(card.transmit(&hex("00b0000001")), [3, 0x90, 0]);
+        assert_eq!(card.transmit(&hex("00a4000c024f01")), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00b0000002")), [0xff, 0xff, 0x90, 0]);
+    }
+}
+
+#[test]
+fn malformed_aka_attributes_do_not_use_the_usim() {
+    // Start with a well-framed RAND, AUTN and MAC. Vary only optional
+    // attribute framing, which can be checked before advancing USIM state.
+    for fields in [
+        &[(134, 2)][..],       // invalid AT_CHECKCODE length
+        &[(135, 2)],           // invalid AT_RESULT_IND length
+        &[(129, 5)],           // AT_IV alone
+        &[(130, 5)],           // AT_ENCR_DATA alone
+        &[(129, 1), (130, 5)], // short IV
+        &[(129, 5), (130, 2)], // short block
+    ] {
+        let (mut card, _, mut issuer) = aka_card(AKA_REQUEST, Ok(hex(AKA_USIM)));
+        let mut request = hex(AKA_DIRECT_CHALLENGE);
+        let mut attributes = Vec::new();
+        for &(tag, words) in fields {
+            let end = attributes.len() + usize::from(words) * 4;
+            attributes.extend([tag, words]);
+            attributes.resize(end, 0);
+        }
+        let checkcode = request.len() - 1 - 20 - 4;
+        request.splice(checkcode..checkcode + 4, attributes);
+        let length = (request.len() - 6) as u8;
+        request[4] = length;
+        request[8] = length;
+        assert_eq!(
+            card.transmit_with(&request, &mut issuer),
+            hex("0203000c170e0000160100009000")
+        );
+        assert_eq!((issuer.native, issuer.client), (0, 0));
+    }
+}
+
+#[test]
+fn aka_accepts_a_complete_optional_gsm_key_in_the_usim_response() {
+    let mut response = hex(AKA_USIM);
+    response.push(8);
+    response.extend([0; 8]);
+    let truncated = response[..response.len() - 1].to_vec();
+    let (mut card, _, mut issuer) = aka_card(AKA_REQUEST, Ok(truncated));
+    let challenge = hex(AKA_DIRECT_CHALLENGE);
+    assert_eq!(card.transmit_with(&challenge, &mut issuer), [0x6a, 0x80]);
+    issuer.aka = Some((AKA_REQUEST, Ok(response)));
+    assert_eq!(
+        card.transmit_with(&challenge, &mut issuer),
+        hex(AKA_DIRECT_RESPONSE)
+    );
+}
+
+#[test]
+fn aka_synchronization_failure_allows_a_fresh_challenge() {
+    // RFC 4187 §§9.3, 9.6. Sequence failure precedes AT_MAC verification.
+    // Return exactly the 14 AUTS bytes supplied by the USIM.
+    let (mut card, _, mut issuer) = aka_card(
+        "10000102030405060708090a0b0c0d0e0f10101112131415161718191a1b1c1d1e1f",
+        Ok(hex("dc0e0102030405060708090a0b0c0d0e")),
+    );
+    let stale = hex(concat!(
+        "0088008144010200441701000001050000000102030405060708090a0b0c0d0e0f",
+        "02050000101112131415161718191a1b1c1d1e1f",
+        "0b0500000000000000000000000000000000000000",
+    ));
+    for _ in 0..2 {
+        assert_eq!(
+            card.transmit_with(&stale, &mut issuer),
+            hex("020200181704000004040102030405060708090a0b0c0d0e9000")
+        );
+    }
+    assert_eq!(
+        card.transmit_with(&hex("00880081040302000400"), &mut issuer),
+        [0x62, 0]
+    );
+    issuer.aka = Some((AKA_REQUEST, Ok(hex(AKA_USIM))));
+    // No AKA-Identity round took place, so the checkcode is empty.
+    assert_eq!(
+        card.transmit_with(&hex(AKA_DIRECT_CHALLENGE), &mut issuer),
+        hex(AKA_DIRECT_RESPONSE)
+    );
+    assert_eq!(
+        card.transmit_with(&hex("00880081040303000400"), &mut issuer),
+        [0x90, 0]
+    );
+    assert_eq!(card.transmit(&hex("00b0000001")), [2, 0x90, 0]);
+    assert_eq!((issuer.native, issuer.client), (2, 0));
+}
+
+#[test]
+fn restoring_the_previous_realm_does_not_revive_an_aka_session() {
+    let (mut card, _, mut issuer) = aka_card(AKA_REQUEST, Ok(hex(AKA_USIM)));
+    assert_eq!(
+        card.transmit_with(&hex(AKA_DIRECT_CHALLENGE), &mut issuer),
+        hex(AKA_DIRECT_RESPONSE)
+    );
+    assert_eq!(
+        card.transmit_with(&hex("00880081040303000400"), &mut issuer),
+        [0x90, 0]
+    );
+    assert_eq!(card.transmit(&hex("00a4080c047fff6fad")), [0x90, 0]);
+    assert_eq!(card.transmit(b"\x00\x20\x00\x0a\x0855555555"), [0x90, 0]);
+    // Neither command selects the ADF or uses EAP.
+    assert_eq!(card.transmit(&hex("00d600030103")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00d600030102")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00a4000c026d35")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00a4000c024f01")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00b0000002")), [0xff, 0xff, 0x90, 0]);
+    assert_eq!(card.transmit(&hex("00a4000c024f02")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00b0000001")), [0, 0x90, 0]);
+}
+
+fn select_ad_on_second_channel(card: &mut vesta_card::Card, mut select: Vec<u8>) {
+    assert_eq!(card.transmit(&hex("0070000001")), [1, 0x90, 0]);
+    select[0] = 1;
+    assert_eq!(card.transmit(&select), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("01a4000c026fad")), [0x90, 0]);
+    assert_eq!(card.transmit(b"\x01\x20\x00\x0a\x0855555555"), [0x90, 0]);
+    card.clear_modified_files();
+}
+
+#[test]
+fn changing_the_aka_realm_on_another_channel_discards_requests_and_responses() {
+    let (mut card, select, mut issuer) = aka_card(AKA_REQUEST, Ok(hex(AKA_USIM)));
+    select_ad_on_second_channel(&mut card, select);
+    // A complete request awaits its first response block. It has no client yet.
+    let request = hex("008980810753050100000501");
+    let first = hex("0089a08102");
+    assert_eq!(card.transmit(&request), [0x62, 0xf3]);
+    assert_eq!(card.transmit(&hex("01d600030103")), [0x90, 0]);
+    card.clear_modified_files();
+    assert_eq!(card.transmit_with(&first, &mut issuer), [0x69, 0x85]);
+
+    assert_eq!(card.transmit(&request), [0x62, 0xf3]);
+    let header = [0x53, 0x38, 0x62, 0xf1];
+    assert_eq!(card.transmit_with(&first, &mut issuer), header);
+    // Writing EF.UST does not change the client's method or identity.
+    assert_eq!(card.transmit(&hex("01a4000c026f38")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("01d600000100")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("0089608102")), header);
+    assert_eq!(card.transmit(&hex("01a4000c026fad")), [0x90, 0]);
+    card.clear_modified_files();
+    assert_eq!(card.transmit(&hex("01d600030102")), [0x90, 0]);
+    card.clear_modified_files();
+    for p1 in [0x60, 0x20] {
+        assert_eq!(card.transmit(&[0, 0x89, p1, 0x81, 2]), [0x69, 0x85]);
+    }
+}
+
+#[test]
+fn t1_get_response_drops_an_aka_identity_after_a_realm_change() {
+    let (mut card, select, mut issuer) = aka_card(AKA_REQUEST, Ok(hex(AKA_USIM)));
+    card.set_transport(vesta_card::ApduTransport::T1 {
+        ifsc: 32,
+        ifsd: 32,
+        nad: 0,
+    });
+    select_ad_on_second_channel(&mut card, select);
+    // Leave the whole identity pending on channel zero. An unrelated
+    // command on channel one must not interrupt a T=1 GET RESPONSE.
+    assert_eq!(
+        card.transmit_with(&hex("0088008105010000050105"), &mut issuer),
+        hex("02000038016133")
+    );
+    assert_eq!(card.transmit(&hex("01b0000301")), [2, 0x90, 0]);
+    assert_eq!(card.transmit(&hex("00c0000001")), [b'0', 0x61, 0x32]);
+    assert_eq!(card.transmit(&hex("01d600030103")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("01d600030102")), [0x90, 0]);
+    assert_eq!(card.transmit(&hex("00c0000001")), [0x69, 0x85]);
+}
+
+#[test]
+fn aka_session_is_bound_to_the_current_usim_identity() {
+    for completed in [false, true] {
+        let (mut card, _, mut issuer) = aka_card(AKA_REQUEST, Ok(hex(AKA_USIM)));
+        let success = hex("00880081040303000400");
+        assert_eq!(
+            card.transmit_with(&hex(AKA_DIRECT_CHALLENGE), &mut issuer),
+            hex(AKA_DIRECT_RESPONSE)
+        );
+        if completed {
+            assert_eq!(card.transmit_with(&success, &mut issuer), [0x90, 0]);
+            assert_eq!(card.transmit(&hex("00a4000c024f01")), [0x90, 0]);
+            assert_eq!(card.transmit(&hex("00b0000002")), [0x80, 64, 0x90, 0]);
+        }
+        // Select EF.AD by path without reactivating the application.
+        // Change the MNC length and thus the realm bound to this session.
+        assert_eq!(card.transmit(&hex("00a4080c047fff6fad")), [0x90, 0]);
+        assert_eq!(card.transmit(b"\x00\x20\x00\x0a\x0855555555"), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00d600030103")), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00a4000c026d35")), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00a4000c024f01")), [0x90, 0]);
+        assert_eq!(card.transmit(&hex("00b0000002")), [0xff, 0xff, 0x90, 0]);
+        assert_eq!(card.transmit_with(&success, &mut issuer), [0x62, 0]);
+        assert_eq!(
+            card.transmit_with(&hex("0088008105010000050100"), &mut issuer),
+            [
+                &hex("0200003801")[..],
+                b"0244070100000001@wlan.mnc070.mcc244.3gppnetwork.org",
+                &[0x90, 0]
+            ]
+            .concat()
+        );
     }
 }

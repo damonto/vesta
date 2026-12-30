@@ -694,6 +694,7 @@ impl Card {
             aid,
             ust.get(11).is_some_and(|b| b & 0x20 != 0),
         )?;
+        self.dispatch_toolkit_event(ToolkitEvent::TerminalApplications, Some((tag, payload)))?;
         Ok(Vec::new())
     }
 

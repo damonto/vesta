@@ -98,8 +98,7 @@ fn check_installations(manifest: &str, version: usize, count: usize) {
                     vesta_card::FIRST_ISDP_AID,
                     metadata,
                     &upp,
-                    &[],
-                    DeviceCapabilities::default(),
+                    DownloadTerminal::default(),
                 )
             })
             .unwrap()

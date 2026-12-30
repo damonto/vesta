@@ -13,13 +13,23 @@ pub(super) struct ImportContext<'a> {
 }
 
 impl InterfaceTable {
+    // Library code runs in the caller's namespace. An applet exporting
+    // a Shareable interface keeps its own imports on a context switch.
+    pub(super) fn requires_file_view_binding(&self) -> bool {
+        self.applet_family.is_empty() && self.file_view_class.is_some()
+    }
+
     /// Translate offsets in this CAP and its Import component to a consumer's class references.
     pub(super) fn bind_types(
         &self,
         package: u8,
         consumer: &Self,
         package_slot: impl Fn(&[u8]) -> Option<u8>,
-    ) -> Shared<crate::jcvm::LibraryClassRefs> {
+    ) -> Result<Shared<crate::jcvm::LibraryClassRefs>> {
+        if self.requires_file_view_binding() && consumer.file_view_class.is_none() {
+            return Err(Error::Unsupported);
+        }
+        let package_pair = |(from, to): (u16, u16)| (from.to_be_bytes()[0], to.to_be_bytes()[0]);
         let imports = self
             .library_type_imports
             .iter()
@@ -27,16 +37,21 @@ impl InterfaceTable {
             .chain(self.java_lang.zip(consumer.java_lang))
             .chain(self.framework.zip(consumer.framework))
             .chain(
+                self.file_view_class
+                    .zip(consumer.file_view_class)
+                    .map(package_pair),
+            )
+            .chain(
                 self.io_exception_class
                     .zip(consumer.io_exception_class)
-                    .map(|(from, to)| (from.to_be_bytes()[0], to.to_be_bytes()[0])),
+                    .map(package_pair),
             )
             .collect();
-        Shared::new(crate::jcvm::LibraryClassRefs {
+        Ok(Shared::new(crate::jcvm::LibraryClassRefs {
             tokens: self.library_class_tokens.clone(),
             package,
             imports,
-        })
+        }))
     }
 
     // TS 31.130 Annex B exports two constant-only interfaces, tokens 0 and 1.
@@ -56,6 +71,37 @@ impl InterfaceTable {
             }
             imports.sort_unstable_by_key(|iface| iface.id);
         }
+    }
+
+    /// ETSI TS 102 241 Annex B, SuspendMechanism 1.0. No Shareable parent.
+    pub(super) fn import_suspend_mechanism(
+        &mut self,
+        id: u16,
+        declarations: &mut Vec<ImportedInterface>,
+    ) {
+        use DescriptorType::Primitive as P;
+        let methods = alloc::vec![
+            alloc::vec![P(3), P(4), P(3), P(4), P(4)],
+            alloc::vec![P(3), P(4), P(1)],
+            alloc::vec![P(1)],
+        ];
+        self.parents.insert(id, Vec::new());
+        for (token, descriptor) in methods.iter().enumerate() {
+            let mut arguments = alloc::vec![MethodType::Short; descriptor.len()];
+            arguments[0] = MethodType::Interface(id);
+            self.methods.insert(
+                (id, token as u8),
+                MethodSignature {
+                    invocation: Invocation::Static,
+                    arguments: arguments.into(),
+                    result: (descriptor.last() == Some(&P(4))).then_some(MethodType::Short),
+                },
+            );
+        }
+        declarations.push(ImportedInterface {
+            id,
+            methods: Some(methods),
+        });
     }
 
     /// Java Card Classic service.exp 1.0. SecurityService and RemoteService
@@ -193,8 +239,8 @@ impl InterfaceTable {
                 for aid in provider.library_type_imports.values() {
                     assign_hidden(aid.as_ref(), &mut type_packages)?;
                 }
-                let binding =
-                    provider.bind_types(package, self, |aid| type_packages.get(aid).map(|p| p.0));
+                let binding = provider
+                    .bind_types(package, self, |aid| type_packages.get(aid).map(|p| p.0))?;
                 if is_static {
                     let token = token.ok_or(Error::Encoding)?;
                     let method = provider
@@ -259,7 +305,7 @@ impl InterfaceTable {
             }
             let bindings = exports.bind_types(package_token, self, |aid| {
                 type_packages.get(aid).map(|p| p.0)
-            });
+            })?;
             if exports.library_array_covariance {
                 for (&class, &component) in &exports.array_components {
                     let package = Some(class.to_be_bytes()[0]);
@@ -343,7 +389,7 @@ impl InterfaceTable {
         };
         for (&aid, &(package, exports)) in &type_packages {
             let binding =
-                exports.bind_types(package, self, |id| type_packages.get(id).map(|p| p.0));
+                exports.bind_types(package, self, |id| type_packages.get(id).map(|p| p.0))?;
             if context.indirect.is_some() {
                 for (&token, class) in exports.hidden_classes.iter().chain(&exports.class_exports) {
                     let id = u16::from_be_bytes([package, token]);

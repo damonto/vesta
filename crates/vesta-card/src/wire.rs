@@ -160,6 +160,13 @@ pub(super) fn take_value<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     Ok(value)
 }
 
+pub(super) fn take_lv<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let (&length, bytes) = input.split_first()?;
+    let (value, rest) = bytes.split_at_checked(usize::from(length))?;
+    *input = rest;
+    Some(value)
+}
+
 pub(super) fn take_length(input: &mut &[u8]) -> Result<usize> {
     let (lead, rest) = input.split_first().ok_or(DATA)?;
     let (len, value) = match *lead {

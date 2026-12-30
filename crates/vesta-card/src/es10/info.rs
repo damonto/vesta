@@ -58,6 +58,7 @@ impl Card {
         self.uicc_capabilities
     }
 
+    /// Clearing javacard(14) also omits ts102241Version from EUICCInfo2.
     pub fn set_uicc_capabilities(&mut self, bits: [u8; 4]) -> Result<()> {
         // Bit 9 is RFU. Bits 30 and 31 are eaka and iotminimal in TCA 3.3.1.
         if bits[1] & 0x40 != 0 {
@@ -130,6 +131,10 @@ impl Card {
             });
             value[1..1 + count].copy_from_slice(&bits[..count]);
             write_tlv(&mut data, 0x85, &value[..1 + count]);
+            // SGP.22 v2.5 §5.7.8 and v3.1 §4.3 define [6] as ts102241Version.
+            if bits[1] & JAVACARD_CAPABILITY != 0 {
+                write_tlv(&mut data, 0x86, &vesta_profile::TS_102_241_VERSION);
+            }
             write_tlv(&mut data, 0x87, &[2, 3, 0]);
             if crate::RSP_V3 {
                 write_tlv(&mut data, 0x88, capabilities);
@@ -236,6 +241,30 @@ mod tests {
         let original = card.info2().unwrap();
         assert_eq!(card.set_certification_data("invalid", ""), Err(Sw::DATA));
         assert_eq!(card.info2().unwrap(), original);
+    }
+
+    #[test]
+    fn uicc_api_version_follows_java_card_support_only_in_info2() {
+        let mut card = Card::new(crate::Eid::EXAMPLE);
+        card.signing_ids.push([1; 20]);
+        assert_ne!(card.uicc_capabilities()[1] & 0x02, 0);
+        for (bits, supported) in [
+            ([0; 4], false),
+            ([0, 0x02, 0, 0], true),
+            ([0, 0x04, 0, 0], false),
+        ] {
+            card.set_uicc_capabilities(bits).unwrap();
+            for full in [false, true] {
+                let encoded = card.info(full).unwrap();
+                let entries = fields(&encoded);
+                let mut versions = entries.iter().filter(|(tag, _)| *tag == 0x86);
+                assert_eq!(
+                    versions.next().map(|(_, value)| *value),
+                    (full && supported).then_some([17, 0, 0].as_slice())
+                );
+                assert!(versions.next().is_none());
+            }
+        }
     }
 
     #[test]

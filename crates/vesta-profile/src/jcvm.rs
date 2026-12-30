@@ -45,6 +45,8 @@ mod shareable;
 pub(super) mod signature;
 pub(super) mod string;
 pub(super) mod suci;
+mod suspend;
+pub(crate) use suspend::Callback as SuspensionCallback;
 mod t0;
 mod terminal_profile;
 pub(super) use t0::T0Continuation;
@@ -224,6 +226,7 @@ enum Op {
     UiccVolatileArray,
     PrioritizedHandlerAvailable,
     TerminalProfile(terminal_profile::Method),
+    SuspendUtil(suspend::Method),
     Handler(handler::Call),
     Registry(u16, registry::Method),
     SuciRegistry {
@@ -511,6 +514,8 @@ enum ExceptionClass {
     Geo,
     SimView,
     UiccAccess,
+    UiccSystem,
+    Suspend,
     UiccAdmin,
     Toolkit,
     String,
@@ -578,6 +583,8 @@ impl ExceptionClass {
             Self::Geo => MethodType::GeoException,
             Self::SimView => MethodType::SimViewException,
             Self::UiccAccess => MethodType::UiccException,
+            Self::UiccSystem => MethodType::UiccSystemException,
+            Self::Suspend => MethodType::SuspendException,
             Self::UiccAdmin => MethodType::AdminException,
             Self::Toolkit => MethodType::ToolkitException,
             Self::DateTime => MethodType::DateTimeException,
@@ -607,6 +614,7 @@ impl ExceptionClass {
 enum Value {
     GeoInfo,
     EnvelopeHandler,
+    TerminalCapabilityHandler,
     UsatEnvelopeHandler,
     EnvelopeResponseHandler,
     ProactiveHandler,
@@ -852,6 +860,8 @@ pub(super) enum MethodType {
     GeoException,
     SimViewException,
     UiccException,
+    UiccSystemException,
+    SuspendException,
     AdminException,
     ToolkitException,
     DateTimeException,
@@ -897,6 +907,8 @@ impl MethodType {
             | Self::GeoException
             | Self::SimViewException
             | Self::UiccException
+            | Self::UiccSystemException
+            | Self::SuspendException
             | Self::AdminException
             | Self::ToolkitException
             | Self::DateTimeException
@@ -963,6 +975,8 @@ impl MethodType {
             | Self::GeoException
             | Self::SimViewException
             | Self::UiccException
+            | Self::UiccSystemException
+            | Self::SuspendException
             | Self::AdminException
             | Self::ToolkitException
             | Self::DateTimeException
@@ -1103,6 +1117,7 @@ pub(super) struct Imports<'a> {
     pub sim_toolkit: Option<u8>,
     pub usat: Option<u8>,
     pub uicc_system: Option<u8>,
+    pub suspend_resume: Option<u8>,
     pub apdu_util: Option<u8>,
     pub array_logic: Option<u8>,
     pub intx: Option<u8>,
@@ -1180,6 +1195,8 @@ impl Imports<'_> {
             (p, 2) if Some(p) == self.sim_access => Ok(MethodType::SimViewException),
             (p, 2) if Some(p) == self.uicc_access => Ok(MethodType::UiccException),
             (p, 0) if Some(p) == self.uicc_admin => Ok(MethodType::Interface(class)),
+            (p, 2) if Some(p) == self.suspend_resume => Ok(MethodType::SuspendException),
+            (p, 4) if Some(p) == self.uicc_system => Ok(MethodType::UiccSystemException),
             (p, 1) if Some(p) == self.uicc_admin => Ok(MethodType::AdminException),
             (p, 7) if Some(p) == self.sim_toolkit => Ok(MethodType::ToolkitException),
             (p, 1 | 2 | 4..=6 | 8..=10) if Some(p) == self.sim_toolkit => {
@@ -1279,6 +1296,7 @@ pub(super) struct AppletEnvironment<'a> {
     /// Direct callback while another package is selected on the originating channel.
     pub outside_selected_context: bool,
     pub terminal_profile: &'a [u8],
+    pub terminal_capability: Option<&'a [u8]>,
     pub location_pending: bool,
     pub menu: Option<&'a crate::toolkit_menu::Menu>,
     pub watches: Option<&'a crate::toolkit_files::Watches>,
@@ -1288,6 +1306,7 @@ pub(super) struct AppletEnvironment<'a> {
     pub bip: Option<&'a crate::BipChannels>,
     pub poll_request: Option<&'a core::cell::Cell<i16>>,
     pub poll_interval: Option<u16>,
+    pub poll_limit: Option<u16>,
     pub clock: Option<crate::CardClock>,
     pub entropy: Option<crate::EntropySource>,
     pub interfaces: Option<&'a InterfaceTable>,
@@ -1401,6 +1420,7 @@ pub(super) struct ToolkitCallback<'a> {
 struct Execution<'a> {
     geo_info: Option<crate::geolocation::LocationReport<'a>>,
     envelope: Option<&'a handler::Envelope<'a>>,
+    capability_cursor: core::cell::Cell<i16>,
     response: handler::Response,
     proactive: handler::Proactive,
     peer_transaction: Option<shareable::TransactionAction>,
@@ -1601,6 +1621,7 @@ pub(super) struct ToolkitContinuation {
     // Innermost frame first. A second send may suspend inside any resumed frame.
     frames: Vec<SuspendedFrame>,
     envelope: Option<SavedEnvelope>,
+    capability_cursor: i16,
     proactive: handler::Proactive,
     reasons: [u16; ExceptionClass::REASON_SLOTS],
     remaining: u32,

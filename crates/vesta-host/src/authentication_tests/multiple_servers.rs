@@ -31,11 +31,15 @@ fn legacy_server_receives_the_same_info2_as_the_lpa() {
     assert_eq!(host.transmit(&select), [0x90, 0]);
     let response = host.transmit(&[0x80, 0xe2, 0x91, 0, 3, 0xbf, 0x22, 0, 0]);
     let info2 = response.strip_suffix(&[0x90, 0]).unwrap();
+    let mut fields = der::single(info2, 0xbf22).unwrap();
+    for tag in [0x81, 0x82, 0x83, 0x84, 0x85] {
+        next(&mut fields, tag).unwrap();
+    }
+    assert_eq!(next(&mut fields, 0x86).unwrap().value, [17, 0, 0]);
+    for tag in [0x87, 0x88, 0xa9, 0xaa] {
+        next(&mut fields, tag).unwrap();
+    }
     if !vesta_card::RSP_V3 {
-        let mut fields = der::single(info2, 0xbf22).unwrap();
-        for tag in [0x81, 0x82, 0x83, 0x84, 0x85, 0x87, 0x88, 0xa9, 0xaa] {
-            next(&mut fields, tag).unwrap();
-        }
         if fields.first() == Some(&0x99) {
             next(&mut fields, 0x99).unwrap();
         }

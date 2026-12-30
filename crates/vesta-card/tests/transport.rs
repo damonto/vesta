@@ -380,6 +380,7 @@ fn signed_info2_matches_the_apdu_response_and_field_test_identity() {
     let info2 = card.info2().unwrap();
     let response = card.transmit(&[0x80, 0xe2, 0x91, 0, 3, 0xbf, 0x22, 0, 0]);
     assert_eq!(&response[..response.len() - 2], info2);
+    assert!(info2.windows(5).any(|field| field == [0x86, 3, 0x11, 0, 0]));
     assert_eq!(&response[response.len() - 2..], [0x90, 0]);
     assert!(info2.windows(5).any(|field| field == [4, 3, 255, 255, 255]));
     let info1 = card.transmit(&[0x80, 0xe2, 0x91, 0, 3, 0xbf, 0x20, 0, 0]);
@@ -536,12 +537,12 @@ fn download_backend_observes_terminal_capabilities_at_segment_completion() {
         fn exchange_download(
             &mut self,
             segment: &[u8],
-            profile: &[u8],
+            terminal: vesta_card::DownloadTerminal<'_>,
             _: u32,
-            _: u8,
         ) -> Result<Vec<u8>, Sw> {
             assert_eq!(segment, [0x86, 1, 0x42]);
-            Ok(profile.to_vec())
+            assert_eq!(terminal.lpa_capabilities, 7);
+            Ok([terminal.profile, terminal.capability.unwrap()].concat())
         }
     }
 
@@ -567,15 +568,22 @@ fn download_backend_observes_terminal_capabilities_at_segment_completion() {
     assert_eq!(card.transmit_with(&first, &mut backend), [0x90, 0]);
     assert_eq!(card.transmit(&[0x80, 0x10, 0, 0, 2, 0x23, 0xa7]), [0x90, 0]);
     assert_eq!(
+        card.transmit(&[0x80, 0xaa, 0, 0, 4, 0xa9, 2, 0x81, 0]),
+        [0x90, 0]
+    );
+    assert_eq!(
         card.transmit_with(&last, &mut backend),
-        [0x23, 0xa7, 0x90, 0]
+        [0x23, 0xa7, 0x81, 0, 0x90, 0]
     );
     card.power_on();
     negotiate_lpa(&mut card, 7);
     assert_eq!(card.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
     assert_eq!(card.transmit(&select_isdr(1)), [0x90, 0]);
     assert_eq!(card.transmit_with(&first, &mut backend), [0x90, 0]);
-    assert_eq!(card.transmit_with(&last, &mut backend), [0x90, 0]);
+    assert_eq!(
+        card.transmit_with(&last, &mut backend),
+        [0x83, 1, 7, 0x90, 0]
+    );
 }
 
 #[test]

@@ -25,8 +25,9 @@ ORACLE_EXPORTS = {
     "javacard.security": "713fe697d4956efeb479120cf035f4cc3495f71a7852414df28e69cbba34d314",
     "javacardx.crypto": "ccdae960411a89259a2ee0bf3f34d75ec8df70a3dd29b33ec7dfc5a6e4954de7",
 }
+UICC = {"uicc.access", "uicc.system", "uicc.toolkit"}
 ETSI = {
-    "etsi-ts-102241-v9.2.0-annexes.zip": {"uicc.access", "uicc.system", "uicc.toolkit"},
+    "etsi-ts-102241-v17.0.0-annexes.zip": UICC,
     "etsi-ts-131130-v9.4.0-annexes.zip": {"uicc.usim.access", "uicc.usim.toolkit"},
 }
 GP = "org.globalplatform"
@@ -137,14 +138,16 @@ def export_methods(data, package):
 def javadoc(archive, directory, packages):
     classes = {}
     for name in archive.namelist():
-        _, marker, path = name.partition(directory)
-        if not marker or not path.endswith(".html"):
+        path = name.partition(directory)[2] if directory else name
+        if not path.endswith(".html"):
             continue
         parent, _, cls = path[:-5].rpartition("/")
         package = parent.replace("/", ".")
         if package in packages and cls[:1].isupper():
             html = archive.read(name).decode("latin1")
-            anchors = re.findall(r'<a\s+name="([^"]+\([^"]*\))"', html, re.I)
+            anchors = re.findall(r'<a\s+(?:name|id)="([^"]+\([^"]*\))"', html, re.I)
+            # Modern Javadoc uses <init> and omits spaces after commas.
+            anchors = [re.sub(r",\s*", ", ", s.replace("&lt;init&gt;", cls)) for s in anchors]
             if len(anchors) != len(set(anchors)):
                 raise ValueError(f"duplicate method anchor in {name}")
             classes[package, cls] = set(anchors)
@@ -154,6 +157,15 @@ def javadoc(archive, directory, packages):
 def annex(archive, suffix):
     member, = [name for name in archive.namelist() if name.endswith(suffix)]
     return ZipFile(BytesIO(archive.read(member)))
+
+
+def etsi_exports(outer, packages):
+    with annex(outer, "Export_Files.zip") as archive:
+        for package in packages:
+            path = Path(*package.split("."))
+            suffix = f"/{path.as_posix()}/javacard/{path.name}.exp"
+            name, = [n for n in archive.namelist() if ("/" + n).endswith(suffix)]
+            yield package, export_methods(archive.read(name), package)
 
 
 def inventory(sdk):
@@ -169,13 +181,14 @@ def inventory(sdk):
     for filename, packages in ETSI.items():
         with ZipFile(REFS / filename) as outer:
             with annex(outer, "HTML.zip") as html:
-                classes.update(javadoc(html, "/javadoc/", packages))
-            with annex(outer, "Export_Files.zip") as archive:
-                for package in packages:
-                    path = Path(*package.split("."))
-                    suffix = f"/{path.as_posix()}/javacard/{path.name}.exp"
-                    name, = [n for n in archive.namelist() if n.endswith(suffix)]
-                    exports[package] = export_methods(archive.read(name), package)
+                directory = "/javadoc/" if any("/javadoc/" in n for n in html.namelist()) else ""
+                classes.update(javadoc(html, directory, packages))
+            exports.update(etsi_exports(outer, packages))
+    with ZipFile(REFS / "etsi-ts-102241-v9.2.0-annexes.zip") as earlier:
+        for package, methods in etsi_exports(earlier, UICC):
+            changed = methods.items() - exports[package].items()
+            if changed:
+                raise ValueError(f"Release 9 call mappings changed in {package}: {sorted(changed)}")
     jar = REFS / "gpapi-globalplatform-1.6.jar"
     with ZipFile(jar) as archive:
         exports[GP] = export_methods(archive.read("org/globalplatform/javacard/globalplatform.exp"), GP)

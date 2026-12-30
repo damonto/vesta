@@ -984,7 +984,7 @@ impl Method {
                 let change = if self == Self::Create {
                     let fcp = super::handler::contents(
                         *arg,
-                        interfaces.toolkit_package,
+                        &cx.environment,
                         cx.objects,
                         cx.arrays,
                         cx.envelope,
@@ -1021,7 +1021,7 @@ impl Method {
             (Self::Resize, [handler]) => {
                 let raw = super::handler::contents(
                     *handler,
-                    interfaces.toolkit_package,
+                    &cx.environment,
                     cx.objects,
                     cx.arrays,
                     cx.envelope,

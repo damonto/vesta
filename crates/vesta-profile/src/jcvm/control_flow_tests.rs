@@ -3053,3 +3053,171 @@ fn external_cipher_factories_use_reset_memory_and_validate_arguments() {
     }
     assert_eq!((cx.objects.len(), cx.arrays.len()), (2, 2));
 }
+
+#[test]
+fn library_file_view_keeps_its_owner_and_relocates_the_interface() {
+    const PROVIDER: u16 = 0x8200;
+    const VIEW: u16 = 0x8400;
+    let ty = FieldType::Interface(VIEW);
+    let image = LibraryFields::new(
+        b"library",
+        vec![(0, FieldType::Interface(PROVIDER))],
+        vec![0],
+    );
+    let signature = MethodSignature {
+        invocation: Invocation::Static,
+        arguments: [MethodType::Interface(PROVIDER)].into(),
+        result: None,
+    };
+    // Store the argument in the library, reload it and call FileView.select(short).
+    let link = |count, token| {
+        ScalarMethod::link_program(
+            &signature,
+            LibraryMethodBody {
+                code: &[
+                    2, 0x10, 0x18, 0x7f, 0, 0, 0x7b, 0, 0, 3, 0x8e, count, 0, 1, token, 0x7a,
+                ],
+                ..Default::default()
+            },
+            false,
+            &[[5, 0, 0, 0], [1, 0x82, 0, 0]],
+            &[],
+            LibraryFieldLayout {
+                java_lang: 0x80,
+                framework: Some(0x81),
+                uicc_access: Some(0x82),
+                statics: Some(&image),
+                ..Default::default()
+            },
+            |_, _| Ok(()),
+        )
+    };
+    assert!(matches!(link(1, 1), Err(Error::Encoding)));
+    assert!(matches!(link(2, 12), Err(Error::Unsupported)));
+    let method = ScalarMethod {
+        descriptor: vec![],
+        signature: signature.clone(),
+        programs: [link(2, 1).unwrap()].into(),
+        entry: 0,
+        class_refs: Some(Shared::new(LibraryClassRefs {
+            imports: [(0x82, 0x84)].into(),
+            ..Default::default()
+        })),
+    };
+    let mut program = process(&[0x7a]).unwrap();
+    program.interfaces = Shared::new(InterfaceTable {
+        file_view_class: Some(VIEW),
+        implementations: [((Some(VIEW), VIEW), vec![])].into(),
+        package_natives: [VIEW].into(),
+        object_fields: vec![0],
+        ..Default::default()
+    });
+    let table = &program.interfaces;
+    let schemas = [(VIEW, vec![FieldType::ByteArray])].into();
+    let heap = core::cell::RefCell::new(package_arrays::PackageArrays::default());
+    let aids = [b"owner".to_vec(), b"other".to_vec()];
+    let statics = [0.into()];
+    let dirty = false.into();
+    let env = AppletEnvironment {
+        aids: &aids,
+        interfaces: Some(table),
+        object_schemas: Some(&schemas),
+        package_arrays: Some(&heap),
+        statics: &statics,
+        ..Default::default()
+    };
+    let fields = InstanceFields {
+        slots: &[],
+        engines: &mut vec![],
+        pins: &mut vec![],
+        arrays: &mut vec![HeapArray {
+            bytes: vec![0; 12],
+            ..Default::default()
+        }],
+        objects: &mut vec![HeapObject {
+            class: Some(VIEW),
+            fields: vec![1.into()],
+            ..Default::default()
+        }],
+    };
+    let mut cx = program.instance_execution(fields, &dirty, env, &mut [], 0);
+    let view = Value::Object(0);
+    cx.begin_transaction();
+    cx.static_field(table, 0, ty, Some(view)).unwrap();
+    assert_eq!(cx.invoke_library(&method, &[view]), Ok(None));
+    // The relocated call reached the platform. There is no MF access grant.
+    assert_eq!(cx.raised.take(), Some(ExceptionClass::UiccAccess));
+    assert_eq!(
+        library_fields::access(&mut cx, &image, 0, None),
+        Ok(Some(view))
+    );
+    cx.abort_transaction().unwrap();
+    assert!(!heap.borrow().has_roots());
+    assert_eq!(image.modified_fields(), Some(vec![0, 0]));
+    assert_eq!(statics[0].get(), 0);
+    assert_eq!(cx.objects[0].fields[0].get(), 1);
+    cx.static_field(table, 0, ty, Some(view)).unwrap();
+    library_fields::access(&mut cx, &image, 0, Some(view)).unwrap();
+    let encoded = image.modified_fields().unwrap();
+    assert!(heap
+        .borrow()
+        .validate_object_views(cx.objects, b"other", table)
+        .is_err());
+    assert!(heap
+        .borrow()
+        .validate_object_views(cx.objects, b"owner", table)
+        .is_ok());
+    assert!(cx.arrays[0].package_id.is_none());
+    assert!(heap.borrow().objects.0[&1].fields.is_empty());
+    let restored = LibraryFields::new(b"library", image.fields.clone(), vec![0]);
+    restored
+        .restore(&encoded, |aid, id, _| {
+            heap.borrow().root_identity(aid, id, ty, table)
+        })
+        .unwrap();
+    assert_eq!(
+        library_fields::access(&mut cx, &restored, 0, None),
+        Ok(Some(view))
+    );
+    assert!(restored
+        .restore(&encoded, |aid, id, _| heap.borrow().root_identity(
+            aid,
+            id,
+            FieldType::Interface(PROVIDER),
+            table
+        ))
+        .is_err());
+    let fields = InstanceFields {
+        slots: &[],
+        engines: &mut vec![],
+        pins: &mut vec![],
+        arrays: &mut vec![],
+        objects: &mut vec![],
+    };
+    let mut sibling = program.instance_execution(
+        fields,
+        &dirty,
+        AppletEnvironment { current: 1, ..env },
+        &mut [],
+        0,
+    );
+    let foreign = sibling.static_field(table, 0, ty, None).unwrap().unwrap();
+    assert!(matches!(foreign, Value::ForeignObject(_)));
+    assert_eq!(
+        library_fields::access(&mut sibling, &restored, 0, None),
+        Ok(Some(foreign))
+    );
+    sibling.invoke_library(&method, &[foreign]).unwrap();
+    assert_eq!(sibling.raised, Some(ExceptionClass::Security));
+    assert!(sibling.objects.is_empty());
+    drop(sibling);
+    drop(restored);
+    cx.library_references.clear();
+    cx.static_field(table, 0, ty, Some(Value::Null)).unwrap();
+    cx.collect_package(&mut heap.borrow_mut());
+    assert!(heap.borrow().has_roots());
+    library_fields::access(&mut cx, &image, 0, Some(Value::Null)).unwrap();
+    cx.collect_package(&mut heap.borrow_mut());
+    assert!(!heap.borrow().has_roots());
+    assert!(cx.objects[0].package_id.is_none());
+}

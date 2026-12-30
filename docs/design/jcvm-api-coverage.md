@@ -1,8 +1,8 @@
 # Java Card API coverage
 
-Of the 486 constructors and methods in scope, 357 have a direct call in at least one of the 401 DER fixtures scanned. Each linked fixture identifies a CAP load block containing the call. For runtime behavior and expected results, inspect the corresponding APDU or Rust test. [Applet fixtures](../../crates/vesta-testkit/fixtures/javacard) · [Profile runtime fixtures](../../crates/vesta-profile/tests/fixtures)
+Of the 489 constructors and methods in scope, 360 have a direct call in at least one of the 403 DER fixtures scanned. Each linked fixture identifies a CAP load block containing the call. For runtime behavior and expected results, inspect the corresponding APDU or Rust test. [Applet fixtures](../../crates/vesta-testkit/fixtures/javacard) · [Profile runtime fixtures](../../crates/vesta-profile/tests/fixtures)
 
-The inventory covers the eleven packages in SGP.22 v3.1 §2.4.11.1 Table 2. It counts each overload at its declaring class using the Oracle Classic 3.0.5 Javadoc, ETSI Release 9 annexes and public and protected GlobalPlatform 1.6 API. Constants, class initialization and the optional NFC packages in Table 3 fall outside its scope.
+The inventory covers the eleven packages in SGP.22 v3.1 §2.4.11.1 Table 2. It counts each overload at its declaring class using the Oracle Classic 3.0.5 Javadoc, ETSI TS 102 241 v17.0.0 and TS 131 130 v9.4.0 annexes and public and protected GlobalPlatform 1.6 API. Constants, class initialization and the optional NFC packages in Table 3 fall outside its scope.
 
 | Package | Classes and interfaces | Declared methods and constructors | Direct calls witnessed |
 | --- | ---: | ---: | ---: |
@@ -12,14 +12,16 @@ The inventory covers the eleven packages in SGP.22 v3.1 §2.4.11.1 Table 2. It c
 | javacard.security | 34 | 165 | 73 |
 | javacardx.crypto | 4 | 30 | 17 |
 | uicc.access | 4 | 17 | 17 |
-| uicc.system | 2 | 3 | 3 |
+| uicc.system | 5 | 6 | 6 |
 | uicc.toolkit | 18 | 81 | 80 |
 | uicc.usim.access | 2 | 0 | 0 |
 | uicc.usim.toolkit | 4 | 7 | 7 |
 | org.globalplatform | 12 | 48 | 29 |
-| **Total** | **116** | **486** | **357** |
+| **Total** | **119** | **489** | **360** |
 
 ## Export versions and reproduction
+
+The checker compares the TS 102 241 v9.2.0 and v17.0.0 exports for `uicc.access`, `uicc.system` and `uicc.toolkit`. Each earlier method must retain its CAP call mapping. The [import tests](../../crates/vesta-profile/src/cap/tests.rs) check the supported major and minor versions independently.
 
 The archived TS 31.130 V9.4.0 export declares `uicc.usim.toolkit` 1.7. SGP.22 Table 2 names version 1.8. The 1.7 and 1.11 exports share the package AID and the signatures and token assignments of all 26 exported methods. The linker regression exercises a 1.8 import. The exact 1.8 binary export still needs independent verification. The USIM access export in the Release 9 annex is 1.3, above the Table 2 minimum of 1.0.
 
@@ -420,6 +422,10 @@ The checker verifies declarations, links and summary counts. “No direct call�
 | --- | --- | --- |
 | HandlerBuilder | `buildTLVHandler(byte, short)` | [handler.der](../../crates/vesta-testkit/fixtures/javacard/handler.der) |
 | HandlerBuilder | `buildTLVHandler(byte, short, byte[], short, short)` | [handler.der](../../crates/vesta-testkit/fixtures/javacard/handler.der) |
+| ServiceConstants | No declared methods or constructors | — |
+| TerminalCapabilityHandler | `getTheHandler()` | [terminal-capability.der](../../crates/vesta-testkit/fixtures/javacard/terminal-capability.der) |
+| UICCSystemException | `UICCSystemException(short)` | [terminal-capability.der](../../crates/vesta-testkit/fixtures/javacard/terminal-capability.der) |
+| UICCSystemException | `throwIt(short)` | [terminal-capability.der](../../crates/vesta-testkit/fixtures/javacard/terminal-capability.der) |
 | UICCPlatform | `getTheVolatileByteArray()` | [uicc-system.der](../../crates/vesta-testkit/fixtures/javacard/uicc-system.der) |
 
 ## uicc.toolkit

@@ -124,6 +124,7 @@ impl Program {
     ) -> Execution<'a> {
         Execution {
             envelope: None,
+            capability_cursor: core::cell::Cell::new(-1),
             response: handler::Response::default(),
             proactive: Default::default(),
             peer_transaction: None,
@@ -250,12 +251,30 @@ impl Program {
         }
         cx.processing_toolkit = true;
         cx.envelope = envelope.as_ref();
+        if event == registry::ToolkitEvent::PollIntervalNegotiation {
+            let tenths = envelope
+                .as_ref()
+                .and_then(handler::Envelope::poll_duration_tenths)
+                .ok_or(0x6a80u16)?;
+            // TS 102 241 §§6.2, 6.7.1.4. Only untriggered applets retain
+            // their previous maximum. A registered participant adopts the
+            // proposal unless it asks for a shorter interval in this callback.
+            cx.environment.poll_limit = Some((tenths / 10) as u16);
+            if let Some(request) = cx.environment.poll_request.filter(|r| r.get() != 0) {
+                let seconds = tenths.div_ceil(10) as i16;
+                if request.replace(seconds) != seconds {
+                    dirty.set(true);
+                }
+            }
+        }
         file_view::clear_toolkit_context(&mut cx);
         cx.proactive.available = proactive_available
             && !cx.environment.terminal_profile.is_empty()
             && !matches!(
                 event,
-                registry::ToolkitEvent::FirstCommandAfterAtr
+                registry::ToolkitEvent::TerminalCapability
+                    | registry::ToolkitEvent::PollIntervalNegotiation
+                    | registry::ToolkitEvent::FirstCommandAfterAtr
                     | registry::ToolkitEvent::FirstCommandAfterGsmSelect
                     | registry::ToolkitEvent::ApplicationDeselect
             );
@@ -331,6 +350,7 @@ impl Program {
             .map(|report| report.report())
             .transpose()
             .map_err(|_| FAULT)?;
+        cx.capability_cursor.set(saved.capability_cursor);
         cx.proactive = saved.proactive;
         cx.reasons = saved.reasons;
         cx.remaining = saved.remaining;
@@ -489,6 +509,7 @@ impl Program {
         let dirty = core::cell::Cell::new(false);
         let mut cx = Execution {
             envelope: None,
+            capability_cursor: core::cell::Cell::new(-1),
             response: handler::Response::default(),
             proactive: Default::default(),
             peer_transaction: None,

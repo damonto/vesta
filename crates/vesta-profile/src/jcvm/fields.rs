@@ -15,8 +15,7 @@ impl Execution<'_> {
         }
         // Native roots are private instance fields of a single-instance
         // package. Use the same encoding, access checks and undo journal.
-        if matches!(ty, FieldType::Interface(_) | FieldType::This) {
-            let root = *table.native_static_roots.get(&index).ok_or(FAULT)?;
+        if let Some(&root) = table.native_static_roots.get(&index) {
             return self.instance_field(Value::This, root, ty, value);
         }
         let old = field.get();
@@ -24,7 +23,7 @@ impl Execution<'_> {
             if !ty.reference() {
                 return Ok(Some(Value::Short(old)));
             }
-            if old != 0 && matches!(ty, FieldType::Helper(_)) {
+            if old != 0 && matches!(ty, FieldType::Helper(_) | FieldType::Interface(_)) {
                 return self.import_object(package_graph::object_id(old).ok_or(FAULT)?);
             }
             if let Some(kind) = ty.array_kind().filter(|_| old < 0) {
@@ -37,10 +36,16 @@ impl Execution<'_> {
             return Ok(None);
         }
         let word = match (ty, value) {
-            (FieldType::Helper(_), Value::Null) => 0,
-            (FieldType::Helper(class), Value::Object(local))
-                if self.accepts(MethodType::Helper(class), value) =>
-            {
+            (FieldType::Helper(_) | FieldType::Interface(_), Value::Null) => 0,
+            (FieldType::Helper(_) | FieldType::Interface(_), Value::Object(local)) => {
+                let expected = match ty {
+                    FieldType::Helper(id) => MethodType::Helper(id),
+                    FieldType::Interface(id) => MethodType::Interface(id),
+                    _ => return Err(FAULT),
+                };
+                if !self.accepts(expected, value) {
+                    return Err(FAULT);
+                }
                 // Static fields hold package handles, never local heap indices.
                 if let Some(&id) = self.objects.get(local).ok_or(FAULT)?.package_id.as_deref() {
                     package_graph::handle(id)
@@ -53,7 +58,7 @@ impl Execution<'_> {
                     package_graph::handle(id)
                 }
             }
-            (FieldType::Helper(_), _) => return Err(FAULT),
+            (FieldType::Helper(_) | FieldType::Interface(_), _) => return Err(FAULT),
             (_, Value::Array(local, actual)) if ty.array_kind().is_some() => {
                 let array = self.arrays.get(local).ok_or(FAULT)?;
                 if actual != array.kind || !array.matches_package_field(ty, table) {

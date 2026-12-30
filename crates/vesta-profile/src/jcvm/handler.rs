@@ -17,6 +17,7 @@ const BAD_PARAMETER: u16 = 14;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Method {
     Envelope,
+    TerminalCapability,
     UsatEnvelope,
     TpUdlOffset,
     UserDataLength,
@@ -101,7 +102,7 @@ pub(super) fn is_native(class: Option<u16>, package: Option<u8>) -> bool {
 /// The handler's list excludes the optional outer BER tag and unused capacity.
 pub(super) fn contents<'a>(
     value: Value,
-    package: Option<u8>,
+    environment: &super::AppletEnvironment<'a>,
     objects: &[HeapObject],
     arrays: &'a [HeapArray],
     envelope: Option<&Envelope<'a>>,
@@ -109,6 +110,11 @@ pub(super) fn contents<'a>(
     proactive: &'a Proactive,
 ) -> core::result::Result<&'a [u8], util::UtilError> {
     let index = match value {
+        Value::TerminalCapabilityHandler => {
+            return environment
+                .terminal_capability
+                .ok_or(util::UtilError::InvalidArguments)
+        }
         Value::EnvelopeHandler | Value::UsatEnvelopeHandler => {
             return envelope
                 .map(|e| e.list)
@@ -125,7 +131,12 @@ pub(super) fn contents<'a>(
     };
     let object = objects
         .get(index)
-        .filter(|o| is_native(o.class, package))
+        .filter(|o| {
+            is_native(
+                o.class,
+                environment.interfaces.and_then(|i| i.toolkit_package),
+            )
+        })
         .ok_or(util::UtilError::InvalidArguments)?;
     let [array, length, _, _] = object.fields.as_slice() else {
         return Err(util::UtilError::InvalidArguments);
@@ -147,6 +158,11 @@ pub(super) struct Envelope<'a> {
     pub(super) usat_selected: Cell<i16>,
 }
 impl<'a> Envelope<'a> {
+    pub(super) fn poll_duration_tenths(&self) -> Option<u32> {
+        let (_, duration) = find(self.list, 4, 1).ok()??;
+        crate::apdu::poll_duration_tenths(&self.list[duration.value])
+    }
+
     pub(super) fn new(tag: u8, list: &'a [u8], formatted: bool) -> Self {
         Self {
             formatted,
@@ -212,6 +228,7 @@ impl Response {
 
 #[derive(Clone, Copy)]
 enum View<'e> {
+    TerminalCapability,
     Applet { object: usize, array: usize },
     Envelope(&'e Envelope<'e>, &'e Cell<i16>),
     Response,
@@ -228,6 +245,7 @@ impl<'e> View<'e> {
             Self::Applet { object, array } => {
                 &cx.arrays[array].bytes[..cx.objects[object].fields[1].get() as usize]
             }
+            Self::TerminalCapability => cx.environment.terminal_capability.unwrap_or_default(),
             Self::Envelope(envelope, _) => envelope.list,
             Self::Response => &cx.response.list,
             Self::Proactive => &cx.proactive.list,
@@ -241,6 +259,7 @@ impl<'e> View<'e> {
     {
         match self {
             Self::Applet { object, .. } => &cx.objects[object].fields[2],
+            Self::TerminalCapability => &cx.capability_cursor,
             Self::Envelope(_, cursor) => cursor,
             Self::Response => &cx.response.selected,
             Self::Proactive => &cx.proactive.selected,
@@ -254,6 +273,14 @@ impl<'e> View<'e> {
             cx.dirty.set(true);
         }
     }
+
+    fn find(self, list: &[u8], tag: i16, occurrence: i16) -> Result<Option<(usize, Element)>> {
+        if matches!(self, Self::TerminalCapability) {
+            find_element(list, tag, occurrence, capability_element)
+        } else {
+            find(list, tag, occurrence)
+        }
+    }
 }
 
 struct Element {
@@ -264,9 +291,23 @@ struct Element {
 // Extended comprehension tags cannot match a one-byte tag, but must be skipped
 // as a unit when searching for a later element.
 fn element(list: &[u8], at: usize) -> Option<Element> {
-    let first = *list.get(at)?;
-    let extended = first == 0x7f;
-    let mut pos = at + if extended { 3 } else { 1 };
+    let width = if *list.get(at)? == 0x7f { 3 } else { 1 };
+    tagged_element(list, at, width)
+}
+
+// TS 102 221 §11.1.19.2.0. A9 contains BER tags. Skip private tags of
+// arbitrary width without interpreting their continuation bytes as lengths.
+fn capability_element(list: &[u8], at: usize) -> Option<Element> {
+    let width = if *list.get(at)? & 0x1f == 0x1f {
+        2 + list[at + 1..].iter().position(|b| b & 0x80 == 0)?
+    } else {
+        1
+    };
+    tagged_element(list, at, width)
+}
+
+fn tagged_element(list: &[u8], at: usize, width: usize) -> Option<Element> {
+    let mut pos = at + width;
     let length = *list.get(pos)?;
     pos += 1;
     let length = match length {
@@ -284,7 +325,7 @@ fn element(list: &[u8], at: usize) -> Option<Element> {
     };
     let end = pos.checked_add(length)?;
     (end <= list.len()).then_some(Element {
-        tag: (!extended).then_some(first),
+        tag: (width == 1).then_some(list[at]),
         value: pos..end,
     })
 }
@@ -492,6 +533,7 @@ impl Call {
         matches!(
             self.method,
             Method::Envelope
+                | Method::TerminalCapability
                 | Method::UsatEnvelope
                 | Method::Response
                 | Method::Proactive
@@ -517,18 +559,18 @@ impl Call {
             GetInput => &[S, S, B, S, S, S, S],
             CopyText => &[B, S],
             AppendSlices => &[S, B, S, S, B, S, S],
-            Envelope | UsatEnvelope | Response | Proactive | ProactiveResponse | Send
-            | MoreTime | GeneralResult | AdditionalLength | TextLength | TextCodingScheme
-            | ItemId | ChannelId | Length | Capacity | ValueLength | Clear | Tag | Size
-            | TpUdlOffset | UserDataLength | SecuredDataOffset | SecuredDataLength
-            | MessageOffset | MessageLength => &[],
+            Envelope | UsatEnvelope | TerminalCapability | Response | Proactive
+            | ProactiveResponse | Send | MoreTime | GeneralResult | AdditionalLength
+            | TextLength | TextCodingScheme | ItemId | ChannelId | Length | Capacity
+            | ValueLength | Clear | Tag | Size | TpUdlOffset | UserDataLength
+            | SecuredDataOffset | SecuredDataLength | MessageOffset | MessageLength => &[],
         }
     }
     pub(super) fn result(self) -> Option<MethodType> {
         use Method::*;
         match self.method {
-            Envelope | UsatEnvelope | Response | Proactive | ProactiveResponse | Build
-            | BuildFrom => Some(MethodType::Interface(self.owner)),
+            Envelope | UsatEnvelope | TerminalCapability | Response | Proactive
+            | ProactiveResponse | Build | BuildFrom => Some(MethodType::Interface(self.owner)),
             Post | PostBer | Clear | AppendArray | AppendSlice | AppendByte | AppendShort
             | AppendBytes | AppendByteShort | AppendShorts | AppendByteSlice | AppendSlices
             | SetTag | Init | DisplayText | GetInkey | GetInput | CloseChannel | MoreTime => None,
@@ -563,6 +605,13 @@ impl Call {
             };
             return Ok(Some(handler));
         }
+        if self.method == TerminalCapability {
+            if cx.environment.terminal_capability.is_none() {
+                cx.raise_with_reason(ExceptionClass::UiccSystem, 1); // TERMINAL_CAPABILITY_NOT_AVAILABLE
+                return Ok(None);
+            }
+            return Ok(Some(Value::TerminalCapabilityHandler));
+        }
         if matches!(self.method, Envelope | UsatEnvelope) {
             return cx
                 .envelope
@@ -593,6 +642,9 @@ impl Call {
             return Err(util::UtilError::InvalidArguments.into());
         }
         let (view, capacity, tag) = match receiver {
+            Value::TerminalCapabilityHandler => {
+                (View::TerminalCapability, 255, i16::from(0xa9u8 as i8))
+            }
             Value::EnvelopeHandler | Value::UsatEnvelopeHandler => {
                 let envelope = cx.envelope.ok_or(Failure::Toolkit(2))?;
                 (
@@ -737,7 +789,7 @@ impl Call {
             }
             (Find, [S(tag), S(occurrence)]) => {
                 view.select(cx, -1);
-                let Some((offset, tlv)) = find(list, *tag, *occurrence)? else {
+                let Some((offset, tlv)) = view.find(list, *tag, *occurrence)? else {
                     return Ok(Some(S(0)));
                 };
                 view.select(cx, offset as i16);
@@ -816,7 +868,7 @@ impl Call {
                     View::Response => cx.response.list.clear(),
                     View::Proactive => cx.proactive.list.clear(),
                     View::Applet { object, .. } => cx.objects[object].fields[1].set(0),
-                    View::Envelope(..) | View::ProactiveResponse => {
+                    View::TerminalCapability | View::Envelope(..) | View::ProactiveResponse => {
                         return Err(util::UtilError::InvalidArguments.into());
                     }
                 }
@@ -837,7 +889,7 @@ impl Call {
                         cx.objects[object].fields[1].set(end as i16);
                         cx.dirty.set(true);
                     }
-                    View::Envelope(..) | View::ProactiveResponse => {
+                    View::TerminalCapability | View::Envelope(..) | View::ProactiveResponse => {
                         return Err(util::UtilError::InvalidArguments.into());
                     }
                 }
@@ -901,8 +953,9 @@ impl Call {
                 [S(tag), S(occurrence), rest @ ..] if rest.len() == 4 => (*tag, *occurrence, rest),
                 _ => return Err(util::UtilError::InvalidArguments.into()),
             };
-            let (offset, tlv) =
-                find(list, tag, occurrence)?.ok_or(Failure::Toolkit(UNAVAILABLE))?;
+            let (offset, tlv) = view
+                .find(list, tag, occurrence)?
+                .ok_or(Failure::Toolkit(UNAVAILABLE))?;
             (offset, tlv.value, args)
         } else {
             let offset = view.cursor(cx).get() as usize;
@@ -1138,12 +1191,21 @@ fn broadcast_message_range(page: &[u8]) -> Result<(i16, i16)> {
 }
 
 fn find(list: &[u8], tag: i16, occurrence: i16) -> Result<Option<(usize, Element)>> {
+    find_element(list, tag, occurrence, element)
+}
+
+fn find_element(
+    list: &[u8],
+    tag: i16,
+    occurrence: i16,
+    parse: impl Fn(&[u8], usize) -> Option<Element>,
+) -> Result<Option<(usize, Element)>> {
     if occurrence <= 0 {
         return Err(Failure::Toolkit(BAD_PARAMETER));
     }
     let mut remaining = occurrence;
     let mut pos = 0;
-    while let Some(tlv) = element(list, pos) {
+    while let Some(tlv) = parse(list, pos) {
         if tlv.tag.is_some_and(|b| b & 0x7f == tag as u8 & 0x7f) {
             remaining -= 1;
             if remaining == 0 {

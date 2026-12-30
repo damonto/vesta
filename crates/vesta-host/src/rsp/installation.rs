@@ -11,7 +11,7 @@ use crate::{
     storage::schema::execute_one,
 };
 use rusqlite::params;
-use vesta_card::{CardProfile, Result, Sw};
+use vesta_card::{CardProfile, DownloadTerminal, Result, Sw};
 use vesta_rsp::provisioning::{
     append_pe_status, failure_outcome, installation_result, interpreter_failure,
     interpreter_response, DeviceCapabilities,
@@ -63,12 +63,11 @@ impl Backend<'_> {
         aid: [u8; 16],
         data: Metadata,
         der: &[u8],
-        terminal_profile: &[u8],
-        capabilities: DeviceCapabilities,
+        terminal: DownloadTerminal<'_>,
     ) -> Result<Vec<u8>> {
         let mut stage = Package::default();
         crate::download::Stage::append(&mut stage, der).map_err(|_| Sw(0x6581))?;
-        self.install_staged(id, aid, data, stage, terminal_profile, capabilities)
+        self.install_staged(id, aid, data, stage, terminal)
     }
 
     pub(super) fn install_staged(
@@ -77,15 +76,14 @@ impl Backend<'_> {
         aid: [u8; 16],
         data: Metadata,
         mut der: Package,
-        terminal_profile: &[u8],
-        capabilities: DeviceCapabilities,
+        terminal: DownloadTerminal<'_>,
     ) -> Result<Vec<u8>> {
         let iccid = Some(data.iccid);
         // ES6 can change the reference rule between StoreMetadata and the final segment.
         if let Some(reason) = vesta_rsp::policy::installation_rejection(
             &crate::enterprise::Directory(self.db),
             &data,
-            capabilities,
+            DeviceCapabilities::from_terminal(terminal.lpa_capabilities),
             &aid,
         )? {
             log::debug!("LoadProfileElements directory recheck rejected iccid={iccid:02X?} reason={reason:?}");
@@ -118,7 +116,8 @@ impl Backend<'_> {
                 file_growth_limit: Some(growth_limit),
                 files: None,
                 file_control: Some(&self.file_control.with_growth_limit(growth_limit)),
-                terminal_profile,
+                terminal_profile: terminal.profile,
+                terminal_capability: terminal.capability,
                 clock: self.clock,
                 ..self.transport.into()
             },

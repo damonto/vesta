@@ -12,6 +12,19 @@ pub(crate) struct PackageObject {
     pub(crate) owner: Option<Shared<[u8]>>,
 }
 
+impl PackageObject {
+    pub(super) fn matches_field(&self, ty: FieldType, table: &InterfaceTable) -> bool {
+        match ty {
+            FieldType::Object => true,
+            FieldType::Helper(class) => table.is_subclass(self.class, class),
+            FieldType::Interface(interface) => table
+                .implementations
+                .contains_key(&(Some(self.class), interface)),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PackageObjects(pub(crate) BTreeMap<u16, PackageObject>);
 
@@ -22,7 +35,7 @@ impl PackageObjects {
         table: &InterfaceTable,
     ) -> Result<&'a [FieldType]> {
         // The instance snapshot uses FFFF for java.lang.Object, which declares no fields.
-        if class == u16::MAX {
+        if class == u16::MAX || table.opaque_native(Some(class)) {
             return Ok(&[]);
         }
         if table.abstract_helpers.contains(&class)
@@ -71,7 +84,9 @@ impl PackageObjects {
         }
         let mut bytes = 0usize;
         for (&id, object) in &self.0 {
-            if !(1..=MAX_OBJECTS).contains(&usize::from(id)) {
+            if !(1..=MAX_OBJECTS).contains(&usize::from(id))
+                || (table.opaque_native(Some(object.class)) && object.owner.is_none())
+            {
                 return Err(Error::Encoding);
             }
             let schema = Self::class_schema(object.class, schemas, table)?;
@@ -97,16 +112,8 @@ impl PackageObjects {
                     continue;
                 }
                 let id = u16::try_from(word).map_err(|_| Error::Encoding)?;
-                let target = self.0.get(&id).ok_or(Error::Encoding)?.class;
-                let allowed = match ty {
-                    FieldType::Helper(class) => table.is_subclass(target, class),
-                    FieldType::Interface(interface) => table
-                        .implementations
-                        .contains_key(&(Some(target), interface)),
-                    FieldType::Object => true,
-                    _ => false,
-                };
-                if !allowed {
+                let target = self.0.get(&id).ok_or(Error::Encoding)?;
+                if !target.matches_field(ty, table) {
                     return Err(Error::Encoding);
                 }
             }

@@ -293,15 +293,7 @@ impl PackageArrays {
         use super::library_fields::RootIdentity;
         if let Some(id) = super::package_graph::object_id(id) {
             let obj = self.objects.0.get(&id).ok_or(Error::Encoding)?;
-            let assignable = match ty {
-                FieldType::Object => true,
-                FieldType::Helper(class) => table.is_subclass(obj.class, class),
-                FieldType::Interface(interface) => table
-                    .implementations
-                    .contains_key(&(Some(obj.class), interface)),
-                _ => false,
-            };
-            if !assignable || obj.owner.as_deref() != Some(owner) {
+            if obj.owner.as_deref() != Some(owner) || !obj.matches_field(ty, table) {
                 return Err(Error::Encoding);
             }
             return Ok(RootIdentity::Object(obj.id.clone()));

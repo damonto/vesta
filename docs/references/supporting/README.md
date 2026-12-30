@@ -47,6 +47,8 @@ Start with USB CCID 1.1 for reader descriptors and message framing. Follow the A
 - [ETSI TS 102 226 v17.2.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102226/17.02.00_60/ts_102226v170200p.pdf)
 - [ETSI TS 102 241 v9.2.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/09.02.00_60/ts_102241v090200p.pdf)
 - [ETSI TS 102 241 v9.2.0 annexes](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/09.02.00_60/ts_102241v090200p0.zip)
+- [ETSI TS 102 241 v17.0.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.00.00_60/ts_102241v170000p.pdf)
+- [ETSI TS 102 241 v17.0.0 annexes](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.00.00_60/ts_102241v170000p0.zip)
 - [SIMalliance eUICC Profile Package Interoperable Format Technical Specification v2.3.1 and ASN Module](https://trustedconnectivityalliance.org/wp-content/uploads/2020/06/SIMalliance-eUICC-Profile-Package-Interoperable-Format-Technical-Specification-v2.3.1-and-ASN-Module.zip)
 - [eUICC Profile Package v3.2](https://trustedconnectivityalliance.org/wp-content/uploads/2021/07/eUICC-Profile-Package-v3.2.zip)
 - [eUICC-Technical-Specification-v3.3.1.zip](https://trustedconnectivityalliance.org/wp-content/uploads/2023/04/eUICC-Technical-Specification-v3.3.1.zip)

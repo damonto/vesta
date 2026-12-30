@@ -309,6 +309,17 @@ impl Heap<'_> {
         for (ty, word) in fields {
             mark(ty, word, false, &mut pending)?;
         }
+        // A package or library can be the only holder of a native handle.
+        for (id, object) in self.objects.iter().enumerate() {
+            if object.package_id.is_some() && self.interfaces.opaque_native(object.class) {
+                mark(
+                    FieldType::Object,
+                    pack_object(FieldType::Object, (id + 1) as i16).ok_or(Error::Encoding)?,
+                    false,
+                    &mut pending,
+                )?;
+            }
+        }
         // Runtime singletons keep their identities even without applet field references.
         let objects = self.objects;
         if let Some(p) = self.interfaces.suci_package {

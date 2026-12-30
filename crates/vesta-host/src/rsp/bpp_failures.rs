@@ -21,7 +21,7 @@ use openssl::{
 };
 use rusqlite::{params, Connection};
 use std::{fs, path::PathBuf, sync::Arc};
-use vesta_card::{ProfilePolicyRules, Sw};
+use vesta_card::{DownloadTerminal, ProfilePolicyRules, Sw};
 use vesta_ccid::ReaderCard;
 use vesta_rsp::provisioning::*;
 
@@ -372,8 +372,7 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
                     vesta_card::FIRST_ISDP_AID,
                     metadata(),
                     upp,
-                    &[],
-                    DeviceCapabilities::default(),
+                    DownloadTerminal::default(),
                 )
             })
             .unwrap()
@@ -575,10 +574,9 @@ fn service_metadata_install_query_and_reopen() {
             vesta_card::isdp_aid(0xbafe).unwrap(),
             meta,
             &upp,
-            &[],
-            DeviceCapabilities {
-                enterprise: false,
-                lpa_proxy: true,
+            DownloadTerminal {
+                lpa_capabilities: 0x80, // LPA proxy
+                ..Default::default()
             },
         )
         .unwrap();
@@ -932,8 +930,7 @@ fn policy_change_after_store_metadata_uses_a_load_profile_elements_error() {
                 vesta_card::isdp_aid(0x11).unwrap(),
                 meta,
                 &[],
-                &[],
-                caps,
+                DownloadTerminal::default(),
             )
         })
         .unwrap()
@@ -956,6 +953,58 @@ fn policy_change_after_store_metadata_uses_a_load_profile_elements_error() {
         [0xa1, 6, 0x80, 1, 5, 0x81, 1, 127]
     );
     assert!(host.card.profiles().is_empty());
+    drop(host);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires the generated VESTA-TERMINAL-CAPABILITY UPP"]
+fn rel17_staged_install_exposes_the_terminal_capability_to_the_installer() {
+    let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
+    let path = std::env::temp_dir().join(format!("vesta-rel17-install-{}.db", std::process::id()));
+    init(
+        &path,
+        parse_eid("89049032123451234512345678901235").unwrap(),
+    )
+    .unwrap();
+    let mut host = Host::open(&path, Some((&lab.join("identity"), ADDRESS))).unwrap();
+    let upp = fs::read(lab.join("smdpp-data/upp/VESTA-TERMINAL-CAPABILITY.der")).unwrap();
+    let iccid = crate::runtime::wire_iccid(&crate::runtime::profile_image(&upp).unwrap());
+    let meta = Metadata::parse(&wrap(
+        0xbf25,
+        &[
+            wrap(0x5a, &iccid),
+            wrap(0x91, b"Vesta"),
+            wrap(0x92, b"TS.48"),
+        ]
+        .concat(),
+    ))
+    .unwrap();
+    host.session.authenticated = Some(Authenticated::primary(host.id.as_ref().unwrap()));
+    host.session.tx = TX.into();
+    host.session.server_address = SIGNED_ADDRESS.into();
+    let terminal = DownloadTerminal {
+        profile: &[1],
+        capability: Some(&[0x81, 0, 0x83, 1, 3]),
+        lpa_capabilities: 3,
+    };
+    host.card_transaction(|_, h| {
+        h.finish(
+            h.identity.unwrap(),
+            vesta_card::FIRST_ISDP_AID,
+            meta,
+            &upp,
+            terminal,
+        )
+    })
+    .unwrap()
+    .unwrap();
+    drop(host);
+    // Only the applet's saved byte survives, not the temporary A9 handler.
+    let host = Host::open(&path, None).unwrap();
+    let app = &host.card.profiles()[0].image.applets[0];
+    assert_eq!(app.process(&[0x80, 0x48, 0, 0, 1], false).unwrap(), [3]);
+    assert_eq!(app.process(&[0x80, 0x40, 0, 0, 0], false), Err(0x6f01));
     drop(host);
     fs::remove_file(path).unwrap();
 }
@@ -1012,8 +1061,7 @@ fn interpreter_warning_and_fatal_id_survive_signing_and_storage() {
             vesta_card::FIRST_ISDP_AID,
             meta,
             &upp,
-            &[],
-            DeviceCapabilities::default(),
+            DownloadTerminal::default(),
         )
         .unwrap();
     assert!(handler.installed.is_none());
@@ -1107,8 +1155,7 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
                 vesta_card::FIRST_ISDP_AID,
                 metadata(),
                 &upp,
-                &[],
-                DeviceCapabilities::default(),
+                DownloadTerminal::default(),
             );
             assert_eq!(result, Err(Sw(0x6581)));
             h.storage_result(result)
@@ -1131,8 +1178,7 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
                 vesta_card::FIRST_ISDP_AID,
                 metadata(),
                 &upp,
-                &[],
-                DeviceCapabilities::default(),
+                DownloadTerminal::default(),
             )
         })
         .unwrap()
@@ -1275,8 +1321,7 @@ fn mandatory_eap_checks_the_installed_subscription_and_signs_the_header_offset()
                     aid,
                     Metadata::parse(&raw).unwrap(),
                     &upp,
-                    &[],
-                    DeviceCapabilities::default(),
+                    DownloadTerminal::default(),
                 )
             })
             .unwrap()
