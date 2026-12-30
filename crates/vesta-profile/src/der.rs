@@ -61,31 +61,29 @@ pub(super) fn take_unmapped_tag<'a>(input: &mut &'a [u8]) -> Result<(u16, &'a [u
     Ok((u16::from(first), value))
 }
 
-// Recognize a future automatically tagged component after the ASN.1 fields
-// known to this implementation. Invalid identifier or length encodings must
-// retain the invalid-request-format status.
-pub(super) fn has_trailing_extension(mut fields: &[u8], last_component: u8) -> Result<bool> {
+// Automatically tagged sequences number their known fields consecutively.
+pub(super) fn has_trailing_extension(fields: &[u8], last_component: u8) -> Result<bool> {
+    has_unknown_component(fields, |number| number <= last_component)
+}
+
+// TCA §§7.3, 8.11. Only a well-formed, unknown context-specific field is
+// an extension. An invalid identifier, length or nested TLV is a format error.
+pub(super) fn has_unknown_component(mut fields: &[u8], known: impl Fn(u8) -> bool) -> Result<bool> {
     let Some(&first) = fields.first() else {
         return Ok(false);
     };
     if first & 0xc0 != 0x80 {
         return Ok(false);
     }
-    let short_number = first & 31;
-    if short_number == 31 {
-        // Known fields have numbers below 128. A multi-octet tag number
-        // therefore exceeds every supported schema once its DER is validated.
-        let number = *fields.get(1).ok_or(Error::Encoding)?;
-        if number < 128 && number <= last_component {
-            return Ok(false);
-        }
-        take_unmapped_tag(&mut fields)?;
-    } else {
-        if short_number <= last_component {
-            return Ok(false);
-        }
-        take(&mut fields)?;
+    let number = match first & 31 {
+        31 => *fields.get(1).ok_or(Error::Encoding)?,
+        number => number,
+    };
+    // All supported tag numbers fit in one base-128 digit.
+    if number < 128 && known(number) {
+        return Ok(false);
     }
+    validate_field(&mut fields, 0)?;
     Ok(true)
 }
 
@@ -136,17 +134,52 @@ pub(super) fn required<'a>(data: &mut &'a [u8], tag: u16) -> Result<&'a [u8]> {
     }
     Ok(value)
 }
+
+pub(super) fn required_aid<'a>(fields: &mut &'a [u8], tag: u16) -> Result<&'a [u8]> {
+    let value = required(fields, tag)?;
+    (5..=16)
+        .contains(&value.len())
+        .then_some(value)
+        .ok_or(Error::Encoding)
+}
+
+/// Consume one field, checking the nested framing of a constructed value.
+pub(super) fn validate_field(fields: &mut &[u8], depth: u8) -> Result<()> {
+    let constructed = fields.first().is_some_and(|tag| tag & 0x20 != 0);
+    let (_, value) = take_extensible(fields)?;
+    if constructed {
+        validate_fields(value, depth + 1)?;
+    }
+    Ok(())
+}
+
 /// Check nested TLV boundaries before retaining a provisioning record.
 pub(super) fn validate_fields(mut fields: &[u8], depth: u8) -> Result<()> {
     if depth > 16 {
         return Err(Error::Limit);
     }
     while !fields.is_empty() {
-        let constructed = fields[0] & 0x20 != 0;
-        let (_, value) = take_extensible(&mut fields)?;
-        if constructed {
-            validate_fields(value, depth + 1)?
-        }
+        validate_field(&mut fields, depth)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn application_identifier_accepts_only_five_to_sixteen_bytes() {
+        for size in [4, 5, 16, 17] {
+            let mut field = [0; 19];
+            field[0] = 0x4f;
+            field[1] = size;
+            let mut input = &field[..2 + usize::from(size)];
+            let result = required_aid(&mut input, 0x4f);
+            match size {
+                5 | 16 => assert_eq!(result, Ok(&field[2..2 + usize::from(size)])),
+                _ => assert_eq!(result, Err(Error::Encoding)),
+            }
+        }
+    }
 }

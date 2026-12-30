@@ -1276,7 +1276,6 @@ pub(super) struct AppletEnvironment<'a> {
     pub writable_files: Option<&'a dyn crate::WritableFiles>,
     pub file_control: Option<&'a dyn crate::FileControl>,
     pub file_access: Option<&'a crate::application::FileAccess>,
-    pub file_view_selected_context: bool,
     /// Direct callback while another package is selected on the originating channel.
     pub outside_selected_context: bool,
     pub terminal_profile: &'a [u8],

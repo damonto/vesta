@@ -519,7 +519,11 @@ impl<'a> CdmaParameters<'a> {
         is_test_network_key(key)
     }
 
-    pub fn parse(mut fields: &'a [u8]) -> Result<Self> {
+    pub fn parse(fields: &'a [u8]) -> Result<Self> {
+        Self::parse_profile(fields, &mut PePosition::default())
+    }
+
+    fn parse_profile(mut fields: &'a [u8], position: &mut PePosition) -> Result<Self> {
         let authentication_key = required(&mut fields, 0x81)?
             .try_into()
             .map_err(|_| Error::Encoding)?;
@@ -540,9 +544,7 @@ impl<'a> CdmaParameters<'a> {
             simple_ip: optional(0x84, 3..=483)?,
             mobile_ip: optional(0x85, 5..=957)?,
         };
-        if !fields.is_empty() {
-            return Err(Error::Encoding);
-        }
+        position.finish_sequence(fields, 5)?;
         Ok(parameters)
     }
 }

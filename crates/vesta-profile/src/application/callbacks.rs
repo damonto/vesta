@@ -179,9 +179,8 @@ impl Applet {
         }
         let selected_here = session
             .basic_channel_applet
-            .is_some_and(|id| self.context_member(id));
+            .is_some_and(|id| context_member(self.context_members, id));
         environment.outside_selected_context = !selected_here;
-        environment.file_view_selected_context = environment.context_active || selected_here;
         environment
     }
 
@@ -276,7 +275,6 @@ impl Applet {
         environment.selected_applet = None;
         environment.volatile_array_contexts = 0;
         environment.outside_selected_context = true;
-        environment.file_view_selected_context = environment.context_active;
         let result = self.package.program.suci_callback(
             aid,
             channel,

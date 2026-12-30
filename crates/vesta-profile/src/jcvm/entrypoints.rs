@@ -443,6 +443,7 @@ impl Program {
     ) -> Exec<()> {
         let mut cx = self.instance_execution(fields, dirty, environment, &mut [], channel);
         let result = self.internal_methods[callback].execute(&mut cx, &[Value::This]);
+        cx.publish_uicc_array();
         // JCRE §§7.6.2, 11.3.4.1 consume Java exceptions, including the
         // implicit exception on return with an open transaction. VM faults
         // (for example, a spent instruction budget) still fail the request.
@@ -472,13 +473,19 @@ impl Program {
             registry.get_mut(index)?.clone_from(&package.class);
             Some(registry)
         });
-        // GP Card 2.3 Annex A.1 supplies all three consecutive LV fields.
-        let mut buffer = Vec::new();
-        for value in [params.aid, params.privileges, params.application] {
-            buffer.push(u8::try_from(value.len()).map_err(|_| Error::Limit)?);
+        // GP Card 2.3 Annex A.1 supplies three consecutive LV fields. RE §11.2
+        // limits bArray to 127 bytes and requires wiping it on every exit.
+        let parameters = [params.aid, params.privileges, params.application];
+        let size = parameters
+            .iter()
+            .map(|field| 1 + field.len())
+            .sum::<usize>();
+        let len = i8::try_from(size).map_err(|_| Error::Limit)?;
+        let mut buffer = zeroize::Zeroizing::new(Vec::with_capacity(size));
+        for value in parameters {
+            buffer.push(value.len() as u8);
             buffer.extend_from_slice(value);
         }
-        let len = i8::try_from(buffer.len()).map_err(|_| Error::Limit)?;
         let dirty = core::cell::Cell::new(false);
         let mut cx = Execution {
             envelope: None,

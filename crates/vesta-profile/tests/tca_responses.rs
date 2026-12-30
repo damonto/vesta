@@ -44,11 +44,14 @@ fn mandatory_services_distinguish_encoding_runtime_and_feature_errors() {
             (&[0x81, 0], Error::Encoding, 5),           // Duplicate USIM.
             (&[0xcb, 0], Error::Unsupported, 6),        // Private class.
             (&[0x9e, 0], Error::Unsupported, 6),        // Unknown short tag.
+            (&[0xbe, 2, 0x81, 0], Error::Unsupported, 6),
+            (&[0xbe, 2, 0x81, 1], Error::Encoding, 5), // Truncated nested value.
+            (&[0xbf, 0x81, 0, 2, 0x81, 1], Error::Encoding, 5),
             (&[0x9f, 0x81, 0, 0], Error::Unsupported, 6), // Unknown tag [128].
-            (&[0x9f, 0x80, 0, 0], Error::Encoding, 5),  // Nonminimal tag.
-            (&[0x9f, 0x1f, 1], Error::Encoding, 5),     // Missing content.
-            (&[0x8c, 0], Error::RequiredRuntime, 7),    // MULTOS runtime.
-            (&[0x8a, 0], Error::RequiredService, 10),   // UICC EAP client.
+            (&[0x9f, 0x80, 0, 0], Error::Encoding, 5),    // Nonminimal tag.
+            (&[0x9f, 0x1f, 1], Error::Encoding, 5),       // Missing content.
+            (&[0x8c, 0], Error::RequiredRuntime, 7),      // MULTOS runtime.
+            (&[0x8a, 0], Error::RequiredService, 10),     // UICC EAP client.
         ] {
             let mut package = input.to_vec();
             // The Header and ServicesList in these two fixtures use short-form lengths.

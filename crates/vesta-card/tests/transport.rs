@@ -271,6 +271,9 @@ fn terminal_capability_accepts_private_extensions_after_standard_fields() {
         &[0x81, 0, 0x80, 3, 4, 30, 9],
         &[0x81, 0, 0xdf, 0x81],
         &[0xc1, 0, 0x81, 0],
+        &[0x81, 0, 0x84, 0],
+        &[0x81, 0, 0x84, 2, 1],
+        &[0x81, 0, 0xc1, 0, 0x84, 1, 1],
         &[0x81, 0, 0xdf, 0x21, 2, 0],
     ] {
         assert_eq!(send(&mut card, invalid), [0x6a, 0x80]);
@@ -297,6 +300,26 @@ fn terminal_capability_accepts_private_extensions_after_standard_fields() {
         [0x90, 0]
     );
     assert_eq!(card.transmit(&open), [4, 0x90, 0]);
+}
+
+#[test]
+fn terminal_capability_keeps_sgp32_separate_from_lpa_and_channel_negotiation() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    card.power_on();
+    assert_eq!(card.transmit(&select_isdr(0)), [0x90, 0]);
+    let get_eid = [0x80, 0xe2, 0x91, 0, 3, 0xbf, 0x2d, 0, 0];
+    let ipa = [0x80, 0xaa, 0, 0, 6, 0xa9, 4, 0x84, 2, 1, 0];
+    assert_eq!(card.transmit(&ipa), [0x90, 0]);
+    assert_eq!(card.transmit(&get_eid), [0x69, 0x85]);
+
+    let mixed = [
+        0x80, 0xaa, 0, 0, 10, 0xa9, 8, 0x81, 0, 0x83, 1, 7, 0x84, 1, 1,
+    ];
+    assert_eq!(card.transmit(&mixed), [0x90, 0]);
+    assert!(card.transmit(&get_eid).ends_with(&[0x90, 0]));
+    for channel in 1..=4 {
+        assert_eq!(card.transmit(&[0, 0x70, 0, 0, 1]), [channel, 0x90, 0]);
+    }
 }
 
 #[test]

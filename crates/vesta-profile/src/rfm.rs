@@ -1,5 +1,5 @@
 //! TCA §8.8 personalized Remote File Management instances.
-use crate::{access::FileAccessDomain, required, Error, InstalledProfile, Result};
+use crate::{access::FileAccessDomain, required, required_aid, Error, InstalledProfile, Result};
 use alloc::vec::Vec;
 
 #[derive(Default)]
@@ -29,19 +29,18 @@ pub struct RfmAdf<'a> {
     pub admin_access: FileAccessDomain,
 }
 
-fn aid<'a>(fields: &mut &'a [u8], tag: u16) -> Result<&'a [u8]> {
-    let value = required(fields, tag)?;
-    (5..=16)
-        .contains(&value.len())
-        .then_some(value)
-        .ok_or(Error::Encoding)
-}
-
 impl<'a> RfmInstance<'a> {
-    pub(super) fn parse(mut fields: &'a [u8]) -> Result<Self> {
-        let instance = aid(&mut fields, 0x4f)?;
+    fn parse(fields: &'a [u8]) -> Result<Self> {
+        Self::parse_profile(fields, &mut crate::PePosition::default())
+    }
+
+    pub(super) fn parse_profile(
+        mut fields: &'a [u8],
+        position: &mut crate::PePosition,
+    ) -> Result<Self> {
+        let instance = required_aid(&mut fields, 0x4f)?;
         let security_domain = (fields.first() == Some(&0x4f))
-            .then(|| aid(&mut fields, 0x4f))
+            .then(|| required_aid(&mut fields, 0x4f))
             .transpose()?;
         let targets = if fields.first() == Some(&0xa0) {
             let values = required(&mut fields, 0xa0)?;
@@ -58,20 +57,20 @@ impl<'a> RfmInstance<'a> {
         };
         let mf_access = FileAccessDomain::parse(required(&mut fields, 4)?)?;
         let mf_admin_access = FileAccessDomain::parse(required(&mut fields, 4)?)?;
-        let adf = if fields.is_empty() {
+        let adf = if fields.first() != Some(&0x30) {
             None
         } else {
             let mut data = required(&mut fields, 0x30)?;
             let adf = RfmAdf {
-                aid: aid(&mut data, 0x80)?,
+                aid: required_aid(&mut data, 0x80)?,
                 access: FileAccessDomain::parse(required(&mut data, 0x81)?)?,
                 admin_access: FileAccessDomain::parse(required(&mut data, 0x82)?)?,
             };
-            if !data.is_empty() || !fields.is_empty() {
-                return Err(Error::Encoding);
-            }
+            position.finish_sequence(data, 2)?;
             Some(adf)
         };
+        // RFM explicitly tags tarList [0] and minimumSecurityLevel [1].
+        position.finish_sequence(fields, 1)?;
         Ok(Self {
             aid: instance,
             life_cycle: 3,
@@ -113,9 +112,9 @@ impl InstalledProfile {
     }
 
     pub(super) fn restore_rfm_transfer(&mut self, mut body: &[u8], record: &[u8]) -> Result<()> {
-        let instance = aid(&mut body, 0x4f)?;
-        let destination = aid(&mut body, 0x4f)?;
-        let source = aid(&mut body, 0x4f)?;
+        let instance = required_aid(&mut body, 0x4f)?;
+        let destination = required_aid(&mut body, 0x4f)?;
+        let source = required_aid(&mut body, 0x4f)?;
         let (provider, channel) = self.install_registry_metadata(body)?;
         if provider.is_some() || source == destination {
             return Err(Error::Encoding);

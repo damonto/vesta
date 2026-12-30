@@ -28,8 +28,12 @@ pub(super) fn helper_type_mismatch() {
 pub(super) fn record(cx: &Execution<'_>, returned_void: bool) {
     if TRACING.get() {
         let registered = cx.pending_instance_aid.is_none();
-        let normal =
-            registered && returned_void && cx.raised.is_none() && !cx.exception_from_applet;
+        // RE §7.6.2 treats an open transaction at return as an uncaught exception.
+        let normal = registered
+            && returned_void
+            && cx.transaction.is_none()
+            && cx.raised.is_none()
+            && !cx.exception_from_applet;
         std::eprintln!(
             "QUEUE_CALL {} {registered} {normal} {:?}",
             cx.environment.current,

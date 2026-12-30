@@ -1607,6 +1607,63 @@ fn installation_verifies_alternate_paths_and_constructor_arguments() {
 }
 
 #[test]
+fn install_counts_all_three_lv_fields_and_aborts_an_open_transaction() {
+    let pool = [
+        [1, 0, 2, 0],
+        [6, 0, 0, 1],
+        [6, 0x80, 3, 0],
+        [3, 0x80, 3, 1],
+        [6, 0x80, 8, 1],
+        [2, 0, 2, 0],
+    ];
+    let link = |entry, code: &[u8]| Program::link(entry, code, &pool, 0x80, 2, 1).unwrap();
+    let ctor = link(Entry::Constructor, &[1, 0x10, 0x18, 0x8c, 0, 2, 0x7a]);
+    // Keep the initialized receiver across register(). Write 17 before
+    // beginTransaction and 42 inside the transaction, then return without commit.
+    let installer = link(
+        Entry::Install,
+        &[
+            3, 0x30, 0x8f, 0, 0, 0x3d, 0x8c, 0, 1, 0x3d, 0x8b, 0, 3, 0x3d, 0x10, 17, 0x89, 5, 0x8d,
+            0, 4, 0x10, 42, 0x89, 5, 0x7a,
+        ],
+    );
+    installer.verify_legacy_install(&ctor).unwrap();
+    let aid = [1, 2, 3, 4, 5];
+    let slots = [core::cell::Cell::new(0)];
+    let install = |application: &[u8]| {
+        installer.install(
+            Some(&ctor),
+            AppletEnvironment::default(),
+            &process(&[0x7a]).unwrap(),
+            InstanceFields {
+                slots: &slots,
+                arrays: &mut Vec::new(),
+                engines: &mut Vec::new(),
+                objects: &mut Vec::new(),
+                pins: &mut Vec::new(),
+            },
+            InstallParameters {
+                aid: &aid,
+                privileges: &[0],
+                application,
+            },
+        )
+    };
+    // Registration survives the implicit exception at the end of install().
+    let check = || {
+        assert_eq!(install(&[0; 118]), Ok(aid.to_vec()));
+        assert_eq!(slots[0].get(), 17);
+        slots[0].set(0);
+        assert_eq!(install(&[0; 119]), Err(Error::Limit));
+        assert_eq!(slots[0].get(), 0);
+    };
+    #[cfg(feature = "local-replay")]
+    replay::observe_installers(check);
+    #[cfg(not(feature = "local-replay"))]
+    check();
+}
+
+#[test]
 fn install_exception_preserves_successful_registration() {
     for (class, reason) in [(7, 1), (13, 2), (13, 5)] {
         let pool = [

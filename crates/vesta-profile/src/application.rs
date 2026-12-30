@@ -4,6 +4,7 @@ mod content;
 mod deletion;
 mod heap;
 mod installation;
+mod instance;
 mod lifecycle;
 mod snapshot;
 
@@ -32,7 +33,8 @@ use core::cell::{Cell, RefCell};
 use deletion::InstanceRecords;
 pub(crate) use deletion::DELETE_ARA_MASTER;
 use heap::{Heap, HeapMap};
-pub(crate) use installation::{install, validate_profile_states};
+pub(crate) use installation::install;
+pub(super) use instance::{validate_profile_instances, ProfileInstance};
 
 /// A response posted by a Toolkit applet during one ENVELOPE command.
 #[derive(Debug, PartialEq, Eq)]
@@ -170,6 +172,19 @@ pub struct AppletSession<'a> {
     pub other_channels: &'a [Option<usize>],
 }
 
+fn context_member(members: u64, id: usize) -> bool {
+    id < u64::BITS as usize && members & (1_u64 << id) != 0
+}
+
+impl AppletSession<'_> {
+    fn context_active(&self, members: u64) -> bool {
+        self.other_channels
+            .iter()
+            .flatten()
+            .any(|&id| context_member(members, id))
+    }
+}
+
 impl From<ApduTransport> for AppletSession<'_> {
     fn from(transport: ApduTransport) -> Self {
         Self {
@@ -289,6 +304,18 @@ impl SharedStatics {
             .iter()
             .filter(|peer| self.shares_context(&peer.statics))
             .fold(0, |members, peer| members | (1_u64 << peer.current))
+    }
+
+    // RE §§5.1, 6.1.5. A call through a shareable interface can modify any
+    // sibling's transient objects. Use the caller's existing package lock.
+    fn clear_deselect_context(&self, statics: &StaticFields, applets: &[Applet]) {
+        statics
+            .arrays
+            .borrow_mut()
+            .clear_transients(|lifetime| lifetime == Lifetime::Deselect);
+        for peer in applets.iter().filter(|p| self.shares_context(&p.statics)) {
+            peer.clear_deselect_instance();
+        }
     }
 
     pub(super) fn access(&self) -> impl core::ops::Deref<Target = StaticFields> + '_ {
@@ -466,7 +493,6 @@ impl Package {
             writable_files: session.writable_files,
             file_control: session.file_control,
             file_access: None,
-            file_view_selected_context: false,
             outside_selected_context: false,
             terminal_profile: session.terminal_profile,
             location_pending: session.location_pending,
@@ -1321,25 +1347,26 @@ impl Applet {
             .borrow_mut()
             .iter_mut()
             .for_each(OwnerPin::clear_validation);
-        self.clear_transient_arrays(&self.statics.access(), |lifetime| {
-            lifetime != Lifetime::Persistent
-        });
+        let clear = |lifetime| lifetime != Lifetime::Persistent;
+        let statics = self.statics.access();
+        statics.arrays.borrow_mut().clear_transients(clear);
+        self.clear_transient_arrays(clear);
     }
 
     pub fn clear_deselect_memory(&self) {
-        self.clear_deselect_with_statics(&self.statics.access());
+        self.statics
+            .clear_deselect_context(&self.statics.access(), core::slice::from_ref(self));
     }
 
-    fn clear_deselect_with_statics(&self, statics: &StaticFields) {
+    fn clear_deselect_instance(&self) {
         crate::jcvm::signature::clear_deselect(
             &mut self.objects.borrow_mut(),
             &self.arrays.borrow(),
         );
-        self.clear_transient_arrays(statics, |lifetime| lifetime == Lifetime::Deselect);
+        self.clear_transient_arrays(|lifetime| lifetime == Lifetime::Deselect);
     }
 
-    fn clear_transient_arrays(&self, statics: &StaticFields, clear: impl Fn(Lifetime) -> bool) {
-        statics.arrays.borrow_mut().clear_transients(&clear);
+    fn clear_transient_arrays(&self, clear: impl Fn(Lifetime) -> bool) {
         let mut removed_edges = false;
         for array in self.arrays.borrow_mut().iter_mut() {
             if clear(array.lifetime) {
@@ -1358,16 +1385,8 @@ impl Applet {
         self.statics.shares_context(&other.statics)
     }
 
-    fn context_member(&self, id: usize) -> bool {
-        id < u64::BITS as usize && self.context_members & (1_u64 << id) != 0
-    }
-
     pub fn context_active(&self, session: AppletSession<'_>) -> bool {
-        session
-            .other_channels
-            .iter()
-            .flatten()
-            .any(|&id| self.context_member(id))
+        session.context_active(self.context_members)
     }
 
     pub fn life_cycle(&self) -> u8 {
@@ -1437,7 +1456,6 @@ impl Applet {
         environment.bip = Some(&self.bip);
         environment.poll_request = Some(&self.poll_request);
         environment.file_access = Some(&self.file_access);
-        environment.file_view_selected_context = true;
         environment.selected_applet = Some(self.current);
         environment.volatile_array_contexts = self.context_members;
         environment.context_active = self.context_active(session);
@@ -1914,22 +1932,6 @@ fn association<'a, 'sd>(
     Ok(Some(aid))
 }
 
-/// TCA §8.7.3 places the optional control reference template last.
-pub(super) fn split_profile_provider(fields: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
-    let mut rest = fields;
-    while !rest.is_empty() {
-        let prefix = fields.len() - rest.len();
-        let (tag, mut value) = crate::take(&mut rest)?;
-        if tag == 0xb0 {
-            let provider = required(&mut value, 0x5f20)?;
-            if provider.is_empty() || !value.is_empty() || !rest.is_empty() {
-                return Err(Error::Encoding);
-            }
-            return Ok((&fields[..prefix], Some(provider)));
-        }
-    }
-    Ok((fields, None))
-}
 pub(super) struct InstalledAra {
     pub provider: Option<Vec<u8>>,
     pub quota: crate::security_domain::MemoryQuota,

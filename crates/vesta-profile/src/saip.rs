@@ -318,11 +318,19 @@ pub(super) struct PePosition {
 
 impl PePosition {
     pub(super) fn finish_sequence(&mut self, tail: &[u8], last_component: u8) -> Result<()> {
+        self.finish_tagged_sequence(tail, |number| number <= last_component)
+    }
+
+    pub(super) fn finish_tagged_sequence(
+        &mut self,
+        tail: &[u8],
+        known: impl Fn(u8) -> bool,
+    ) -> Result<()> {
         if tail.is_empty() {
             return Ok(());
         }
         self.mark(tail);
-        if has_trailing_extension(tail, last_component)? {
+        if has_unknown_component(tail, known)? {
             Err(Error::Unsupported)
         } else {
             Err(Error::Encoding)
@@ -378,6 +386,14 @@ pub(super) fn interpret_profile(
     installation: Installation<'_>,
     interpreter: &mut Interpreter<'_>,
 ) -> Result<InstalledProfile> {
+    // A standalone UPP has no card session to supply the command array.
+    // Give all its installers one buffer, scoped to this interpretation.
+    let command_array = core::cell::Cell::new([0; 256]);
+    let mut installation = installation;
+    installation
+        .session
+        .uicc_command_array
+        .get_or_insert(&command_array);
     let package_size = package.remaining();
     log::debug!(
         "SAIP interpreter mode={:?} bytes={package_size}",
@@ -428,14 +444,11 @@ pub(super) fn interpret_profile(
         interpreter.position.mark(services);
         // ServicesList defines context-specific components [0] through [29].
         // Validate the framing before reporting an unknown extension (TCA §8.11).
-        if services[0] & 31 == 31 {
-            take_unmapped_tag(&mut services)?;
+        if services[0] & 0xc0 != 0x80 || services[0] & 31 > 29 {
+            validate_field(&mut services, 0)?;
             return Err(Error::Unsupported);
         }
         let (tag, value) = take(&mut services)?;
-        if tag & 0xc0 != 0x80 || tag & 31 > 29 {
-            return Err(Error::Unsupported);
-        }
         // Every defined component is an implicitly tagged, primitive NULL.
         if tag & 0x20 != 0 || tag <= previous_service || !value.is_empty() {
             return Err(Error::Encoding);
@@ -574,12 +587,10 @@ pub(super) fn interpret_profile(
             }
         }
         if pe == 0xaa {
-            if last && has_trailing_extension(fields, 0)? {
-                return Err(Error::Unsupported);
-            }
-            if !last || !fields.is_empty() {
+            if !last {
                 return Err(Error::Encoding);
             }
+            interpreter.position.finish_sequence(fields, 0)?;
             let bytes: [u8; 10] = img
                 .content(&[], 0x2fe2)
                 .ok_or(Error::Encoding)?
@@ -789,7 +800,9 @@ pub(super) fn interpret_profile(
             if img.security_domains().next().is_none() {
                 return Err(Error::Encoding);
             }
-            application::validate_profile_states(fields, &mut interpreter.position, version)?;
+            application::validate_profile_instances(fields, &mut interpreter.position, version)?;
+            // Admission starts at the load block, not the last preflighted instance.
+            interpreter.position.offset = fields_offset;
             // Earlier PEs and file growth are already charged when the next
             // load file asks for a minimum. Its own code has yet to be loaded.
             let mut installation = installation;
@@ -869,8 +882,23 @@ pub(super) fn interpret_profile(
                 .checked_sub(img.file_tree().allocated_file_bytes())
                 .ok_or(Error::InsufficientMemory)?;
             continue;
+        } else if matches!(pe, 0xa2..=0xa4) {
+            // TCA §§8.4–8.5. Check the PE envelope here so diagnostics identify
+            // the extension even though PIN and AKA values are provisioned later.
+            let mut tail = fields;
+            required(&mut tail, 0xa1)?;
+            if pe == 0xa4 {
+                for tag in [0x82, 0x83, 0x84, 0xa5] {
+                    if tail.first() == Some(&tag) {
+                        take(&mut tail)?;
+                    }
+                }
+                interpreter.position.finish_sequence(tail, 5)?;
+            } else {
+                interpreter.position.finish_sequence(tail, 1)?;
+            }
         } else if pe == 0xa5 {
-            CdmaParameters::parse(fields)?;
+            CdmaParameters::parse_profile(fields, &mut interpreter.position)?;
             let directory = img.directory(&app).ok_or(Error::Conflict)?;
             let aid = &directory.application;
             let from_csim_template = img
@@ -886,16 +914,15 @@ pub(super) fn interpret_profile(
                 return Err(Error::Conflict);
             }
         } else if pe == 0xa6 {
-            let domain = security_domain::SecurityDomain::parse_profile(
-                fields,
-                Some(&mut interpreter.position),
-            )?;
+            let domain =
+                security_domain::SecurityDomain::parse_profile(fields, &mut interpreter.position)?;
             if packages.iter().any(|package| package.aid == domain.aid) {
                 return Err(Error::DuplicateApplication);
             }
             if version == PackageVersion::V2 && domain.provider.is_some() {
                 return Err(Error::Unsupported);
             }
+            interpreter.position.offset = fields_offset;
             domain.personalized_by_first_scp03_set()?;
             domain.validate_keys(&mut interpreter.position)?;
             // SGP.22 Annex A adopts SGP.02 Annex C: Card Lock, Card Terminate
@@ -967,11 +994,11 @@ pub(super) fn interpret_profile(
             } else if domain.open_restrictions.is_some() {
                 return Err(Error::Conflict);
             }
-            if domain.cat_tp_parameters()?.is_some() && !mno {
+            if domain.cat_tp_parameters.is_some() && !mno {
                 return Err(Error::Conflict);
             }
         } else if pe == 0xa7 {
-            let instance = rfm::RfmInstance::parse(fields)?;
+            let instance = rfm::RfmInstance::parse_profile(fields, &mut interpreter.position)?;
             if packages.iter().any(|package| package.aid == instance.aid) {
                 return Err(Error::DuplicateApplication);
             }
@@ -996,7 +1023,7 @@ pub(super) fn interpret_profile(
                     .to_vec();
                 img.charge_domain_nvm(&owner, 0, fields.len() as u32)?;
             }
-        } else if !matches!(pe, 0xa2..=0xa5) {
+        } else {
             if mandated {
                 interpreter.position.offset = 0; // The unsupported tag identifies the whole PE.
                 return Err(Error::UnsupportedElement);

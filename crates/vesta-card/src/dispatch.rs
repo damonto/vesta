@@ -1267,6 +1267,9 @@ impl Card {
                 0x83 if !value.is_empty() && lpa_capabilities.is_none() => {
                     lpa_capabilities = Some(value[0]);
                 }
+                // TS 102 221 §11.1.19.2.4: SGP.32 capabilities are independent
+                // of the SGP.22 LPA interface bits in tag 83.
+                0x84 if !value.is_empty() => {}
                 _ => return Err(Sw::DATA),
             }
         }

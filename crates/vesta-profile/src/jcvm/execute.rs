@@ -776,13 +776,10 @@ impl Program {
                         _ => return Err(FAULT),
                     };
                     let active = id.is_some_and(|id| {
-                        cx.environment.selected_applet == Some(id)
-                            || cx.environment.other_channels.contains(&Some(id))
-                            || (cx.pending_instance_aid.is_none()
-                                && cx
-                                    .environment
-                                    .installing_package
-                                    .is_some_and(|(index, _)| id == index))
+                        // isAppletActive requires successful registration, even in install().
+                        (id != cx.environment.current || cx.pending_instance_aid.is_none())
+                            && (cx.environment.selected_applet == Some(id)
+                                || cx.environment.other_channels.contains(&Some(id)))
                     });
                     stack.push(Value::Short(i16::from(active)));
                 }

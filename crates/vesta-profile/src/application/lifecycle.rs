@@ -2,6 +2,27 @@
 use super::*;
 
 impl Applet {
+    // Profile-only callers may supply siblings without mounting writable files.
+    fn end_selection(&self, session: AppletSession<'_>, statics: &StaticFields, applets: &[Self]) {
+        if self.context_active(session) {
+            return;
+        }
+        // Explicit slices contain the target but may start at a nonzero slot.
+        let peers = if applets.is_empty() {
+            session
+                .writable_files
+                .map(|files| files.applets())
+                .filter(|apps| {
+                    apps.get(self.current)
+                        .is_some_and(|app| core::ptr::eq(app, self))
+                })
+                .unwrap_or(core::slice::from_ref(self))
+        } else {
+            applets
+        };
+        self.statics.clear_deselect_context(statics, peers);
+    }
+
     /// Selection by MANAGE CHANNEL calls the selection callback without process().
     pub fn select_on_channel(
         &self,
@@ -28,8 +49,8 @@ impl Applet {
             environment,
         );
         self.collect_after_entry(session);
-        if result.is_err() && !self.context_active(session) {
-            self.clear_deselect_with_statics(&statics);
+        if result.is_err() {
+            self.end_selection(session, &statics, &[]);
         }
         result
     }
@@ -43,8 +64,8 @@ impl Applet {
             return Ok(());
         };
         let statics = self.statics.access();
-        let mut environment = self.environment(session, &statics);
-        environment.volatile_array_contexts = 0;
+        // RE §11.3.4.1 selects the target for the duration of uninstall().
+        let environment = self.environment(session, &statics);
         let result = self.package.program.uninstall(
             method,
             channel,
@@ -59,6 +80,8 @@ impl Applet {
             environment,
         );
         self.collect_after_entry(session);
+        // A sibling can survive deletion, or a reference can prevent it.
+        self.end_selection(session, &statics, &[]);
         result.map_err(|_| Error::Conflict)
     }
     pub fn deselect(&self, channel: u8) {
@@ -74,7 +97,7 @@ impl Applet {
         assigned: u8,
         transport: impl Into<AppletSession<'a>>,
     ) {
-        self.deselect_callback(origin, assigned, transport.into(), false);
+        self.deselect_callback(origin, assigned, transport.into(), false, &[]);
     }
     fn deselect_callback(
         &self,
@@ -82,6 +105,7 @@ impl Applet {
         assigned: u8,
         session: AppletSession<'_>,
         reselecting: bool,
+        applets: &[Self],
     ) {
         let statics = self.statics.access();
         let mut environment = self.environment(session, &statics);
@@ -100,9 +124,7 @@ impl Applet {
             environment,
         );
         self.collect_after_entry(session);
-        if !self.context_active(session) {
-            self.clear_deselect_with_statics(&statics);
-        }
+        self.end_selection(session, &statics, applets);
     }
     /// Bind a GP personalization session to this exact installed instance.
     pub fn personalization_target(&self) -> Option<PersonalizationTarget> {
@@ -120,7 +142,6 @@ impl Applet {
         environment.selected_applet = None;
         environment.volatile_array_contexts = 0;
         environment.outside_selected_context = true;
-        environment.file_view_selected_context = environment.context_active;
         environment
     }
 
@@ -168,7 +189,7 @@ impl Applet {
         selecting: bool,
         transport: impl Into<AppletSession<'a>>,
     ) -> core::result::Result<AppletResponse, u16> {
-        self.process_command(raw, selecting, transport.into(), false)
+        self.process_command(raw, selecting, transport.into(), false, &[])
     }
     /// Continue the suspended send, or inject NO_T0_GETRESPONSE on interruption.
     pub fn resume_t0(
@@ -203,6 +224,7 @@ impl Applet {
         selecting: bool,
         session: AppletSession<'_>,
         reselecting: bool,
+        applets: &[Self],
     ) -> core::result::Result<AppletResponse, u16> {
         let statics = self.statics.access();
         if selecting && !self.content_state.get().selectable() {
@@ -225,8 +247,8 @@ impl Applet {
             environment,
         );
         self.collect_after_entry(session);
-        if selecting && !self.context_active(session) && result.is_err() {
-            self.clear_deselect_with_statics(&statics);
+        if selecting && result.is_err() {
+            self.end_selection(session, &statics, applets);
         }
         result
     }
@@ -241,14 +263,7 @@ impl Applet {
         reselecting: bool,
     ) {
         if let Some(app) = applets.get(index) {
-            app.deselect_callback(origin, assigned, session, reselecting);
-            if !app.context_active(session) {
-                for peer in applets {
-                    if !core::ptr::eq(peer, app) && peer.shares_context(app) {
-                        peer.clear_deselect_memory();
-                    }
-                }
-            }
+            app.deselect_callback(origin, assigned, session, reselecting, applets);
         }
     }
 
@@ -286,7 +301,7 @@ impl Applet {
             },
             ..session
         };
-        app.process_command(raw, true, session, reselecting)
+        app.process_command(raw, true, session, reselecting, applets)
     }
 }
 

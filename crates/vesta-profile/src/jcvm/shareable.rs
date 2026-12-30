@@ -1638,10 +1638,15 @@ impl Execution<'_> {
         let env = self.environment;
         let server = env.peer_applets.get(owner).ok_or(FAULT)?;
         let client = env.package_at(env.current).ok_or(FAULT)?;
-        let selected_context = env
-            .selected_applet
-            .and_then(|i| env.peer_applets.get(i))
-            .is_some_and(|selected| server.shares_context(selected));
+        let selected_context = env.selected_applet.is_some_and(|index| {
+            // Only the installer has no shared statics entry in the registry yet.
+            if let Some(selected) = env.peer_applets.get(index) {
+                server.shares_context(selected)
+            } else {
+                env.package_at(index)
+                    .is_some_and(|package| server.package_aid() == package.aid)
+            }
+        });
         let same_package = server.package_aid() == client.aid;
         // RE §6.2.8.4 applies to invokevirtual even on a Shareable object.
         if !same_package && matches!(method, Method::Equals(_)) {

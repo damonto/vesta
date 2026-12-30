@@ -1,3 +1,4 @@
+mod common;
 use std::{path::Path, process::Command};
 use vesta_profile::{install, Applet};
 
@@ -1286,6 +1287,141 @@ fn installer_shares_the_command_array_across_registration_and_sibling_calls() {
 }
 
 #[test]
+fn uninstall_selects_each_target_and_publishes_the_command_array() {
+    use std::cell::Cell;
+    use vesta_profile::{ApduTransport, AppletSession};
+
+    let mut image = install(&with_fixture(UICC_SYSTEM)).unwrap();
+    let command = Cell::new([0; 256]);
+    let session = AppletSession {
+        uicc_command_array: Some(&command),
+        ..ApduTransport::T0.into()
+    };
+    let package = image.applets[0].package_aid().to_vec();
+    image
+        .delete_gp_load_and_instances_with_session(&package, 0, session)
+        .unwrap();
+    assert_eq!(command.get()[3], 2);
+}
+
+#[test]
+fn standalone_install_shares_one_command_but_ends_the_selection() {
+    let image = install(&with_fixture(UICC_SYSTEM)).unwrap();
+    let [first, second] = image.applets.as_slice() else {
+        panic!("expected two UICC instances")
+    };
+    // Counter at registration, CLEAR_ON_DESELECT byte, end of install reached.
+    let read = [0x80, 0x42, 0, 0, 3];
+    assert_eq!(first.process(&read, false), Ok(vec![1, 0, 1]));
+    assert_eq!(second.process(&read, false), Ok(vec![2, 0, 1]));
+}
+
+#[test]
+fn installing_a_sibling_keeps_the_active_packages_deselect_memory() {
+    use vesta_profile::{ApduTransport, AppletSession};
+
+    let mut image = install(&with_fixture(&[])).unwrap();
+    let pe = UICC_SYSTEM;
+    let (body, end) = common::tlv(pe, 0);
+    let (_, load_start) = common::tlv(pe, body); // Skip the PE header.
+    let (_, instances) = common::tlv(pe, load_start);
+    let (first_start, instances_end) = common::tlv(pe, instances);
+    assert_eq!(instances_end, end);
+    let (_, second_start) = common::tlv(pe, first_start);
+    let load = &pe[load_start..instances];
+    let first = &pe[first_start..second_start];
+    let second = &pe[second_start..end];
+    let record = |body: &[u8]| {
+        assert!(body.len() < 128);
+        [&[0xa2, body.len() as u8][..], body].concat()
+    };
+    let transport = ApduTransport::T0;
+    image.apply_gp_record(load, transport).unwrap();
+    image.apply_gp_record(&record(first), transport).unwrap();
+    image.applets[0]
+        .select_on_channel(1, 1, transport.into())
+        .unwrap();
+    let session = AppletSession {
+        other_channels: &[Some(0)],
+        ..transport.into()
+    };
+    image
+        .apply_gp_record_with_session(&record(second), session)
+        .unwrap();
+
+    // The second install writes to each instance while the first is selected.
+    let read = [0x81, 0x42, 0, 0, 3];
+    for app in &image.applets {
+        assert_eq!(app.process(&read, false), Ok(vec![1, 1, 1]));
+    }
+    Applet::deselect_from(&image.applets, 0, 1, 1, transport.into(), false);
+    for app in &image.applets {
+        assert_eq!(app.process(&read, false), Ok(vec![1, 0, 1]));
+    }
+}
+
+#[test]
+fn rejected_selection_clears_siblings_only_when_the_package_becomes_inactive() {
+    use vesta_profile::{ApduTransport, AppletSession};
+
+    let multi = include_bytes!("../../vesta-testkit/fixtures/javacard/multi.der");
+    let mut image = install(&with_fixture(multi)).unwrap();
+    let (apps, files) = image.applet_files();
+    let [target, sibling] = apps else {
+        panic!("expected two instances")
+    };
+    target.process(&[0x80, 0x12, 1, 0], false).unwrap(); // Reject select().
+    for open_channel in [false, true] {
+        for active in [true, false] {
+            sibling.process(&[0x80, 0x11, 0xa5, 0], false).unwrap();
+            let session = AppletSession {
+                other_channels: if active { &[Some(1)] } else { &[] },
+                writable_files: Some(&files),
+                ..ApduTransport::T0.into()
+            };
+            if open_channel {
+                assert_eq!(target.select_on_channel(0, 1, session), Err(0x6999));
+            } else {
+                let select = [0x01, 0xa4, 4, 0x0c, 7, 0xf0, 0x56, 0x45, 0x53, 0x54, 1, 1];
+                assert_eq!(
+                    Applet::select_from(apps, None, 0, 1, &select, session).err(),
+                    Some(0x6999)
+                );
+            }
+            let state = sibling.process(&[0x80, 0x10, 0, 0, 6], false).unwrap();
+            assert_eq!(state[5], if active { 0xa5 } else { 0 });
+        }
+    }
+}
+
+#[test]
+fn deselect_from_a_subslice_clears_the_whole_package() {
+    let foreign = include_bytes!("../../vesta-testkit/fixtures/javacard/peer-buffer-foreign.der");
+    let multi = include_bytes!("../../vesta-testkit/fixtures/javacard/multi.der");
+    let image = install(&with_fixture(
+        &[foreign.as_slice(), multi.as_slice()].concat(),
+    ))
+    .unwrap();
+    let apps = &image.applets[2..];
+    let [_, sibling] = apps else {
+        panic!("expected two instances")
+    };
+    sibling.process(&[0x80, 0x11, 0xa5, 0], false).unwrap();
+    Applet::deselect_from(
+        apps,
+        0,
+        0,
+        0,
+        vesta_profile::ApduTransport::T0.into(),
+        false,
+    );
+    assert_eq!(
+        sibling.process(&[0x80, 0x10, 0, 0, 6], false).unwrap()[5],
+        0
+    );
+}
+
+#[test]
 fn shareable_getter_cannot_read_the_command_array_from_a_foreign_context() {
     let client = include_bytes!("../../vesta-testkit/fixtures/javacard/peer-buffer-foreign.der");
     let mut image = install(&with_fixture(&[UICC_SYSTEM, client.as_slice()].concat())).unwrap();
@@ -1299,7 +1435,7 @@ fn shareable_getter_cannot_read_the_command_array_from_a_foreign_context() {
     };
     // The same getter succeeds without the array. An uncaught SecurityException
     // in the getter returns null to the caller (RE §6.2.7.2).
-    for (parameter, expected) in [(0, 1), (1, 0)] {
+    for (parameter, expected) in [(0, 1), (1, 0), (2, 0)] {
         let mut command = vec![0x80, 0x40, parameter, 0, 7];
         command.extend(server.aid());
         command.push(1);

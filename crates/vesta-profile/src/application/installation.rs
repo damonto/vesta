@@ -1,41 +1,6 @@
 //! Validate and install SAIP application instances.
 use super::*;
 
-/// Check every declared state before linking code or skipping optional instances.
-/// TCA §8.7.3 applies GP table 11-4 to PE-Application.
-pub(crate) fn validate_profile_states(
-    mut fields: &[u8],
-    position: &mut crate::PePosition,
-    version: crate::PackageVersion,
-) -> Result<()> {
-    if fields.first() == Some(&0xa1) {
-        required(&mut fields, 0xa1)?;
-    }
-    if fields.first() == Some(&0xa2) {
-        let mut instances = required(&mut fields, 0xa2)?;
-        while !instances.is_empty() {
-            let mut instance = required(&mut instances, 0x30)?;
-            while !instance.is_empty() {
-                let (tag, value) = crate::take(&mut instance)?;
-                if tag == 0xb0 && version == crate::PackageVersion::V2 {
-                    position.mark(value);
-                    return Err(Error::Unsupported);
-                }
-                if tag == 0x83 {
-                    let [state] = value else {
-                        return Err(Error::Encoding);
-                    };
-                    if ContentState::parse(*state).is_none() {
-                        position.mark(value);
-                        return Err(Error::Conflict);
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 // A supplied ARA-M CAP can use the standard identifiers. EA describes a
 // Toolkit instance whose callbacks must be checked and run by the VM.
 fn native_ara(package: &[u8], class: &[u8], aid: &[u8], mut parameters: &[u8]) -> Result<bool> {
@@ -216,11 +181,6 @@ pub(crate) fn install<'sd>(
         {
             return Err(Error::DomainNotPersonalized);
         }
-        let (mut instance, provider) = if installation.mode.is_profile() {
-            split_profile_provider(instance)?
-        } else {
-            (instance, None)
-        };
         if !native_ara(package, class, aid, instance)? {
             if let Some((linked, statics)) = packages
                 .iter()
@@ -323,27 +283,24 @@ pub(crate) fn install<'sd>(
                         result => result?.flatten(),
                     };
                     let sim = system.as_ref().and_then(|s| s.sim);
-                    let mut uicc = instance;
-                    let mut process_data = None;
-                    {
-                        if instance.first() == Some(&0xea) {
-                            required(&mut instance, 0xea)?;
-                        }
-                        uicc = &uicc[..uicc.len() - instance.len()];
-                        if instance.first() == Some(&0x30) {
-                            let data = required(&mut instance, 0x30)?;
-                            if data.is_empty() {
-                                return Err(Error::Encoding);
-                            }
-                            process_data = Some(data);
-                        }
-                        if !instance.is_empty() {
-                            if mandated {
-                                return Err(Error::Unsupported);
-                            }
-                            continue;
-                        }
+                    let start = instance;
+                    if instance.first() == Some(&0xea) {
+                        required(&mut instance, 0xea)?;
                     }
+                    let uicc = &start[..start.len() - instance.len()];
+                    let process_data = if instance.first() == Some(&0x30) {
+                        let data = required(&mut instance, 0x30)?;
+                        if data.is_empty() {
+                            return Err(Error::Encoding);
+                        }
+                        Some(data)
+                    } else {
+                        None
+                    };
+                    let provider = match instance::finish_install(instance, installation.mode) {
+                        Err(Error::Unsupported) if !mandated => continue,
+                        result => result?,
+                    };
                     let parameters = match sim {
                         Some(_)
                             if !uicc.is_empty() || matches!(policy, DapPolicy::Online(Some(_))) =>
@@ -465,19 +422,11 @@ pub(crate) fn install<'sd>(
                         .cloned()
                         .unwrap_or_else(|| SharedStatics::new(&linked.initial_statics));
                     let life_cycle = Cell::new(content_state);
+                    // RE §11.2 selects the new instance even before it joins the directory.
+                    let context_members = shared.context_members(applets) | (1_u64 << current);
+                    let context_active = installation.session.context_active(context_members);
                     if installation.mode.is_live() {
-                        if linked.multi_callbacks.is_none()
-                            && installation
-                                .session
-                                .other_channels
-                                .iter()
-                                .flatten()
-                                .any(|&id| {
-                                    applets
-                                        .get(id)
-                                        .is_some_and(|app| app.package_aid() == package)
-                                })
-                        {
+                        if linked.multi_callbacks.is_none() && context_active {
                             return Err(Error::Conflict);
                         }
                         let statics = shared.access();
@@ -507,10 +456,8 @@ pub(crate) fn install<'sd>(
                             quota,
                             suci_owner: owner,
                             gp_domain: owner.or_else(|| domains.clone().next().map(|sd| sd.aid)),
-                            // RE §11.2 selects the new applet during install(). Its
-                            // instance joins the directory after the callback returns.
-                            volatile_array_contexts: shared.context_members(applets)
-                                | (1_u64 << current),
+                            selected_applet: Some(current),
+                            volatile_array_contexts: context_members,
                             installing_package: Some((current, linked)),
                             shareable_servers,
                             file_access: Some(&file_access),
@@ -576,14 +523,17 @@ pub(crate) fn install<'sd>(
                                 Ok(())
                             }
                         });
-                        if let Err(error) = installed {
+                        if installed.is_err() {
                             for (slot, value) in statics.values.iter().zip(saved) {
                                 slot.set(value);
                             }
                             statics.arrays.replace(saved_arrays);
                             statics.dirty.set(dirty);
-                            return Err(error);
                         }
+                        if !context_active {
+                            shared.clear_deselect_context(&statics, applets);
+                        }
+                        installed?;
                     }
                     let peer_classes = applets
                         .iter()
@@ -622,7 +572,7 @@ pub(crate) fn install<'sd>(
                         statics: shared,
                         aids,
                         current,
-                        context_members: 0,
+                        context_members,
                         shareable_servers,
                         initial_state: content_state,
                         content_state: life_cycle,
@@ -636,6 +586,10 @@ pub(crate) fn install<'sd>(
                             installation.entropy.is_some() && installation.mode.is_live(),
                         ),
                     };
+                    if installation.mode.is_live() && !context_active {
+                        // Package statics and existing peers were cleared under the install lock.
+                        applet.clear_deselect_instance();
+                    }
                     if let Some(mut blocks) = process_data {
                         let callback = linked.process_data.ok_or(Error::RequiredRuntime)?;
                         while !blocks.is_empty() {
@@ -674,7 +628,6 @@ pub(crate) fn install<'sd>(
                         applet.grant.settle(applet.allocated_or_reserved_memory())?;
                     }
                     applet.collect_objects();
-                    applet.clear_deselect_memory();
                     if let Some(registry) =
                         implicit_apps.as_deref_mut().filter(|_| system.is_some())
                     {
@@ -728,14 +681,12 @@ pub(crate) fn install<'sd>(
         {
             return Err(Error::Unsupported);
         }
-        let rules = if instance.is_empty() {
-            RuleSet::default()
-        } else {
+        let rules = if instance.first() == Some(&0x30) {
             crate::ara::personalisation(required(&mut instance, 0x30)?)?
+        } else {
+            RuleSet::default()
         };
-        if !instance.is_empty() {
-            return Err(Error::Unsupported);
-        }
+        let provider = instance::finish_install(instance, installation.mode)?;
         if let (Some(system), Some(registry)) = (system, implicit_apps.as_deref_mut()) {
             registry.record_profile_parameter(
                 aid,

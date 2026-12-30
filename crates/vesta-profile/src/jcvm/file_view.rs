@@ -820,7 +820,7 @@ impl Method {
             cx.raise_with_reason(ExceptionClass::System, 1);
             return Ok(None);
         };
-        if lifetime == Lifetime::Deselect && !cx.environment.file_view_selected_context {
+        if lifetime == Lifetime::Deselect && cx.outside_selected_context() {
             cx.raise_with_reason(ExceptionClass::System, 3);
             return Ok(None);
         }

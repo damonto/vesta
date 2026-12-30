@@ -20,12 +20,10 @@ pub struct CatTpParameters {
 }
 
 impl CatTpParameters {
-    fn parse(mut value: &[u8]) -> Result<Self> {
-        let max_sdu_size = unsigned(required(&mut value, 0x80)?)?;
-        let max_pdu_size = unsigned(required(&mut value, 0x81)?)?;
-        if !value.is_empty() {
-            return Err(Error::Encoding);
-        }
+    fn parse(mut value: &[u8], position: &mut super::PePosition) -> Result<Self> {
+        let max_sdu_size = unsigned(position.required(&mut value, 0x80)?)?;
+        let max_pdu_size = unsigned(position.required(&mut value, 0x81)?)?;
+        position.finish_sequence(value, 1)?;
         Ok(Self {
             max_sdu_size,
             max_pdu_size,
@@ -43,7 +41,7 @@ pub struct SecurityDomain<'a> {
     pub life_cycle: u8,
     /// OPEN content-management restrictions from SAIP openPersoData (GP tag D9).
     pub open_restrictions: Option<u8>,
-    personalization: &'a [u8],
+    pub(super) cat_tp_parameters: Option<CatTpParameters>,
     pub parent: Option<&'a [u8]>,
     pub management_data: ManagementData<'a>,
     /// C9 supplied Administration Session or DNS Resolution parameters.
@@ -136,12 +134,7 @@ impl<'a> ManagementData<'a> {
 }
 
 fn aid<'a>(data: &mut &'a [u8]) -> Result<&'a [u8]> {
-    required(data, 0x4f).and_then(|v| {
-        (5..=16)
-            .contains(&v.len())
-            .then_some(v)
-            .ok_or(Error::Encoding)
-    })
+    crate::required_aid(data, 0x4f)
 }
 
 /// Transport keys borrowed from the provisioned security domain.
@@ -259,50 +252,28 @@ fn ram_lv<'a>(data: &mut &'a [u8]) -> Result<&'a [u8]> {
 
 impl<'a> SecurityDomain<'a> {
     pub(super) fn parse(pe: &'a [u8]) -> Result<Self> {
-        Self::parse_profile(pe, None)
+        Self::parse_profile(pe, &mut super::PePosition::default())
     }
 
     pub(super) fn parse_profile(
         mut pe: &'a [u8],
-        mut position: Option<&mut super::PePosition>,
+        position: &mut super::PePosition,
     ) -> Result<Self> {
-        let mut instance = required(&mut pe, 0xa1)?;
-        let package = aid(&mut instance)?;
-        let module = aid(&mut instance)?;
-        let instance_aid = aid(&mut instance)?;
-        let parent = if instance.first() == Some(&0x4f) {
-            Some(aid(&mut instance)?)
-        } else {
-            None
-        };
-        let privileges = required(&mut instance, 0x82)?;
+        let instance = position.required(&mut pe, 0xa1)?;
+        let instance = crate::application::ProfileInstance::parse(instance, position, |state| {
+            matches!(state, 0x03 | 0x07 | 0x0f | 0x83 | 0x87 | 0x8b | 0x8f)
+        })?;
+        let privileges = instance.privileges;
         if !matches!(privileges.len(), 1 | 3) || privileges[0] & 0x80 == 0 {
+            position.mark(privileges);
             return Err(Error::Encoding);
         }
-        let life_cycle = if instance.first() == Some(&0x83) {
-            let [state] = required(&mut instance, 0x83)? else {
-                return Err(Error::Encoding);
-            };
-            // TCA §8.7.3 assigns GP Security Domain life cycle states.
-            if !matches!(state, 0x03 | 0x07 | 0x0f | 0x83 | 0x87 | 0x8b | 0x8f) {
-                if let Some(position) = position {
-                    position.mark(core::slice::from_ref(state));
-                }
-                return Err(Error::Conflict);
-            }
-            *state
-        } else {
-            7
-        };
-        let parameters = required(&mut instance, 0xc9)?;
-        let (instance, provider) = crate::application::split_profile_provider(instance)?;
+        let parameters = instance.parameters;
         let mut list = |input: &mut &'a [u8], tag| -> Result<&'a [u8]> {
             let start = *input;
             let entries = required(input, tag)?;
             if entries.is_empty() {
-                if let Some(position) = position.as_deref_mut() {
-                    position.mark(start);
-                }
+                position.mark(start);
                 return Err(Error::Encoding);
             }
             Ok(entries)
@@ -316,49 +287,47 @@ impl<'a> SecurityDomain<'a> {
         if pe.first() == Some(&0xa3) {
             management_data.read_records(list(&mut pe, 0xa3)?)?;
         }
-        let mut open_restrictions = None;
-        let personalization = pe;
-        while !pe.is_empty() {
-            let start = pe;
-            let (tag, mut value) = take(&mut pe)?;
-            if matches!(tag, 0xa2 | 0xa3) {
-                if let Some(position) = position.as_deref_mut() {
-                    position.mark(start);
-                }
-                return Err(Error::Encoding);
-            }
-            if tag == 0xa4 {
-                if open_restrictions.is_some() {
+        let open_restrictions = if pe.first() == Some(&0xa4) {
+            let mut value = required(&mut pe, 0xa4)?;
+            // TCA §8.6.6. The explicit PRIVATE 25 tag disables automatic
+            // tagging here. The optional contactless parameters retain tag 04.
+            let mut restriction = 0;
+            if value.first() == Some(&0xd9) {
+                let [bits] = position.required(&mut value, 0xd9)? else {
+                    return Err(Error::Encoding);
+                };
+                if bits & 0x80 != 0 {
                     return Err(Error::Encoding);
                 }
-                let mut restriction = None;
-                while !value.is_empty() {
-                    let (parameter, data) = take(&mut value)?;
-                    if parameter == 0xd9 {
-                        let [bits] = data else {
-                            return Err(Error::Encoding);
-                        };
-                        if bits & 0x80 != 0 || restriction.replace(*bits).is_some() {
-                            return Err(Error::Encoding);
-                        }
-                    }
-                }
-                open_restrictions = Some(restriction.unwrap_or(0));
+                restriction = *bits;
             }
-        }
+            if value.first() == Some(&4) {
+                position.required(&mut value, 4)?;
+            }
+            position.finish_tagged_sequence(value, |_| false)?;
+            Some(restriction)
+        } else {
+            None
+        };
+        let cat_tp_parameters = if pe.first() == Some(&0xa5) {
+            Some(CatTpParameters::parse(required(&mut pe, 0xa5)?, position)?)
+        } else {
+            None
+        };
+        position.finish_sequence(pe, 5)?;
         Ok(Self {
-            aid: instance_aid,
-            provider,
-            package,
-            module,
+            aid: instance.aid,
+            provider: instance.provider,
+            package: instance.package,
+            module: instance.class,
             privileges,
-            life_cycle,
+            life_cycle: instance.life_cycle,
             open_restrictions,
-            personalization,
-            parent,
+            cat_tp_parameters,
+            parent: instance.parent,
             management_data,
             parameters,
-            instance_options: instance,
+            instance_options: instance.options,
             keys,
         })
     }
@@ -549,21 +518,6 @@ impl<'a> SecurityDomain<'a> {
             }
         }
         Ok(parameter)
-    }
-
-    pub(super) fn cat_tp_parameters(&self) -> Result<Option<CatTpParameters>> {
-        let mut fields = self.personalization;
-        let mut parameters = None;
-        while !fields.is_empty() {
-            let (tag, value) = take(&mut fields)?;
-            match tag {
-                0xa5 if parameters.is_none() => parameters = Some(CatTpParameters::parse(value)?),
-                0x85 | 0xa5 => return Err(Error::Encoding),
-                0xa1..=0xa4 if parameters.is_some() => return Err(Error::Encoding),
-                _ => (),
-            }
-        }
-        Ok(parameters)
     }
 
     pub(super) fn has_card_reset_privilege(&self) -> bool {
@@ -1268,11 +1222,7 @@ impl ImplicitApplications {
 impl InstalledProfile {
     /// CAT-TP personalization of this profile's MNO-SD, when supplied.
     pub fn cat_tp_parameters(&self) -> Option<CatTpParameters> {
-        self.security_domains()
-            .next()?
-            .cat_tp_parameters()
-            .ok()
-            .flatten()
+        self.security_domains().next()?.cat_tp_parameters
     }
 
     /// GP can replace a channel assignment only while the issuer holds it.
