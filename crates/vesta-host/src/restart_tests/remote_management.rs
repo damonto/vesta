@@ -53,6 +53,14 @@ fn ram_without_rfm_accepts_broadcast_and_sms_record_after_reopen() {
     std::fs::remove_file(path).unwrap();
 }
 
+fn early_direct_download() -> Vec<u8> {
+    // pySim SCP80, counter 4: request an early SMS-DELIVER-REPORT, then lock RFM.
+    hex(concat!(
+        "80c2000053d151820283818b4b400291217ff6622191000000003d0270000038151e191212c00003",
+        "44d33e4aa616bf62e49dbfcc87ceb4fdb7754044d615c168ba95d77c8f31b67263104788486792ac704bf922005be1f1"
+    ))
+}
+
 #[test]
 #[ignore = "requires the controlled RAM order from prepare-lab.py"]
 fn ram_early_sms_runs_the_tail_only_after_final_delivery() {
@@ -129,11 +137,7 @@ fn ram_early_sms_runs_the_tail_only_after_final_delivery() {
 #[test]
 #[ignore = "requires the controlled RAM order from prepare-lab.py"]
 fn direct_ram_tail_waits_for_receipt_delivery_across_t0_and_t1() {
-    // pySim SCP80, counter 4: request an early SMS-DELIVER-REPORT, then lock RFM.
-    let download = hex(concat!(
-        "80c2000053d151820283818b4b400291217ff6622191000000003d0270000038151e191212c00003",
-        "44d33e4aa616bf62e49dbfcc87ceb4fdb7754044d615c168ba95d77c8f31b67263104788486792ac704bf922005be1f1"
-    ));
+    let download = early_direct_download();
     let state = |host: &Host| {
         host.card
             .active_profile()
@@ -197,6 +201,63 @@ fn direct_ram_tail_waits_for_receipt_delivery_across_t0_and_t1() {
         assert_eq!(counter, 4);
         drop(host);
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires the controlled RAM order from prepare-lab.py"]
+fn sdk_reports_committed_response_when_ota_delivery_fails() {
+    let mut download = early_direct_download();
+    download.push(0);
+    for protocol in [crate::Protocol::T0, crate::Protocol::T1] {
+        for fail_delivery in [false, true] {
+            let path = ota_database(
+                &format!("sdk-delivery-{protocol:?}-{fail_delivery}"),
+                "VESTA-RAM.der",
+                None,
+            );
+            let mut card = crate::Card::open(&path, Default::default()).unwrap();
+            if fail_delivery {
+                card.host
+                    .db
+                    .fail_write(Fault::new(Write::Insert, "gp_records"));
+            }
+            let mut session = card.power_on(protocol).unwrap();
+            let result = session.transmit(&download);
+            let reply = if fail_delivery {
+                let Err(crate::HostError::AfterResponse { response, .. }) = result else {
+                    panic!("expected a committed response, got {result:?}");
+                };
+                assert!(matches!(
+                    session.reset(),
+                    Err(crate::HostError::RequiresReopen)
+                ));
+                response
+            } else {
+                result.unwrap()
+            };
+            assert!(!reply.data().is_empty());
+            assert_eq!(reply.status_word(), 0x9000);
+            session.power_off();
+            drop(card);
+            let host = Host::open(&path, None).unwrap();
+            let state = host
+                .card
+                .active_profile()
+                .unwrap()
+                .image
+                .native_application_state(&hex("f056455354d001"));
+            assert_eq!(state, Some(if fail_delivery { 3 } else { 0x83 }));
+            let counter: u64 = host
+                .db
+                .query_row(registry_records::SCP80_COUNTERS_VALUE_BY_ALL, [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(counter, 4);
+            drop(host);
+            std::fs::remove_file(path).unwrap();
+        }
     }
 }
 

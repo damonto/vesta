@@ -3,90 +3,71 @@ use crate::runtime::{configuration, platform_entropy, PROFILE_CAPACITY};
 use crate::storage::access::card as card_records;
 use crate::storage::access::profiles as profile_records;
 use crate::storage::{fields, Store};
-use crate::{aka, ara, private_fs, storage::schema, Error};
-use std::{fs, io::Read, path::Path};
-use vesta_card::{
-    lsi::MepMode, Card, CardProfile, ProfileDetails, RulesAuthorisationTable, TreInfo,
+use crate::{
+    aka, ara, private_fs, storage::schema, Error, FactoryConfig, HostError, MepMode, MepPorts,
 };
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+use vesta_card::{Card, CardProfile, ProfileDetails, TreInfo};
+
+/// Create and atomically publish a new card database at an unused path.
+pub fn create_card(path: impl AsRef<Path>, config: &FactoryConfig) -> Result<(), HostError> {
+    if !crate::RSP_V3 && config.ports.is_some() {
+        return Err(HostError::configuration(
+            "multiple eSIM ports require an rsp-v3 build",
+        ));
+    }
+    personalise(path.as_ref(), config)
+}
 
 #[cfg(test)]
 pub(crate) fn init(path: &Path, eid: [u8; 16]) -> Result<(), Error> {
-    personalise(path, eid, Personalisation::for_test())
+    Ok(create_card(
+        path,
+        &FactoryConfig::for_test(eid.try_into()?),
+    )?)
 }
 
-#[derive(Default)]
-pub(crate) struct Personalisation<'a> {
-    pub(crate) removable: bool,
-    pub(crate) roots: &'a [&'a str],
-    pub(crate) rat: Option<&'a RulesAuthorisationTable>,
-    pub(crate) factory_dp: Option<(&'a str, Option<[u8; 20]>)>,
-    pub(crate) factory_tests: &'a [&'a Path],
-    pub(crate) factory_umpc: Option<[u8; 5]>,
-    pub(crate) gba_local_key_slots: Option<std::num::NonZeroU8>,
-    pub(crate) gba_local_rules: &'a [aka::gba::local::Rule],
-    pub(crate) factory_env_classes: Option<&'a [u8]>,
-    pub(crate) ports: Option<(u8, MepMode)>,
-    pub(crate) additional_euicc_info: Option<&'a [u8]>,
-    pub(crate) tre: Option<&'a TreInfo>,
-    pub(crate) certification_data: Option<(&'a str, &'a str)>,
-    pub(crate) sas_accreditation_number: &'a str,
-    pub(crate) pp_version: Option<[u8; 3]>,
-}
-
-#[cfg(test)]
-impl Personalisation<'_> {
-    pub(crate) fn for_test() -> Self {
-        Self {
-            certification_data: vesta_card::RSP_V3.then_some(("1.3.6.1.4.1.32473/Vesta test", "")),
-            ..Self::default()
-        }
-    }
-}
-
-pub(crate) fn personalise(
-    path: &Path,
-    eid: [u8; 16],
-    options: Personalisation<'_>,
-) -> Result<(), Error> {
-    log::debug!("Creating card database {} eid={eid:02X?}", path.display());
-    let Personalisation {
-        removable,
-        roots,
-        rat,
-        factory_dp,
-        factory_tests,
-        factory_umpc,
-        gba_local_key_slots,
-        gba_local_rules,
-        factory_env_classes,
-        ports,
-        additional_euicc_info,
-        tre,
-        certification_data,
-        sas_accreditation_number,
-        pp_version,
-    } = options;
+pub(crate) fn personalise(path: &Path, config: &FactoryConfig) -> Result<(), HostError> {
+    let (highest_port, mode) = match config.ports {
+        None => (0, MepMode::B),
+        Some(MepPorts { total, mode }) if (2..=32).contains(&total) => (total - 1, mode),
+        Some(_) => return Err(HostError::configuration("expected 2 to 32 MEP ports")),
+    };
     // SGP.22 §§2.4.10, 3.4 and 5.7.3 constrain removable factory configurations.
     let discrete = TreInfo::default();
-    let tre = if removable {
-        if roots.is_empty() {
-            return Err("a removable eUICC requires at least one Root SM-DS address".into());
+    let tre = if config.removable {
+        if config.root_ds.is_empty() {
+            return Err(HostError::configuration(
+                "a removable eUICC requires at least one Root SM-DS address",
+            ));
         }
-        if ports.is_some_and(|(highest, _)| highest != 0) {
-            return Err("MEP is defined only for non-removable eUICCs".into());
+        if config.ports.is_some() {
+            return Err(HostError::configuration(
+                "MEP is defined only for non-removable eUICCs",
+            ));
         }
-        if tre.is_some_and(|info| info.product_reference().is_some()) {
-            return Err("a removable eUICC requires a discrete TRE".into());
+        if config
+            .tre
+            .as_ref()
+            .is_some_and(|info| info.product_reference().is_some())
+        {
+            return Err(HostError::configuration(
+                "a removable eUICC requires a discrete TRE",
+            ));
         }
         Some(&discrete)
     } else {
-        tre
+        config.tre.as_ref()
     };
-    let (highest_port, mode) = ports.unwrap_or((0, MepMode::B));
-    let card_eid = vesta_card::Eid::try_from(eid)?;
+    let eid = config.eid.into_bytes();
+    log::debug!("Creating card database {} eid={eid:02X?}", path.display());
     publish(path, |db| {
         schema::create(db)?;
-        for root in roots {
+        for root in &config.root_ds {
             db.execute(card_records::INSERT_ROOT_DISCOVERY, [root])?;
         }
         db.execute(
@@ -102,41 +83,45 @@ pub(crate) fn personalise(
                 fields![tre.product_reference(), tre.uses_remote_memory()],
             )?;
         }
-        if let Some(info) = additional_euicc_info {
+        if let Some(info) = config.additional_euicc_info.as_deref() {
             db.execute(card_records::INSERT_EUM_INFO, [info])?;
         }
-        if let Some((name, ci)) = factory_dp {
+        if let Some((name, ci)) = &config.default_dp {
             db.execute(
                 card_records::INSERT_FACTORY_DP,
                 fields![name, ci.as_ref().map(|v| v.as_slice())],
             )?;
             db.execute(card_records::INSERT_CONFIGURED_DP, [])?;
         }
-        if let Some(rat) = rat {
+        if let Some(rat) = &config.rat {
             db.execute(card_records::SET_FACTORY_RAT_DER, [rat.as_der()])?;
         }
-        aka::gba::local::personalise(db, gba_local_key_slots, gba_local_rules)?;
-        if let Some(value) = factory_umpc {
+        aka::gba::local::personalise(db, config.gba_local_key_slots, &config.gba_local_rules)?;
+        if let Some(value) = config.factory_umpc {
             db.execute(card_records::INSERT_FACTORY_UMPC, [value.as_slice()])?;
         }
-        if let Some(value) = factory_env_classes {
-            db.execute(card_records::INSERT_FACTORY_ENV_CLASSES, [value])?;
+        if let Some(value) = &config.factory_env_classes {
+            db.execute(card_records::INSERT_FACTORY_ENV_CLASSES, [value.as_bytes()])?;
         }
-        if let Some((label, url)) = certification_data {
+        if let Some((label, url)) = &config.certification_data {
             db.execute(
                 card_records::INSERT_FACTORY_CERTIFICATION,
                 fields![label, url],
             )?;
         }
-        if !sas_accreditation_number.is_empty() {
-            db.execute(card_records::INSERT_FACTORY_SAS, [sas_accreditation_number])?;
+        if !config.sas_accreditation_number.is_empty() {
+            db.execute(
+                card_records::INSERT_FACTORY_SAS,
+                [&config.sas_accreditation_number],
+            )?;
         }
-        if let Some(version) = pp_version {
+        if let Some(version) = config.pp_version {
             db.execute(card_records::INSERT_FACTORY_PP, [version.as_slice()])?;
         }
-        let mut card = configuration::load(db, card_eid, highest_port, mode)?;
-        install_factory_tests(db, &mut card, factory_tests)
+        let mut card = configuration::load(db, config.eid, highest_port, mode)?;
+        install_factory_tests(db, &mut card, &config.factory_test_profiles)
     })
+    .map_err(HostError::Create)
 }
 
 /// SGP.22 Annex D / SGP.02 Annex H. Allocate inside the installation
@@ -174,7 +159,7 @@ pub(crate) fn available_isdp_aid(
     Ok(None)
 }
 
-fn install_factory_tests(db: &Store, card: &mut Card, profiles: &[&Path]) -> Result<(), Error> {
+fn install_factory_tests(db: &Store, card: &mut Card, profiles: &[PathBuf]) -> Result<(), Error> {
     if profiles.is_empty() {
         return Ok(());
     }

@@ -46,7 +46,7 @@ enum Action {
     Sha1Block,
 }
 
-type Error = Box<dyn std::error::Error>;
+type Error = Box<dyn std::error::Error + Send + Sync>;
 
 fn read_key(path: &Path) -> Result<PrivateKey, Error> {
     PrivateKey::from_pem(&Zeroizing::new(fs::read(path)?))
@@ -60,7 +60,7 @@ fn save(path: PathBuf, pem: &[u8]) -> io::Result<()> {
     options.open(path)?.write_all(pem)
 }
 
-fn rsa_key(bits: usize, path: PathBuf) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+fn rsa_key(bits: usize, path: PathBuf) -> Result<Vec<u8>, Error> {
     if !matches!(bits, 1024 | 2048) {
         return Err("unsupported DAP modulus size".into());
     }
@@ -88,7 +88,7 @@ fn rsa_key(bits: usize, path: PathBuf) -> Result<Vec<u8>, Box<dyn std::error::Er
     Ok(public.to_der()?)
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Error> {
     let bytes = match Options::parse().action {
         Action::EcKey {
             parameter,

@@ -119,7 +119,7 @@ lab=/tmp/vesta-lab
 In a second terminal, point the harness at the release binary, the prepared lab and the independent reader client. The public identity and CA below come from the sysmocom setup above.
 
 ```sh
-cargo build --locked --release -p vesta-host --features fixture-tools
+cargo build --locked --release -p vesta-cli --features fixture-tools
 lab=/tmp/vesta-lab
 python3 crates/vesta-testkit/tools/check-linux.py \
   --vesta "$PWD/target/release/vesta" --lab "$lab" --lpac lpac \
@@ -135,7 +135,7 @@ Use the single order selector `local` for all controlled orders. Use distinct ex
 From the Vesta repository, build both binaries and prepare a fresh lab as described above. Use a Python environment with pySim and its osmo-smdpp server dependencies, and the Linux USB/IP and PC/SC setup used by check-linux.py. Set PYSIM to the absolute path of the pySim checkout. The recorded run used pySim revision `aa5048dd4e9370f1524099bf750d372ac9b601b5`.
 
 ```sh
-cargo build --locked -p vesta-host --no-default-features --features rsp-v3
+cargo build --locked -p vesta-cli --no-default-features --features rsp-v3
 (cd ../euicc-go && go build -o /tmp/euicc-v31 ./cmd/euicc)
 python3 crates/vesta-testkit/tools/check-euicc-go-v3.py \
   --euicc /tmp/euicc-v31 --vesta target/debug/vesta \

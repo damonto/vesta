@@ -2,7 +2,7 @@
 
 For required checks before contributing, see [Verification](../../CONTRIBUTING.md#verification). Run the commands below from the repository root.
 
-The external Linux, MEP, RPM, wide-notification and Annex K download checkers inspect stopped cards with a fixture-enabled host. Build their test executable with `cargo build --locked -p vesta-host --features fixture-tools`. For v3, add `--no-default-features --features rsp-v3`. The fixture commands and write-failure switches are compiled only with this feature.
+The external Linux, MEP, RPM, wide-notification and Annex K download checkers inspect stopped cards with a fixture-enabled host. Build their test executable with `cargo build --locked -p vesta-cli --features fixture-tools`. For v3, add `--no-default-features --features rsp-v3`. The fixture commands and write-failure switches are compiled only with this feature.
 
 ## Functional test framework
 
@@ -14,7 +14,7 @@ For routine development, run `cargo test --locked --workspace`. To include fixtu
 
 The ordinary tests replay independent TLS-PSK server flights and verify GlobalPlatform DAP signatures over `Vesta GP Load File DAP test`. Each DAP vector records the curve reference or RSA modulus size, public point or modulus, and signature in hex. The RSA public exponent is 65537. Optional live peer tests use the TLS backend supplied by the external peer, including Python's `ssl` module for the Python servers. [TLS records](../../crates/vesta-testkit/fixtures/tls-psk/README.md) · [DAP vectors](../../crates/vesta-testkit/fixtures/gp-dap.txt)
 
-The vpcd unit and process tests use local TCP listeners to exercise partial frames, deadlines, response delivery, reconnect and SIGTERM. Run them with `cargo test --locked -p vesta-host vpcd` and `cargo test --locked -p vesta-host --test vpcd`; allow loopback sockets if running inside a sandbox. The [PC/SC procedure](../design/interoperability.md#vpcd-through-pcsc) additionally requires the independent vpcd driver and an LPA.
+Run `cargo test --locked -p vesta-cli` for the USB/IP, vpcd and Remote UIM adapters. On Linux the vpcd tests exercise frame writes, deadlines, reconnect and SIGTERM over loopback TCP. The QMI tests use Unix sockets and pseudo-terminals to simulate a proxy and modem. For an end-to-end vpcd check, use the independent vpcd driver and an LPA. [PC/SC procedure](../design/interoperability.md#vpcd-through-pcsc)
 
 ```sh
 lab_parent=$(mktemp -d)
@@ -26,6 +26,8 @@ VESTA_TEST_LAB="$lab_parent/lab" \
 VESTA_TS48_DER="$lab_parent/lab/smdpp-data/upp/VESTA.der" \
     cargo test --locked --workspace --no-default-features --features rsp-v3 -- --include-ignored
 ```
+
+The SDK identity-sharing test uses the lab's PEM key by default. To exercise a token holding the matching eUICC key, set `VESTA_TEST_PKCS11_MODULE`, `VESTA_TEST_PKCS11_SERIAL`, `VESTA_TEST_PKCS11_KEY_ID` and `VESTA_TEST_PKCS11_PIN_FILE` to the same four values accepted by `vesta serve --pkcs11`. With `VESTA_TEST_LAB` set, run `cargo test --locked -p vesta-host --test sdk two_cards_share_a_download_identity_across_reopen -- --ignored`.
 
 ## Measure a single card with 5,000 Profiles
 

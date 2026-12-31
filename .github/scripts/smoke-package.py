@@ -86,7 +86,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("edition", choices=SGP_VERSIONS)
-    parser.add_argument("version", help="expected vesta-host package version")
+    parser.add_argument("version", help="expected vesta-cli package version")
     parser.add_argument("--inspect-macos", metavar="MIN_VERSION",
                         help="inspect the packaged Mach-O executable for this deployment target")
     args = parser.parse_args()

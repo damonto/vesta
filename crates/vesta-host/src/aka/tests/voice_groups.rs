@@ -16,7 +16,7 @@ fn group_key_rotation_subscription_checks_and_profile_deletion() {
     let slot = |service, group, input| {
         voice_group::provision(&path, ICCID, AID, service, group, "1", input)
     };
-    let hex = |s| crate::cli::parse_hex_octets(s).unwrap();
+    let hex = |s| crate::input::parse_hex_octets(s).unwrap();
     let send = |host: &mut Host, s| host.transmit(&hex(s));
     let mut host = card(&path, &archived());
     select(&mut host);

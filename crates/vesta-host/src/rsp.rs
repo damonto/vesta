@@ -7,6 +7,8 @@ mod notifications;
 mod rpm;
 mod stage;
 
+#[cfg(feature = "fixture-tools")]
+pub use notifications::seed_notification;
 pub(crate) use notifications::{management_notification, receipt_number_available};
 pub(crate) use rpm::save_metadata;
 

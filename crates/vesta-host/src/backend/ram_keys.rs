@@ -869,11 +869,11 @@ mod tests {
 
         let mut host = open(&path);
         // pySim SMS command vectors for GET DATA FF21, protected with either key set.
-        let old_packet = crate::cli::parse_hex_octets(
+        let old_packet = crate::input::parse_hex_octets(
             "0028151e001212c00003dc5d2f8e31fb5ac0fb1e9c9da32c9f47715b4b978f59067ff5ff79dc050c44a8",
         )
         .unwrap();
-        let new_packet = crate::cli::parse_hex_octets(
+        let new_packet = crate::input::parse_hex_octets(
             "0028151e001212c00003af0964ecfb9c3accb4cc7760acd21a13e8fa77006ca79bcd4bd3566a1273f662",
         )
         .unwrap();

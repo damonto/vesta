@@ -64,25 +64,22 @@ fn saip_implicit_selection_and_optional_inventory_survive_reopen() {
     std::fs::write(&upp, build(0x42, 0x41)).unwrap();
     let sd = hex("f056455354d0");
     let app = hex("f0564553540101");
-    for (ports, mode) in [
-        (0, MepMode::B),
-        (1, MepMode::B),
-        (1, MepMode::A2),
-        (1, MepMode::A1),
-    ] {
+    for mode in PORT_MODES {
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            Personalisation {
-                factory_tests: &[&upp],
-                ports: Some((ports, mode)),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                factory_test_profiles: vec![upp.clone()],
+                ports: mode.map(|mode| MepPorts { total: 2, mode }),
+                ..FactoryConfig::for_test(Eid::EXAMPLE)
             },
         )
         .unwrap();
         let host = Host::open(&path, None).unwrap();
         let image = &host.card.profiles()[0].image;
-        assert_eq!(host.card.port_states().count(), usize::from(ports) + 1);
+        assert_eq!(
+            host.card.port_states().count(),
+            usize::from(mode.is_some()) + 1
+        );
         assert_eq!(image.implicit_application(1), Some(app.as_slice()));
         assert_eq!(image.implicit_application(2), Some(sd.as_slice()));
         host.db
@@ -154,25 +151,22 @@ fn csim_template_revisions_preserve_access_rules_and_replay() {
     let path = std::env::temp_dir().join(format!("vesta-csim-v2-{}.redb", std::process::id()));
     let upp = path.with_extension("der");
     std::fs::write(&upp, build(false, &[2])).unwrap();
-    for (ports, mode) in [
-        (0, MepMode::B),
-        (1, MepMode::B),
-        (1, MepMode::A2),
-        (1, MepMode::A1),
-    ] {
+    for mode in PORT_MODES {
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            Personalisation {
-                factory_tests: &[&upp],
-                ports: Some((ports, mode)),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                factory_test_profiles: vec![upp.clone()],
+                ports: mode.map(|mode| MepPorts { total: 2, mode }),
+                ..FactoryConfig::for_test(Eid::EXAMPLE)
             },
         )
         .unwrap();
         let host = Host::open(&path, None).unwrap();
         assert_eq!(rule(&host.card.profiles()[0].image, 0x6f54), Some(2));
-        assert_eq!(host.card.port_states().count(), usize::from(ports) + 1);
+        assert_eq!(
+            host.card.port_states().count(),
+            usize::from(mode.is_some()) + 1
+        );
         drop(host);
         std::fs::remove_file(&path).unwrap();
     }
@@ -255,19 +249,13 @@ fn df5gs_versions_preserve_geometry_and_replay() {
     let path = std::env::temp_dir().join(format!("vesta-df5gs-{}.redb", std::process::id()));
     let upp = path.with_extension("der");
     std::fs::write(&upp, build(3, false)).unwrap();
-    for (ports, mode) in [
-        (0, MepMode::B),
-        (1, MepMode::B),
-        (1, MepMode::A2),
-        (1, MepMode::A1),
-    ] {
+    for mode in PORT_MODES {
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            Personalisation {
-                factory_tests: &[&upp],
-                ports: Some((ports, mode)),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                factory_test_profiles: vec![upp.clone()],
+                ports: mode.map(|mode| MepPorts { total: 2, mode }),
+                ..FactoryConfig::for_test(Eid::EXAMPLE)
             },
         )
         .unwrap();
@@ -281,7 +269,10 @@ fn df5gs_versions_preserve_geometry_and_replay() {
                 .len(),
             124
         );
-        assert_eq!(host.card.port_states().count(), usize::from(ports) + 1);
+        assert_eq!(
+            host.card.port_states().count(),
+            usize::from(mode.is_some()) + 1
+        );
 
         drop(host);
         std::fs::remove_file(&path).unwrap();

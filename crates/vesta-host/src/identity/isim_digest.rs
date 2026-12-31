@@ -1,7 +1,7 @@
 //! Issuer-provisioned ISIM HTTP Digest for TS 31.103 §7.1.2.2.
 //! The APDU has no request line or nonce count. This provider handles the
 //! initial MD5-sess request for a fixed method and URI with qop=auth.
-use crate::cli::{parse_hex_octets, parse_iccid};
+use crate::input::{parse_hex_octets, parse_iccid};
 use crate::Error;
 use md5::{Digest, Md5};
 use std::{fs, io::ErrorKind, path::Path};

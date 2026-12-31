@@ -128,6 +128,7 @@ pub(crate) const READ_CARD_ARA_POLICY: Operation = Operation::read(0, |store, _|
     )
 });
 
+#[cfg(any(test, feature = "cli-support"))]
 pub(crate) const SAVE_CARD_ARA_POLICY: Operation = Operation::write(2, |store, args| {
     insert(
         store,
@@ -141,6 +142,7 @@ pub(crate) const SAVE_CARD_ARA_POLICY: Operation = Operation::write(2, |store, a
     )
 });
 
+#[cfg(any(test, feature = "cli-support"))]
 pub(crate) const REMOVE_CARD_ARA_POLICY: Operation = Operation::write(0, |store, _| {
     erase(
         store,
@@ -156,8 +158,10 @@ insertion!(
     Conflict::Update(&["records", "refresh"])
 );
 
+#[cfg(any(test, feature = "cli-support"))]
 removal!(REMOVE_ARA_ABSENT_MASTERS, ARA_ABSENT_MASTERS, &["iccid"]);
 
+#[cfg(any(test, feature = "cli-support"))]
 insertion!(
     SAVE_ARA_POLICY_BY_ALL,
     ARA_POLICY,
@@ -165,6 +169,7 @@ insertion!(
     Conflict::Ignore
 );
 
+#[cfg(any(test, feature = "cli-support"))]
 pub(crate) const SAVE_ARA_CLIENTS: Operation = Operation::write(3, |store, args| {
     Ok({
         let mut outcome = Outcome::default();
@@ -192,6 +197,7 @@ pub(crate) const SAVE_ARA_CLIENTS: Operation = Operation::write(3, |store, args|
     })
 });
 
+#[cfg(any(test, feature = "cli-support"))]
 pub(crate) const INSERT_ARA_CLIENT_REGISTRY: Operation = Operation::write(3, |store, args| {
     insert(
         store,
@@ -206,6 +212,7 @@ pub(crate) const INSERT_ARA_CLIENT_REGISTRY: Operation = Operation::write(3, |st
     )
 });
 
+#[cfg(any(test, feature = "cli-support"))]
 insertion!(
     SAVE_ARA_CLIENT_KEYS,
     ARA_CLIENT_KEYS,
@@ -213,6 +220,7 @@ insertion!(
     Conflict::Update(&["keyset"])
 );
 
+#[cfg(any(test, feature = "cli-support"))]
 insertion!(
     SAVE_ARA_KEYS,
     ARA_KEYS,

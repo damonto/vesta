@@ -264,11 +264,16 @@ fn peer_switch_binds_download_and_discovery_to_the_authenticated_server() {
     };
     let eid = parse_eid("89049032123451234512345678901235").unwrap();
     // A duplicate primary address would otherwise make one DP unreachable.
-    assert!(Identity::load(&dir, additional.clone(), &eid, None)
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("duplicate RSP server"));
+    assert!(Identity::load(
+        &dir,
+        crate::PeerPolicy::SmdpAddress(additional.clone()),
+        &eid,
+        None
+    )
+    .err()
+    .unwrap()
+    .to_string()
+    .contains("duplicate RSP server"));
     let path = std::env::temp_dir().join(format!("vesta-peers-{}.redb", std::process::id()));
     init(&path, eid).unwrap();
     let mut host = Host::open(&path, Some((&dir, PRIMARY))).unwrap();

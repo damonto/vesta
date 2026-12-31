@@ -15,6 +15,7 @@ use crate::crypto::{
     sha256,
 };
 use crate::der::Result;
+use crate::PeerPolicy;
 pub(crate) use card_signers::{CardSigner, CardSigners, SignerId};
 pub use roles::SigningChain;
 pub(crate) use servers::{Server, Servers};
@@ -23,7 +24,7 @@ use std::{
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
-pub(crate) use token::TokenConfig;
+pub use token::{Pkcs11Module, Pkcs11Signer};
 use vesta_card::Sw;
 pub struct Identity {
     pub signers: CardSigners,
@@ -109,12 +110,12 @@ pub enum AuthenticationCertificateError {
 impl Identity {
     pub fn load(
         dir: &Path,
-        address: String,
+        peer: PeerPolicy,
         eid: &[u8; 16],
-        token: Option<TokenConfig<'_>>,
-    ) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+        token: Option<Pkcs11Signer>,
+    ) -> std::result::Result<Self, crate::Error> {
         let signers = CardSigners::load(dir, eid, token)?;
-        let servers = Servers::load(dir, address, &signers.primary().root)?;
+        let servers = Servers::load(dir, peer, &signers.primary().root)?;
         Ok(Self {
             signers,
             servers,

@@ -8,14 +8,16 @@ To trace a terminal command, follow it from the CCID reader to card-side APDU di
 | --- | --- |
 | Power-up, reset, logical channels, APDU status words, and profile switching | Start with [command dispatch](crates/vesta-card/src/dispatch.rs) in `vesta-card` to locate the card-side module. |
 | SAIP installation, CAP validation and linking, Java Card execution, and snapshot recovery | In `vesta-profile`, distinguish [SAIP interpretation](crates/vesta-profile/src/saip.rs), [CAP linking](crates/vesta-profile/src/cap/link.rs), [VM execution](crates/vesta-profile/src/jcvm/execute.rs), and [installed profile recovery](crates/vesta-profile/src/recovery.rs). |
-| USB descriptors, CCID frames, T=0 transport, and USB/IP | Keep the reader in `vesta-ccid` independent of the card implementation. Use the [ReaderCard interface](crates/vesta-ccid/src/lib.rs). |
+| USB descriptors, CCID frames and T=0 transport | Keep the reader in `vesta-ccid` independent of the card implementation. Use the [ReaderCard interface](crates/vesta-ccid/src/lib.rs). |
+| External reader connections | The CLI runs the [USB/IP exporter](crates/vesta-cli/src/usbip.rs), [vpcd client](crates/vesta-cli/src/vpcd.rs) and [Qualcomm Remote UIM service](crates/vesta-cli/src/uim_remote.rs). |
 | AKA, SQN windows, test Profile credentials and SUCI encoding | Start in [vesta-aka](crates/vesta-aka/src/lib.rs). Keep credential access and durable counter updates in the [host backend](crates/vesta-host/src/aka.rs). |
 | BSP, SCP03, SCP11 rules, SCP80 and optional SCP81 | Use [vesta-scp](crates/vesta-scp/src/lib.rs) for protocol logic and [vesta-platform](crates/vesta-platform/src/lib.rs) for BSP key operations. |
 | ES10b authentication, BPP ordering, admission, RPM and device change | Start with [portable RSP](crates/vesta-rsp/src/lib.rs) and follow the [host adapter](crates/vesta-host/src/rsp.rs). |
 | Profile registration, removal, PIN alignment and indexed lookups | Keep changes to installation order and indexes in the [directory](crates/vesta-card/src/directory.rs). Check the [ES10 listing](crates/vesta-card/src/es10/list.rs) and [switching](crates/vesta-card/src/switching.rs) paths. |
 | Host reader and card services | Follow [reader callbacks](crates/vesta-host/src/runtime/reader.rs) into the [transaction](crates/vesta-host/src/runtime/transaction.rs). Implement card services in the [backend](crates/vesta-host/src/backend.rs). |
 | Card storage and reopening | Pair [incremental writes](crates/vesta-host/src/storage.rs) with [recovery](crates/vesta-host/src/runtime/recovery.rs). Keep commit decisions in the runtime. |
-| Host CLI, identity and factory settings | Validate factory settings in the [configuration code](crates/vesta-host/src/runtime/configuration.rs) that `vesta-host` uses for both creation and reopening. |
+| Embedding a card in Rust | Start with the [public SDK](crates/vesta-host/README.md) and its [physical session](crates/vesta-host/src/sdk.rs). |
+| Host CLI, identity and factory settings | Validate factory settings in the [configuration code](crates/vesta-host/src/runtime/configuration.rs) shared by the SDK and the [standalone CLI](crates/vesta-cli/src/cli.rs). |
 | Cross-crate behavior, protocol fixtures, and independent client tools | Put cross-component cases in the [vesta-testkit test suite](crates/vesta-testkit/tests/). Reuse [public test vectors](crates/vesta-testkit/fixtures/) where possible. |
 
 ## Implementation conventions

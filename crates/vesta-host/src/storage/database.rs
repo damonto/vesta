@@ -215,6 +215,7 @@ impl Store {
         self.migrate(MIGRATION_STEPS)
     }
 
+    #[cfg(any(test, feature = "cli-support"))]
     pub(crate) fn inspect_format(path: &Path) -> Result<&'static str> {
         let snapshot = builder().open_read_only(path)?;
         pending_migrations(&snapshot.begin_read()?, MIGRATION_STEPS)?;

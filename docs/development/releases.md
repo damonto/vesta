@@ -11,7 +11,7 @@ For Apple Silicon, CI runs Clippy for the target and checks the linked libraries
 On Windows x64, use the MSVC Rust toolchain and Visual Studio C++ Build Tools with the Windows SDK. On Apple Silicon, use the ARM64 Rust toolchain and Xcode Command Line Tools, and run `export MACOSX_DEPLOYMENT_TARGET=15.0` to match the release packages. Run the build from the repository root.
 
 ```sh
-cargo build -j 1 --locked --release -p vesta-host
+cargo build -j 1 --locked --release -p vesta-cli
 ```
 
 The executable is `target/release/vesta.exe` on Windows or `target/release/vesta` on macOS. To build RSP v3, use `--no-default-features --features rsp-v3`.
@@ -22,7 +22,7 @@ For an optional Windows GNU build from Linux, install the MinGW-w64 x86_64 C com
 
 ```sh
 rustup target add x86_64-pc-windows-gnu
-cargo build -j 1 --locked --release -p vesta-host --target x86_64-pc-windows-gnu
+cargo build -j 1 --locked --release -p vesta-cli --target x86_64-pc-windows-gnu
 ```
 
 For Apple Silicon, put Zig 0.17.1 on `PATH` and run the commands below from the repository root. `cargo-zigbuild` uses Zig and bundled macOS library stubs to link Vesta. To package and inspect the archive on Linux, install `file`, `llvm-otool` and `llvm-readobj`. [Zig downloads](https://ziglang.org/download/) · [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
@@ -31,7 +31,7 @@ For Apple Silicon, put Zig 0.17.1 on `PATH` and run the commands below from the 
 rustup target add aarch64-apple-darwin
 cargo install --locked --version 0.25.1 cargo-zigbuild
 export MACOSX_DEPLOYMENT_TARGET=15.0
-cargo zigbuild -j 1 --locked --release -p vesta-host --bin vesta --target aarch64-apple-darwin
+cargo zigbuild -j 1 --locked --release -p vesta-cli --bin vesta --target aarch64-apple-darwin
 ```
 
 The executables appear under `target/<target>/release/`. To build v3, add `--no-default-features --features rsp-v3`. Package or copy the first edition before building the second in the same directory.

@@ -213,10 +213,9 @@ fn ara_clients_registration_conflicts_and_restart() {
     for mode in [MepMode::B, MepMode::A2, MepMode::A1] {
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            Personalisation {
-                ports: Some((1, mode)),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                ports: Some(MepPorts { total: 2, mode }),
+                ..FactoryConfig::for_test(Eid::EXAMPLE)
             },
         )
         .unwrap();
@@ -334,10 +333,9 @@ fn factory_ara_refresh_survives_reopen_and_identical_offline_import() {
     let path = std::env::temp_dir().join(format!("vesta-factory-ara-{}.redb", std::process::id()));
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            factory_tests: &[&source],
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            factory_test_profiles: vec![source],
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();

@@ -1,4 +1,4 @@
-use crate::cli::parse_eid;
+use crate::input::parse_eid;
 use crate::runtime::personalisation::init;
 use crate::runtime::Host;
 use crate::storage::access::card as card_records;

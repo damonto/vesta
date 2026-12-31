@@ -1,7 +1,6 @@
 //! Card credentials selected by the CI identifier and the legacy or v3 signing list.
 use super::card_chain::CardIssuers;
-use super::token::TokenKey;
-use super::{credential_directories, verify, SigningChain, TokenConfig};
+use super::{credential_directories, verify, Pkcs11Signer, SigningChain};
 use crate::crypto::{
     certificate::X509,
     ec::{PrivateKey, SignatureEncoding},
@@ -20,7 +19,7 @@ pub(crate) struct SignerId {
 
 enum SigningKey {
     Pem(PrivateKey),
-    Token(TokenKey),
+    Token(Pkcs11Signer),
 }
 
 pub(crate) struct CardSigner {
@@ -45,7 +44,7 @@ impl CryptoProvider for SigningKey {
 }
 
 impl CardSigner {
-    fn load(dir: &Path, eid: &[u8; 16], token: Option<TokenKey>) -> Result<Self, Error> {
+    fn load(dir: &Path, eid: &[u8; 16], token: Option<Pkcs11Signer>) -> Result<Self, Error> {
         let cert =
             |name: &str| -> Result<X509, Error> { Ok(X509::from_der(&fs::read(dir.join(name))?)?) };
         let euicc = cert("euicc.der")?;
@@ -110,9 +109,9 @@ impl CardSigners {
     pub(super) fn load(
         dir: &Path,
         eid: &[u8; 16],
-        token: Option<TokenConfig<'_>>,
+        token: Option<Pkcs11Signer>,
     ) -> Result<Self, Error> {
-        let primary = CardSigner::load(dir, eid, token.map(TokenKey::open).transpose()?)?;
+        let primary = CardSigner::load(dir, eid, token)?;
         let mut signers = Self {
             primary: Arc::new(primary),
             additional: Vec::new(),
@@ -121,7 +120,7 @@ impl CardSigners {
             let token = match &signers.primary.key {
                 SigningKey::Pem(_) => None,
                 SigningKey::Token(key) => {
-                    Some(key.additional(fs::read_to_string(path.join("pkcs11-key-id"))?.trim())?)
+                    Some(key.with_key_id(fs::read_to_string(path.join("pkcs11-key-id"))?.trim())?)
                 }
             };
             let signer = CardSigner::load(&path, eid, token)?;

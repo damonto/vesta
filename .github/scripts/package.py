@@ -82,7 +82,7 @@ def main():
     native_crypto = packages.keys() & {"openssl", "openssl-sys", "openssl-src", "ring", "aws-lc-sys", "aws-lc-fips-sys", "boring-sys"}
     if native_crypto:
         raise SystemExit(f"Unexpected native crypto dependencies: {sorted(native_crypto)}")
-    version = packages["vesta-host"]["version"]
+    version = packages["vesta-cli"]["version"]
     libraries = dependencies(args.target, binary)
     compiler = output("rustc", "--version", "--verbose")
     if f"host: {args.target}" in compiler.splitlines():

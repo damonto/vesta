@@ -1,11 +1,14 @@
 //! Offline personalization and recovery of card and Profile ARA policies.
-use super::{der, storage::schema::expect_one, Error};
-use crate::cli::parse_iccid;
-use crate::runtime::Host;
+use super::{storage::schema::expect_one, Error};
 use crate::storage::access::registry as registry_records;
 use crate::storage::{fields, OptionalRecord, Store};
+#[cfg(any(test, feature = "cli-support"))]
+use crate::{der, input::parse_iccid, runtime::Host};
+#[cfg(any(test, feature = "cli-support"))]
 use std::{io::Read, path::Path};
-use vesta_profile::ara::{validate_records, CardPolicy, RuleSet};
+#[cfg(any(test, feature = "cli-support"))]
+use vesta_profile::ara::validate_records;
+use vesta_profile::ara::{CardPolicy, RuleSet};
 
 pub fn load_registry(
     db: &Store,
@@ -172,6 +175,7 @@ pub fn remove_master(db: &Store, id: &[u8; 10]) -> crate::storage::Result<()> {
     expect_one(db.execute(registry_records::INSERT_ARA_ABSENT_MASTERS, [id])?)
 }
 
+#[cfg(any(test, feature = "cli-support"))]
 fn read_policy(input: &Path) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     std::fs::File::open(input)?
@@ -203,7 +207,8 @@ pub(super) fn load_card(db: &Store) -> Result<Option<CardPolicy>, Error> {
         .transpose()
 }
 
-pub(super) fn provision_card(db: &Path, input: Option<&Path>) -> Result<(), Error> {
+#[cfg(any(test, feature = "cli-support"))]
+pub fn provision_card(db: &Path, input: Option<&Path>) -> Result<(), Error> {
     let records = input.map(read_policy).transpose()?;
     let host = Host::open(db, None)?;
     let old = host.card.card_ara();
@@ -224,6 +229,7 @@ pub(super) fn provision_card(db: &Path, input: Option<&Path>) -> Result<(), Erro
     Ok(())
 }
 
+#[cfg(any(test, feature = "cli-support"))]
 pub fn provision(db: &Path, digits: &str, input: &Path) -> Result<(), Error> {
     let id = parse_iccid(digits)?;
     let records = read_policy(input)?;
@@ -269,6 +275,7 @@ pub fn provision(db: &Path, digits: &str, input: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "cli-support"))]
 fn client_aid(aid: &str) -> Result<Vec<u8>, Error> {
     if !(10..=32).contains(&aid.len())
         || !aid.len().is_multiple_of(2)
@@ -283,6 +290,7 @@ fn client_aid(aid: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// Install an offline-personalized policy provider for the ARA-M's internal interface.
+#[cfg(any(test, feature = "cli-support"))]
 pub fn provision_client(
     db: &Path,
     digits: &str,
@@ -371,6 +379,7 @@ pub fn provision_client(
     Ok(())
 }
 
+#[cfg(any(test, feature = "cli-support"))]
 pub fn provision_keys(
     db: &Path,
     digits: &str,

@@ -265,24 +265,21 @@ fn imported_cap_requires_complete_instance_snapshots_on_reopen() {
     let path = std::env::temp_dir().join(format!("vesta-imported-cap-{}.redb", std::process::id()));
     let upp = path.with_extension("der");
     std::fs::write(&upp, &package).unwrap();
-    for (ports, mode) in [
-        (0, MepMode::B),
-        (1, MepMode::B),
-        (1, MepMode::A2),
-        (1, MepMode::A1),
-    ] {
+    for mode in PORT_MODES {
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            Personalisation {
-                factory_tests: &[&upp],
-                ports: Some((ports, mode)),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                factory_test_profiles: vec![upp.clone()],
+                ports: mode.map(|mode| MepPorts { total: 2, mode }),
+                ..FactoryConfig::for_test(Eid::EXAMPLE)
             },
         )
         .unwrap();
         let host = Host::open(&path, None).unwrap();
-        assert_eq!(host.card.port_states().count(), usize::from(ports) + 1);
+        assert_eq!(
+            host.card.port_states().count(),
+            usize::from(mode.is_some()) + 1
+        );
         let image = &host.card.profiles()[0].image;
         assert_eq!(image.applets.len(), 3);
 
@@ -316,10 +313,9 @@ fn optional_applet_event_package_keeps_its_committed_inventory_on_reopen() {
     std::fs::write(&source, upp).unwrap();
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            factory_tests: &[&source],
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            factory_test_profiles: vec![source.clone()],
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();

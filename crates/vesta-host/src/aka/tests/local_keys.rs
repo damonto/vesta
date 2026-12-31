@@ -48,7 +48,7 @@ fn derive(host: &mut Host, naf: &[u8], n: u8, masters: u8, mac: &str) -> Vec<u8>
         &[
             wrap(0x80, &[1]),
             wrap(0x81, &limit),
-            wrap(0x82, &crate::cli::parse_hex_octets(mac).unwrap()),
+            wrap(0x82, &crate::input::parse_hex_octets(mac).unwrap()),
             identifier(naf, n),
         ]
         .concat(),
@@ -61,7 +61,7 @@ fn confirmation(hex: &str) -> Vec<u8> {
             0x73,
             &[
                 wrap(0x80, &[0xdb]),
-                wrap(0x82, &crate::cli::parse_hex_octets(hex).unwrap()),
+                wrap(0x82, &crate::input::parse_hex_octets(hex).unwrap()),
             ]
             .concat(),
         ),
@@ -116,17 +116,12 @@ fn key_centre_authorization_eviction_and_interrupted_replacement() {
     let path = temp("local-key");
     let platform = "706c6174666f726d";
     let rule = gba::local::Rule::parse("-", platform, platform).unwrap();
-    let options = crate::runtime::personalisation::Personalisation {
+    let options = crate::FactoryConfig {
         gba_local_key_slots: std::num::NonZeroU8::new(2),
-        gba_local_rules: &[rule],
-        ..crate::runtime::personalisation::Personalisation::for_test()
+        gba_local_rules: vec![rule],
+        ..crate::FactoryConfig::for_test(vesta_card::Eid::EXAMPLE)
     };
-    crate::runtime::personalisation::personalise(
-        &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        options,
-    )
-    .unwrap();
+    crate::runtime::personalisation::personalise(&path, &options).unwrap();
     let mut host = install_card(&path, &package);
     select(&mut host);
     const FIRST: &str = "78c33e5a1ef38a656f0df119a50666dd";
@@ -253,7 +248,7 @@ fn local_request_belongs_to_the_channel_and_selected_naa_services() {
     assert_eq!(host.transmit(&select_usim), [0x90, 0]);
     assert_eq!(host.transmit(&next), [0x69, 0x85]);
 
-    let verify = crate::cli::parse_hex_octets("0020000a083535353535353535").unwrap();
+    let verify = crate::input::parse_hex_octets("0020000a083535353535353535").unwrap();
     assert_eq!(host.transmit(&verify), [0x90, 0]);
     for (app, fid, services) in [
         (2, 0x38, &[(8, 8), (9, 8)][..]),

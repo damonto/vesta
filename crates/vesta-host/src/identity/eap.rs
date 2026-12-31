@@ -1,6 +1,6 @@
 //! Issuer bindings for EAP-MD5 and EAP-SIM. Only MD5 has a separate
 //! test secret. EAP-SIM uses the selected USIM's existing GSM credentials.
-use crate::cli::{parse_hex_octets, parse_iccid};
+use crate::input::{parse_hex_octets, parse_iccid};
 use crate::Error;
 use md5::{Digest, Md5};
 use std::{fs, io::ErrorKind, path::Path};

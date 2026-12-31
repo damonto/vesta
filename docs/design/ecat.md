@@ -29,7 +29,7 @@ Locking the bound applet or terminating its application directory cancels an unf
 
 ## Linux reader
 
-For a database with the target Profile already installed, run `target/debug/vesta serve vesta.redb --listen-address 127.0.0.1:3240 --ecat-endpoint client.tsv`. The [reader configuration](../../crates/vesta-host/src/cli/serve/ecat.rs) is independent of the RSP identity directory. It binds one endpoint after database recovery and before the reader starts listening. A malformed file, a missing application or a suspended card prevents the reader from starting.
+For a database with the target Profile already installed, run `target/debug/vesta serve vesta.redb --listen-address 127.0.0.1:3240 --ecat-endpoint client.tsv`. The CLI reads the endpoint file after database recovery and binds it before starting the reader. A malformed file, a missing application or a suspended card prevents startup. [Reader configuration](../../crates/vesta-cli/src/cli/serve/ecat.rs)
 
 Keep `client.tsv` private to the service account. Supply one UTF-8 row without a header. Separate the following six fields with tabs.
 
@@ -47,7 +47,7 @@ The file is read once. Provision the same fresh key on the client and in the fil
 To exercise both suites, build the host and prepare the [public fixtures](../development/testing.md#run-all-tests-with-public-fixtures). Set `VESTA_TEST_LAB` to the prepared lab directory. With Python assertions enabled and `cryptography` installed, run the [independent client](../../crates/vesta-testkit/tools/check-secure-ecat.py) from the repository root.
 
 ```sh
-cargo build --locked -p vesta-host
+cargo build --locked -p vesta-cli
 python3 crates/vesta-testkit/tools/check-secure-ecat.py --vesta target/debug/vesta --lab "$VESTA_TEST_LAB"
 ```
 

@@ -14,10 +14,9 @@ fn database(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("vesta-suspend-{name}-{}.redb", std::process::id()));
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
+        &FactoryConfig {
             factory_umpc: Some([30, 10, 2, 0, 0]),
-            ..Personalisation::for_test()
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();

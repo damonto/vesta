@@ -1,15 +1,14 @@
-//! Single-slot USB CCID reader and a localhost USB/IP export.
+//! Single-slot USB CCID reader and contact-protocol transport.
 mod atr;
-mod descriptors;
+pub mod deferred;
+pub mod descriptors;
 mod pin;
 mod t0;
-mod usbip;
 mod voltage;
 
 pub use pin::ReaderPin;
 use std::sync::Arc;
 pub use t0::T0Transport;
-pub use usbip::serve;
 pub use voltage::{Voltage, VoltageSupport};
 
 /// Active contact protocol. T=1 sizes count information bytes in one block.
@@ -44,7 +43,8 @@ pub trait ReaderCard {
 // Extended case 4 APDU: header + 3-byte Lc + 65535 data bytes + 2-byte Le.
 pub(crate) const MAX_DATA: usize = 65544;
 const MAX_RESPONSE: usize = 65536 + 2;
-pub(crate) const MAX_FRAME: usize = 10 + MAX_DATA;
+/// Largest complete CCID message advertised by this reader.
+pub const MAX_FRAME: usize = 10 + MAX_DATA;
 
 pub struct Reader<C> {
     card: C,
@@ -64,11 +64,15 @@ pub struct Reader<C> {
 impl<C: ReaderCard> Reader<C> {
     pub fn new(card: C) -> Self {
         let voltage_support = card.voltage_support();
-        Self::with_voltage_support(card, voltage_support)
+        Self::with_capabilities(card, voltage_support, None)
     }
 
-    // USB/IP keeps the slot capabilities here while the card runs on its worker.
-    fn with_voltage_support(card: C, voltage_support: VoltageSupport) -> Self {
+    /// Configure the slot from the physical card's voltage and reader PIN capabilities.
+    pub fn with_capabilities(
+        card: C,
+        voltage_support: VoltageSupport,
+        pin: Option<Arc<ReaderPin>>,
+    ) -> Self {
         Self {
             card,
             voltage_support,
@@ -76,12 +80,56 @@ impl<C: ReaderCard> Reader<C> {
             abort: None,
             deferred_abort: None,
             command_chain: None,
-            pin: None,
+            pin,
             t0_classes: Default::default(),
             clock_status: 1,
             protocol: 0,
             parameters: Vec::new(),
         }
+    }
+
+    /// Access the card endpoint, including its response delivery callbacks.
+    pub fn card_mut(&mut self) -> &mut C {
+        &mut self.card
+    }
+
+    /// Read a USB descriptor with this slot's voltage and PIN capabilities.
+    pub fn descriptor(&self, kind: u8, index: u8, language: u16) -> Option<Vec<u8>> {
+        descriptors::descriptor(
+            kind,
+            index,
+            language,
+            self.voltage_support,
+            self.pin.is_some(),
+        )
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.activation.is_some()
+    }
+
+    /// The control ABORT arrived ahead of the matching bulk ABORT.
+    pub fn abort_requested(&self) -> bool {
+        self.abort.is_some()
+    }
+
+    /// A bulk ABORT is waiting for its control request.
+    pub fn awaiting_abort_control(&self) -> bool {
+        self.deferred_abort.is_some()
+    }
+
+    /// Power off an interrupted activation, including one still running on the card.
+    pub fn cancel_activation(&mut self) {
+        if !self.is_active() {
+            self.card.power_off();
+        }
+        self.power_off();
+    }
+
+    /// Retire an APDU that will never be delivered and discard its T=0 continuation.
+    pub fn abandon_response(&mut self) {
+        self.t0_classes.clear_pending_warning();
+        self.card.response_abandoned();
     }
 
     /// Remove transient state when USB disconnects or is deconfigured.
@@ -98,10 +146,12 @@ impl<C: ReaderCard> Reader<C> {
         self.t0_classes = Default::default();
     }
 
-    fn reset_exchange(&mut self) {
+    /// Retire pending CCID command and abort state on an interface reset.
+    pub fn reset_exchange(&mut self) {
         self.abort = None;
         self.deferred_abort = None;
         self.command_chain = None;
+        self.t0_classes.clear_pending_warning();
     }
 
     fn set_parameters(&mut self, protocol: u8, parameters: Vec<u8>) {

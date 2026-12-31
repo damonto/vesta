@@ -1,6 +1,8 @@
 # Card interface
 
-An embedding supplies a `CardBackend` for host services and drives the card through power and APDU events. Single-port, MEP-B, MEP-A1 and MEP-A2 cards share the same APDU entry point. [Card implementation](../../crates/vesta-card/src/lib.rs)
+For a persistent card, the [host SDK](../../crates/vesta-host/README.md) supplies the backend, database recovery and physical session.
+
+A card-kernel embedding supplies a `CardBackend` for host services and drives the card through power and APDU events. Single-port, MEP-B, MEP-A1 and MEP-A2 cards share the same APDU entry point. [Card implementation](../../crates/vesta-card/src/lib.rs)
 
 | Event | Call | Result |
 | --- | --- | --- |
@@ -8,7 +10,7 @@ An embedding supplies a `CardBackend` for host services and drives the card thro
 | Command | `Card::transmit_with(raw, backend)` | Response data followed by status bytes SW1 and SW2 |
 | Power removed | `Card::power_off()` | End the card's power session |
 
-Pass one complete command APDU per call. The [CCID adapter](../../crates/vesta-ccid/README.md) handles reader framing and shares its `T0Transport` with the host's vpcd adapter. vpcd passes complete T=1 APDUs directly to the same host runtime.
+Pass one complete command APDU per call. The CCID reader, the in-process Rust session and the CLI's vpcd adapter share `T0Transport`. vpcd passes complete T=1 APDUs directly to the host runtime. [CCID adapter](../../crates/vesta-ccid/README.md)
 
 `Card::atr_for_reset(cold, with_lsi)` previews the selected port's ATR without changing power, channels or pending Profile switches. `cold` selects installed cold historical bytes when applicable; `with_lsi` advertises MANAGE LSI on a physical interface. Actual power-on and logical resets use the same ATR construction after applying their state changes. The vpcd adapter caches the activation ATR for presence polling and advertises only its configured contact protocol.
 

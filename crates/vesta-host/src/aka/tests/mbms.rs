@@ -19,7 +19,7 @@ const TRAFFIC_DELIVERY: &str = concat!(
 );
 
 fn deliver(host: &mut Host, mode: u8, packet: &str) -> Vec<u8> {
-    let body = [vec![mode], crate::cli::parse_hex_octets(packet).unwrap()].concat();
+    let body = [vec![mode], crate::input::parse_hex_octets(packet).unwrap()].concat();
     let envelope = wrap(0x53, &body);
     let mut request = vec![0, 0x89, 0x80, 0x85, u8::try_from(envelope.len()).unwrap()];
     request.extend(envelope);
@@ -50,7 +50,7 @@ fn failed_private_or_public_writes_roll_back_keys_counters_and_efs() {
     let mut host = card(&path, &package);
     select(&mut host);
     bootstrap_gba_usim(&mut host);
-    let derive = crate::cli::parse_hex_octets(
+    let derive = crate::input::parse_hex_octets(
         "0088008424de11626d73632e6578616d706c650100000001107465737440696d732e6578616d706c6500",
     )
     .unwrap();

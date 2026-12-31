@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(any(test, feature = "cli-support"))]
 insertion!(
     INSERT_CSIM_SERVICE_KEY,
     CSIM_SERVICE_KEY,
@@ -22,6 +23,7 @@ removal!(
 
 projection!(SIM_AKA_BINDING_AID, SIM_AKA_BINDING, &["iccid"], &["aid"]);
 
+#[cfg(any(test, feature = "cli-support"))]
 insertion!(
     SAVE_SIM_AKA_BINDING,
     SIM_AKA_BINDING,
@@ -29,6 +31,7 @@ insertion!(
     Conflict::Ignore
 );
 
+#[cfg(any(test, feature = "cli-support"))]
 pub(crate) const INSERT_CSIM_OTASP_PASSWORD: Operation = Operation::write(3, |store, args| {
     Ok({
         let mut outcome = Outcome::default();
@@ -748,6 +751,7 @@ removal!(
 
 removal!(REMOVE_GBA_BOOTSTRAP, GBA_BOOTSTRAP, &["iccid", "aid"]);
 
+#[cfg(any(test, feature = "cli-support"))]
 insertion!(
     SAVE_CSIM_AKA_BINDING,
     CSIM_AKA_BINDING,
@@ -755,6 +759,7 @@ insertion!(
     Conflict::Ignore
 );
 
+#[cfg(any(test, feature = "cli-support"))]
 projection!(
     CSIM_AKA_BINDING_OWNER_AID,
     CSIM_AKA_BINDING,
@@ -886,6 +891,7 @@ pub(crate) const READ_CSIM_AKA_BINDING: Operation = Operation::read(2, |store, a
     }))
 });
 
+#[cfg(any(test, feature = "cli-support"))]
 insertion!(
     INSERT_CSIM_UAK,
     CSIM_UAK,
@@ -900,6 +906,7 @@ projection!(
     &["key"]
 );
 
+#[cfg(any(test, feature = "cli-support"))]
 insertion!(
     SAVE_USIM_GROUP_CMAC,
     USIM_GROUP_CMAC,
@@ -907,12 +914,14 @@ insertion!(
     Conflict::Update(&["key"])
 );
 
+#[cfg(any(test, feature = "cli-support"))]
 removal!(
     REMOVE_USIM_GROUP_CMAC,
     USIM_GROUP_CMAC,
     &["iccid", "aid", "list_fid", "group_id", "slot"]
 );
 
+#[cfg(any(test, feature = "cli-support"))]
 insertion!(
     SAVE_CSIM_WLAN,
     CSIM_WLAN,

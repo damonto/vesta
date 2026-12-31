@@ -31,7 +31,7 @@ fn check_installations(manifest: &str, version: usize, count: usize) {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let eid = parse_eid("89049032123451234512345678901235").unwrap();
     // All packages in this matrix use the same subscription identity.
-    let iccid = crate::cli::parse_iccid("89019990001234567893").unwrap();
+    let iccid = crate::input::parse_iccid("89019990001234567893").unwrap();
     let raw = wrap(
         0xbf25,
         &[
@@ -73,7 +73,7 @@ fn check_installations(manifest: &str, version: usize, count: usize) {
         let upp = fs::read(lab.join("smdpp-data/upp").join(file)).unwrap();
         assert_eq!(
             sha256(&upp).as_slice(),
-            crate::cli::parse_hex_octets(digest).unwrap(),
+            crate::input::parse_hex_octets(digest).unwrap(),
             "{case}"
         );
         let installed = match *expected {
@@ -120,7 +120,7 @@ fn check_installations(manifest: &str, version: usize, count: usize) {
         next(&mut fields, 6).unwrap();
         assert_eq!(
             single(fields, 0xa2).unwrap(),
-            crate::cli::parse_hex_octets(outcome_hex).unwrap(),
+            crate::input::parse_hex_octets(outcome_hex).unwrap(),
             "{case}"
         );
         drop(host);

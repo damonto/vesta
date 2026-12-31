@@ -5,6 +5,7 @@ use vesta_card::{CardProfile, CsimPacketKey, Sw};
 use vesta_profile::InstalledProfile;
 use zeroize::Zeroizing;
 
+#[cfg(any(test, feature = "cli-support"))]
 pub(super) fn installed_csim<'a>(
     host: &'a crate::runtime::Host,
     iccid: &[u8; 10],

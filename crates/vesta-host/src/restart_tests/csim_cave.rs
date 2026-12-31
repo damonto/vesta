@@ -485,10 +485,9 @@ fn factory_test_database(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("vesta-csim-{name}-{}.redb", std::process::id()));
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            factory_tests: &[&source],
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            factory_test_profiles: vec![source],
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();

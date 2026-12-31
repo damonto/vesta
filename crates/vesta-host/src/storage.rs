@@ -7,7 +7,7 @@ mod applets;
 mod database;
 pub(crate) mod fields;
 #[cfg(feature = "fixture-tools")]
-pub(crate) mod fixture_tools;
+pub mod fixture_tools;
 mod layout;
 mod operations;
 pub(crate) mod packages;

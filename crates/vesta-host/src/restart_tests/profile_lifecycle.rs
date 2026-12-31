@@ -722,15 +722,14 @@ fn memory_reset_recovers_after_process_loss_and_cancels_on_storage_error() {
         .unwrap();
         unreachable!();
     }
-    let eid = parse_eid("89049032123451234512345678901235").unwrap();
+    let eid = "89049032123451234512345678901235".parse().unwrap();
     let package = OPERATIONAL_PROFILE_1;
     let path = std::env::temp_dir().join(format!("vesta-reset-loss-{}.redb", std::process::id()));
     personalise(
         &path,
-        eid,
-        Personalisation {
-            factory_dp: Some(("factory.example", Some([1; 20]))),
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            default_dp: Some(("factory.example".into(), Some([1; 20]))),
+            ..FactoryConfig::for_test(eid)
         },
     )
     .unwrap();
@@ -837,10 +836,9 @@ fn memory_reset_recovers_each_mep_layout() {
             std::env::temp_dir().join(format!("vesta-reset-{mode:?}-{}.redb", std::process::id()));
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            Personalisation {
-                ports: Some((1, mode)),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                ports: Some(MepPorts { total: 2, mode }),
+                ..FactoryConfig::for_test(Eid::EXAMPLE)
             },
         )
         .unwrap();
@@ -965,10 +963,12 @@ fn logical_and_memory_resets_apply_their_respective_rsp_session_scope() {
     let path = std::env::temp_dir().join(format!("vesta-rsp-reset-{}.redb", std::process::id()));
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            ports: Some((1, MepMode::B)),
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            ports: Some(MepPorts {
+                total: 2,
+                mode: MepMode::B,
+            }),
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();
@@ -1062,10 +1062,12 @@ fn mep_refresh_notifications_and_port_assignment_commit_together() {
     let path = std::env::temp_dir().join(format!("vesta-mep-notify-{}.redb", std::process::id()));
     personalise(
         &path,
-        parse_eid("89049032123451234512345678901235").unwrap(),
-        Personalisation {
-            ports: Some((1, vesta_card::lsi::MepMode::B)),
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            ports: Some(MepPorts {
+                total: 2,
+                mode: MepMode::B,
+            }),
+            ..FactoryConfig::for_test("89049032123451234512345678901235".parse().unwrap())
         },
     )
     .unwrap();
@@ -1187,10 +1189,12 @@ fn rpm_switch_recovery_commits_all_three_events_and_the_directory_once() {
     let path = std::env::temp_dir().join(format!("vesta-rpm-switch-{}.redb", std::process::id()));
     personalise(
         &path,
-        parse_eid("89049032123451234512345678901235").unwrap(),
-        Personalisation {
-            ports: Some((1, vesta_card::lsi::MepMode::B)),
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            ports: Some(MepPorts {
+                total: 2,
+                mode: MepMode::B,
+            }),
+            ..FactoryConfig::for_test("89049032123451234512345678901235".parse().unwrap())
         },
     )
     .unwrap();

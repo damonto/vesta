@@ -3,18 +3,25 @@
 //! the WLAN root independently of the active 3G Access key.
 use super::{
     algorithm::{Algorithm, Milenage},
-    csim_success, is_test_key, STORE,
+    csim_success, STORE,
 };
-use crate::cli::{parse_hex_octets, parse_iccid};
-use crate::runtime::Host;
+use crate::der::Result;
 use crate::storage::access::credentials as credential_records;
 use crate::storage::{fields, OptionalRecord, Store};
-use crate::{der::Result, Error};
+#[cfg(any(test, feature = "cli-support"))]
+use crate::{
+    aka::is_test_key,
+    input::{parse_hex_octets, parse_iccid},
+    runtime::Host,
+    Error,
+};
+#[cfg(any(test, feature = "cli-support"))]
 use std::{fs::File, io::Read, path::Path};
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
 
-pub(crate) fn provision(
+#[cfg(any(test, feature = "cli-support"))]
+pub fn provision(
     db: &Path,
     digits: &str,
     aid: &str,

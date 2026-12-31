@@ -4,13 +4,15 @@ use alloc::{vec, vec::Vec};
 
 /// Operations on the logical secure elements behind a single physical interface.
 pub trait LogicalElements {
-    fn transmit(&mut self, port: u8, apdu: &[u8]) -> Vec<u8>;
+    /// Receives protocol status words as well as errors raised by the host.
+    type Error: From<Sw>;
+    fn transmit(&mut self, port: u8, apdu: &[u8]) -> core::result::Result<Vec<u8>, Self::Error>;
     /// Whether the last transmitted command left a T=0 response on the basic channel.
     fn basic_response_pending(&self, port: u8) -> bool;
     /// Return the logical ATR after resetting just this LSE.
-    fn reset(&mut self, port: u8) -> Result<Vec<u8>>;
+    fn reset(&mut self, port: u8) -> core::result::Result<Vec<u8>, Self::Error>;
     /// Invalidate pending T=0 GET RESPONSE and ENVELOPE state on this LSE.
-    fn interrupt_t0(&mut self, port: u8) -> Result<()>;
+    fn interrupt_t0(&mut self, port: u8) -> core::result::Result<(), Self::Error>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,12 +127,12 @@ impl LsiBase {
         self.selected
     }
 
-    pub fn transmit(
+    pub fn transmit<L: LogicalElements>(
         &mut self,
-        logical: &mut impl LogicalElements,
+        logical: &mut L,
         protocol: ApduTransport,
         raw: &[u8],
-    ) -> Vec<u8> {
+    ) -> core::result::Result<Vec<u8>, L::Error> {
         // T=0 maps a case 4 CONFIGURE to a case 3 TPDU and GET RESPONSE.
         // A logical channel's own pending response is independent of this one.
         if let Some(header) = self.retry_header.take() {
@@ -139,10 +141,10 @@ impl LsiBase {
                 if raw[4] == length {
                     let mut response = core::mem::take(&mut self.pending);
                     response.extend([0x90, 0]);
-                    return response;
+                    return Ok(response);
                 }
                 self.retry_header = Some(header);
-                return vec![0x6c, length];
+                return Ok(vec![0x6c, length]);
             }
             self.pending.clear();
         }
@@ -157,41 +159,28 @@ impl LsiBase {
                 if lost && protocol == ApduTransport::T0 && matches!(raw, [0 | 0x80, 0xc0, 0, 0, _])
                 {
                     self.lost_response_port = None;
-                    let status = logical
-                        .interrupt_t0(self.selected)
-                        .err()
-                        .unwrap_or(Sw(0x6f00));
-                    return status.0.to_be_bytes().to_vec();
+                    logical.interrupt_t0(self.selected)?;
+                    return Err(Sw(0x6f00).into());
                 }
-                let reply = logical.transmit(self.selected, raw);
+                let reply = logical.transmit(self.selected, raw)?;
                 // A new basic-channel continuation supersedes the lost CONFIGURE.
                 if lost && logical.basic_response_pending(self.selected) {
                     self.lost_response_port = None;
                 }
-                return reply;
+                return Ok(reply);
             }
         }
         if protocol == ApduTransport::T0 && !fetch {
-            if let Err(sw) = logical.interrupt_t0(self.selected) {
-                return sw.0.to_be_bytes().to_vec();
-            }
+            logical.interrupt_t0(self.selected)?;
         }
-        let result = Command::parse(raw).and_then(|c| {
-            if fetch {
-                if c.p1 != 0 || c.p2 != 0 {
-                    return Err(Sw::PARAM);
-                }
-                let le =
-                    c.le.filter(|_| !c.extended && c.data.is_empty())
-                        .ok_or(Sw::LENGTH)?;
-                if le > self.pending.len() {
-                    return Err(Sw::correct_length(self.pending.len()));
-                }
-                let n = le;
-                let tail = self.pending.split_off(n);
-                let data = core::mem::replace(&mut self.pending, tail);
-                return Ok(data);
+        let mut data = if fetch {
+            let data = Command::parse(raw).and_then(|c| self.fetch(c));
+            if matches!(&data, Err(sw) if sw.0 >> 8 != 0x6c) {
+                self.pending.clear();
             }
+            data?
+        } else {
+            let c = Command::parse(raw)?;
             let header = [c.cla, c.ins, c.p1, c.p2];
             let case_two = c.data.is_empty() && c.le.is_some();
             let response = self.manage(logical, protocol, c)?;
@@ -199,48 +188,52 @@ impl LsiBase {
                 // Retry with the exact length without resetting the LSE a second time.
                 self.retry_header = Some(header);
                 self.pending = response;
-                return Err(Sw::correct_length(self.pending.len()));
+                return Err(Sw::correct_length(self.pending.len()).into());
             }
-            Ok(response)
-        });
-        match result {
-            Ok(mut data) => {
-                let sw = if self.pending.is_empty() {
-                    0x9000u16
-                } else {
-                    0x6100 | self.pending.len() as u16
-                };
-                data.extend(sw.to_be_bytes());
-                data
-            }
-            Err(sw) => {
-                if fetch && sw.0 >> 8 != 0x6c {
-                    self.pending.clear();
-                }
-                sw.0.to_be_bytes().to_vec()
-            }
-        }
+            response
+        };
+        let sw = if self.pending.is_empty() {
+            0x9000u16
+        } else {
+            0x6100 | self.pending.len() as u16
+        };
+        data.extend(sw.to_be_bytes());
+        Ok(data)
     }
 
-    fn manage(
+    fn fetch(&mut self, c: Command<'_>) -> Result<Vec<u8>> {
+        if c.p1 != 0 || c.p2 != 0 {
+            return Err(Sw::PARAM);
+        }
+        let le =
+            c.le.filter(|_| !c.extended && c.data.is_empty())
+                .ok_or(Sw::LENGTH)?;
+        if le > self.pending.len() {
+            return Err(Sw::correct_length(self.pending.len()));
+        }
+        let tail = self.pending.split_off(le);
+        Ok(core::mem::replace(&mut self.pending, tail))
+    }
+
+    fn manage<L: LogicalElements>(
         &mut self,
-        logical: &mut impl LogicalElements,
+        logical: &mut L,
         protocol: ApduTransport,
         c: Command<'_>,
-    ) -> Result<Vec<u8>> {
+    ) -> core::result::Result<Vec<u8>, L::Error> {
         if c.extended {
-            return Err(Sw::LENGTH);
+            return Err(Sw::LENGTH.into());
         }
         if c.p1 == 4 {
             if c.p2 != 0 {
-                return Err(Sw::PARAM);
+                return Err(Sw::PARAM.into());
             }
             if self.negotiated.is_some() {
-                return Err(Sw::CONDITIONS);
+                return Err(Sw::CONDITIONS.into());
             }
             let t0_tpdu = protocol == ApduTransport::T0 && c.le.is_none();
             if c.data.is_empty() || !(t0_tpdu || c.le == Some(256)) {
-                return Err(Sw::LENGTH);
+                return Err(Sw::LENGTH.into());
             }
             let response = self.configure(c.data)?;
             if t0_tpdu {
@@ -252,11 +245,11 @@ impl LsiBase {
         let config = self.negotiated.ok_or(Sw::CONDITIONS)?;
         let highest = config.highest_lsi;
         if c.p2 > highest || c.p1 > 3 || (c.p1 == 3 && c.p2 != 0) {
-            return Err(Sw::PARAM);
+            return Err(Sw::PARAM.into());
         }
         let t0_case_one = c.p1 == 0 && c.t0_case_one(protocol);
         if !c.data.is_empty() || (!t0_case_one && c.le != (c.p1 != 0).then_some(256)) {
-            return Err(Sw::LENGTH);
+            return Err(Sw::LENGTH.into());
         }
         let data = match c.p1 {
             0 => Vec::new(),
@@ -267,9 +260,9 @@ impl LsiBase {
                 }
                 wire::tlv(0x80, &atr)
             }
-            2 => return Err(Sw(0x6a81)),
+            2 => return Err(Sw(0x6a81).into()),
             3 => return Ok(wire::tlv(0x80, &[0xff])),
-            _ => return Err(Sw::PARAM),
+            _ => return Err(Sw::PARAM.into()),
         };
         self.selected = c.p2;
         Ok(data)
@@ -332,8 +325,9 @@ mod tests {
     }
 
     impl LogicalElements for Elements {
-        fn transmit(&mut self, port: u8, _: &[u8]) -> Vec<u8> {
-            vec![port, 0x90, 0]
+        type Error = Sw;
+        fn transmit(&mut self, port: u8, _: &[u8]) -> Result<Vec<u8>> {
+            Ok(vec![port, 0x90, 0])
         }
         fn reset(&mut self, port: u8) -> Result<Vec<u8>> {
             self.resets.push(port);
@@ -351,7 +345,10 @@ mod tests {
     fn t0_correction_resets_the_target_once_and_restart_returns_to_port_zero() {
         let mut base = LsiBase::new(1, 2, &[B]).unwrap();
         let mut ends = Elements::default();
-        let mut send = |raw: &[u8]| base.transmit(&mut ends, ApduTransport::T0, raw);
+        let mut send = |raw: &[u8]| {
+            base.transmit(&mut ends, ApduTransport::T0, raw)
+                .unwrap_or_else(|sw| sw.0.to_be_bytes().to_vec())
+        };
         assert_eq!(
             send(&[0x80, 0x7c, 4, 0, 9, 0x80, 1, 1, 0x90, 1, 3, 0x91, 1, 2]),
             [0x61, 10]
@@ -375,7 +372,7 @@ mod tests {
         assert_eq!(base.configuration(), None);
         assert_eq!(
             base.transmit(&mut ends, ApduTransport::T0, &[0x80, 0x7c, 0, 1]),
-            [0x69, 0x85]
+            Err(Sw::CONDITIONS)
         );
     }
 
@@ -384,7 +381,10 @@ mod tests {
         let mut ends = Elements::default();
         let mut base = LsiBase::new(1, 2, &[B]).unwrap();
         let protocol = ApduTransport::T0;
-        let mut send = |raw: &[u8]| base.transmit(&mut ends, protocol, raw);
+        let mut send = |raw: &[u8]| {
+            base.transmit(&mut ends, protocol, raw)
+                .unwrap_or_else(|sw| sw.0.to_be_bytes().to_vec())
+        };
         let configure = [0x80, 0x7c, 4, 0, 9, 0x80, 1, 1, 0x90, 1, 1, 0x91, 1, 2];
         assert_eq!(send(&configure), [0x61, 10]);
         assert_eq!(send(&[0x80, 0x7c, 0, 1]), [0x90, 0]);

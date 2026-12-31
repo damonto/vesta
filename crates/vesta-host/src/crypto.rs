@@ -1,8 +1,8 @@
 pub(crate) mod certificate;
 pub(crate) mod tls_psk;
+pub(crate) use crate::ec;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-pub(crate) use vesta_host::ec;
 
 pub(crate) fn sha256(input: &[u8]) -> [u8; 32] {
     Sha256::digest(input).into()

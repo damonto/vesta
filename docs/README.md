@@ -7,6 +7,7 @@ New to Vesta? Start with the [quick start](../README.md#quick-start).
 | Task | Guide |
 | --- | --- |
 | Install a release, build from source or capture debug logs | [Run Vesta](running.md) |
+| Create, open and drive a card from Rust | [In-process SDK](../crates/vesta-host/README.md) |
 | Attach the reader and connect an LPA | [USB/IP reader setup](reader.md) |
 | Connect to a local or remote vpcd reader | [vpcd setup](reader.md#connect-through-vpcd) |
 | Offer a card to a Qualcomm modem | [Native Remote UIM](reader.md#offer-the-card-to-a-qualcomm-modem) |

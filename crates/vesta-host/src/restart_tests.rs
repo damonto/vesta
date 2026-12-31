@@ -1,7 +1,7 @@
 //! Shared fixtures for reopening the redb host across card commands and transaction boundaries.
 use super::*;
-use crate::cli::{parse_eid, parse_iccid};
-use crate::runtime::personalisation::{init, personalise, Personalisation};
+use crate::input::{parse_eid, parse_iccid};
+use crate::runtime::personalisation::{init, personalise};
 use crate::runtime::{
     free_profile_space, platform_entropy, profile_image, wire_iccid, Host, PROFILE_CAPACITY,
     RAM_CAPACITY,
@@ -78,10 +78,12 @@ pub(crate) fn database_with_upp(
     ));
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            ports,
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            ports: ports.map(|(highest, mode)| MepPorts {
+                total: highest + 1,
+                mode,
+            }),
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();
@@ -177,7 +179,13 @@ fn bind_download_signers(db: &Store, (dir, server): (&Path, &str)) {
     let eid = db
         .query_one(card_records::CARD_EID, [], |row| row.get(0))
         .unwrap();
-    let identity = identity::Identity::load(dir, server.into(), &eid, None).unwrap();
+    let identity = identity::Identity::load(
+        dir,
+        crate::PeerPolicy::SmdpAddress(server.into()),
+        &eid,
+        None,
+    )
+    .unwrap();
     let signer = identity.signers.primary().id();
     db.execute(
         profile_records::INSERT_PROFILE_SIGNERS_BY_ICCID_CI_V3,

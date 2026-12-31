@@ -23,6 +23,22 @@ fn allocate_sequence(db: &Store) -> crate::storage::Result<u64> {
     Ok(seq)
 }
 
+/// Queue a fixture notification in a stopped card using the normal sequence and capacity rules.
+#[cfg(feature = "fixture-tools")]
+pub fn seed_notification(
+    path: &std::path::Path,
+    event: u8,
+    metadata: &[u8],
+    result: &[u8],
+) -> std::result::Result<u64, crate::Error> {
+    let db = Store::open(path)?;
+    let tx = db.transaction()?;
+    let sequence = allocate_sequence(&tx)?;
+    store_notification(&tx, sequence, event, metadata, result)?;
+    tx.commit()?;
+    Ok(sequence)
+}
+
 // SGP.22 §§2.5.6, 2.10.2 and 3.5: installation and RPM results share
 // eviction order. Other notifications have separate storage.
 // A signed OtherNotification starts with SEQUENCE, even for notificationInstall.

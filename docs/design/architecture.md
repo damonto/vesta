@@ -4,18 +4,19 @@ An external local profile assistant (LPA) connects to the SM-DP+ over ES9+. On L
 
 | Component | Input | Responsibility |
 | --- | --- | --- |
-| `vesta-ccid` | USB/IP transfers and CCID frames | Reader descriptors, power events and APDU transport through `ReaderCard` |
+| `vesta-ccid` | CCID frames | Reader descriptors, activation, parameter negotiation and APDU transport through `ReaderCard` |
 | `vesta-card` | Reader events and command APDUs | Card state, channels, dispatch, DER, ARA rule edits and SMS-PP encoding and reassembly |
 | `vesta-profile` | Profile Elements, CAP components and applet calls | Installed files, application objects and Java Card execution |
 | `vesta-platform` | Platform callbacks and signing handles | Entropy, monotonic clock, ECDSA signing and BSP AES key operations |
 | `vesta-aka` | Network authentication requests and Profile credentials | AKA, Milenage, TUAK, SQN windows and SUCI formatting |
 | `vesta-scp` | Protected messages and session state | BSP, SCP03, SCP11 access rules, SCP80 and optional SCP81 over a TLS adapter |
 | `vesta-rsp` | DER and ES10b segments | Authentication, download admission, staged delivery, RPM, device change, notifications and CRL processing |
-| `vesta-host` | CLI configuration and requests for `CardBackend` services | Test identities, host services, redb transactions and reopening |
+| `vesta-host` | In-process APDU sessions and requests for `CardBackend` services | Factory configuration, identities, host services, redb transactions and recovery |
+| `vesta-cli` | Command-line arguments, USB/IP, vpcd and QMI | Personalisation, administration, reader connections and response delivery |
 
-The host supplies the card implementation to the reader. Card and Profile tests can exercise the same command handlers without attaching a USB device.
+The host supplies the card implementation to each reader. An embedded Rust application receives a response and its delivery result in one call to `Session::transmit`. External readers confirm delivery after the last response bytes have been written or the modem has acknowledged the last segment. The CLI owns the connections and their workers. [Host SDK](../../crates/vesta-host/README.md) · [USB/IP](../../crates/vesta-cli/src/usbip.rs) · [Remote UIM](../../crates/vesta-cli/src/uim_remote.rs)
 
-The host's [vpcd adapter](../../crates/vesta-host/src/vpcd.rs) connects outward to one local or remote reader. It translates framed control messages into `ReaderCard` callbacks and fixes T=0 or T=1 at startup because vpcd does not forward protocol negotiation. T=0 uses the same APDU conversion as CCID. Responses complete only after the whole frame is written; a failed write abandons delivery and disconnects, without replaying the command or undoing its committed transaction. ATR presence polling uses a cached activation or a read-only cold preview and never resets the card. [vpcd operation](../reader.md#connect-through-vpcd)
+The CLI's vpcd adapter connects outward to one local or remote reader. It translates framed control messages into `ReaderCard` callbacks and fixes T=0 or T=1 at startup because vpcd does not forward protocol negotiation. T=0 uses the same APDU conversion as CCID. A failed frame write abandons delivery and disconnects. The command's transaction stays committed. ATR polling uses the cached activation ATR or a read-only cold preview. [vpcd adapter](../../crates/vesta-cli/src/vpcd.rs) · [vpcd operation](../reader.md#connect-through-vpcd)
 
 ## Trace an APDU
 

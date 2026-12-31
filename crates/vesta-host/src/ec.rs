@@ -130,7 +130,7 @@ fn import_scalar<C: elliptic_curve::Curve>(scalar: &[u8]) -> Result<SecretKey<C>
 }
 
 impl PrivateKey {
-    pub fn from_pem(pem: &[u8]) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    pub fn from_pem(pem: &[u8]) -> std::result::Result<Self, crate::Error> {
         let pem = std::str::from_utf8(pem)?.trim_ascii_start();
         let (parameters, pem) = if pem.starts_with("-----BEGIN EC PARAMETERS-----") {
             let end = "-----END EC PARAMETERS-----";

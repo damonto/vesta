@@ -2,17 +2,23 @@
 use super::{
     exponent, group, integer, CsimRootKeyAgreement, Residue, Result, Root, Sw, Zeroizing, MODP_1024,
 };
-use crate::cli::{parse_hex_octets, parse_iccid};
 use crate::crypto::sha256;
-use crate::runtime::Host;
 use crate::storage::access::credentials as credential_records;
 use crate::storage::{fields, OptionalRecord, Store};
-use crate::{aka::csim::installed_csim, Error};
+#[cfg(any(test, feature = "cli-support"))]
+use crate::{
+    aka::csim::installed_csim,
+    input::{parse_hex_octets, parse_iccid},
+    runtime::Host,
+    Error,
+};
 use crypto_bigint::{NonZero, U1024, U2048, U384};
 use sha1::{Digest, Sha1};
+#[cfg(any(test, feature = "cli-support"))]
 use std::{fs::File, io::Read, path::Path};
 
-pub(crate) fn provision_password(
+#[cfg(any(test, feature = "cli-support"))]
+pub fn provision_password(
     db: &Path,
     digits: &str,
     aid: &str,

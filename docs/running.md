@@ -49,7 +49,7 @@ target/debug/vesta serve vesta.redb --listen-address 127.0.0.1:3240
 The default feature is `rsp-v2` (SGP.22 v2.5). Select exactly one RSP edition per binary. Build v3.1 in a separate target directory to keep both executables. When initializing a v3.1 database, pass `--certification-data PLATFORM_LABEL DISCOVERY_BASE_URL` with the platform's DLOA information. [Factory configuration](configuration.md) · [Card protocol differences](design/rsp-editions.md)
 
 ```sh
-cargo build --locked -p vesta-host --no-default-features --features rsp-v3 --target-dir target/rsp-v3
+cargo build --locked -p vesta-cli --no-default-features --features rsp-v3 --target-dir target/rsp-v3
 ```
 
 Run `target/debug/vesta --version` or `target/rsp-v3/debug/vesta --version` to check the compiled edition.
@@ -68,7 +68,7 @@ Opening a card applies pending redb layout repairs. Back up the card before upgr
 
 ## Debug logging
 
-By default, `serve` reports the listening address and reader connections on stderr. Add `--debug` to capture protocol traffic, database operations and Java Card execution. The `PrepareDownload replay` entry includes the session's PKCS#8 private key in `ephemeral-key.pem` and its public key in `ephemeral-otpk.bin`. Debug logs can also contain PINs, profile contents and certificates. Keep the log private. [Download diagnostics and replay](design/profile-download.md#replay-local-profiles-offline)
+By default, `serve` reports the listening address and reader connections on stderr. Add `--debug` to capture protocol traffic, database operations and Java Card execution. A successful `PrepareDownload` records the port and transaction identifier. Raw protocol traces can contain PINs, profile contents and certificates. Keep the log private. [Download diagnostics and replay](design/profile-download.md#replay-local-profiles-offline)
 
 Save a trace to `vesta.log`:
 

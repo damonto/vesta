@@ -1,17 +1,23 @@
 //! Factory assignment of CSIM-provisioned IMS and eHRPD credentials to a network application.
 use super::{applications, Algorithm, STORE};
-use crate::cli::{parse_hex_octets, parse_iccid};
-use crate::runtime::Host;
+use crate::der::Result;
 use crate::storage::access::credentials as credential_records;
 use crate::storage::{fields, OptionalRecord, Store};
-use crate::{der::Result, Error};
+#[cfg(any(test, feature = "cli-support"))]
+use crate::{
+    input::{parse_hex_octets, parse_iccid},
+    runtime::Host,
+    Error,
+};
+#[cfg(any(test, feature = "cli-support"))]
 use std::path::Path;
 use vesta_card::{CardProfile, Sw};
 use zeroize::Zeroizing;
 
 /// A dual-mode Profile does not by itself identify the consumer of a service key.
 /// Bind the operator-selected subscription's SAIP key owner while the card is offline.
-pub(crate) fn bind(
+#[cfg(any(test, feature = "cli-support"))]
+pub fn bind(
     db: &Path,
     digits: &str,
     source: &str,

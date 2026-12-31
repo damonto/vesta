@@ -1,5 +1,4 @@
 use super::*;
-use crate::cli::parse_eid;
 use crate::crypto::{
     ec::{PrivateKey, SignatureEncoding},
     sha256,
@@ -23,7 +22,7 @@ const CHILD_DB: &str = "VESTA_TEST_RPM_POWER_LOSS_DB";
 fn power_loss_exposes_only_the_signed_interruption() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let dir = lab.join("identity");
-    let eid = parse_eid("89049032123451234512345678901235").unwrap();
+    let eid: crate::Eid = "89049032123451234512345678901235".parse().unwrap();
     let card_sig = wrap(0x5f37, &[0x42; 64]);
     if let Some(path) = std::env::var_os(CHILD_DB) {
         let path = PathBuf::from(path);
@@ -42,7 +41,7 @@ fn power_loss_exposes_only_the_signed_interruption() {
             port: 0,
             db: &host.db,
             transaction: Some(host.db.transaction().unwrap()),
-            eid,
+            eid: eid.into_bytes(),
             info2: host.card.info2(),
             transport: Default::default(),
             clock: None,
@@ -70,10 +69,9 @@ fn power_loss_exposes_only_the_signed_interruption() {
     let profile = lab.join("smdpp-data/upp/VESTA.der");
     personalise(
         &path,
-        eid,
-        crate::runtime::personalisation::Personalisation {
-            factory_tests: &[&profile],
-            ..crate::runtime::personalisation::Personalisation::for_test()
+        &crate::FactoryConfig {
+            factory_test_profiles: vec![profile],
+            ..crate::FactoryConfig::for_test(eid)
         },
     )
     .unwrap();

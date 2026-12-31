@@ -1,10 +1,17 @@
 //! Offline assignment of a Profile's GSM-context USIM to its native DF.GSM.
-use super::{applications, STORE};
-use crate::cli::{parse_hex_octets, parse_iccid};
-use crate::runtime::Host;
+use super::STORE;
+use crate::der::Result;
 use crate::storage::access::credentials as credential_records;
-use crate::storage::{fields, OptionalRecord, Store};
-use crate::{der::Result, Error};
+use crate::storage::{OptionalRecord, Store};
+#[cfg(any(test, feature = "cli-support"))]
+use crate::{
+    aka::applications,
+    input::{parse_hex_octets, parse_iccid},
+    runtime::Host,
+    storage::fields,
+    Error,
+};
+#[cfg(any(test, feature = "cli-support"))]
 use std::path::Path;
 
 pub(crate) fn binding(db: &Store, iccid: &[u8; 10]) -> Result<Option<Vec<u8>>> {
@@ -15,7 +22,8 @@ pub(crate) fn binding(db: &Store, iccid: &[u8; 10]) -> Result<Option<Vec<u8>>> {
     .map_err(|_| STORE)
 }
 
-pub(crate) fn bind(db: &Path, digits: &str, target: &str) -> std::result::Result<(), Error> {
+#[cfg(any(test, feature = "cli-support"))]
+pub fn bind(db: &Path, digits: &str, target: &str) -> std::result::Result<(), Error> {
     let iccid = parse_iccid(digits)?;
     let aid = parse_hex_octets(target)?;
     // Host::open holds the exclusive card lock across verification and commit.

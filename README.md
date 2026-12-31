@@ -25,6 +25,7 @@ Recorded Linux runs cover test-profile download, installation, enablement and re
 
 - [Run Vesta](docs/running.md) and [configure a card](docs/configuration.md).
 - [Use a Qualcomm modem with Remote UIM](docs/reader.md#offer-the-card-to-a-qualcomm-modem).
+- [Embed a card in a Rust program](crates/vesta-host/README.md) to exchange APDUs in process.
 - [Browse all documentation](docs/README.md) for usage guides, design and coverage.
 - [Contribute](CONTRIBUTING.md) for development conventions and required checks.
 

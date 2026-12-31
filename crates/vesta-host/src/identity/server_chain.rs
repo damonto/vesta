@@ -103,7 +103,7 @@ impl ServerChain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::parse_eid;
+    use crate::input::parse_eid;
     use crate::storage::access::card as card_records;
     use crate::{crl, identity::AuthenticationCertificateError};
     use std::fs;
@@ -116,7 +116,7 @@ mod tests {
         let dir = lab.join("identity");
         let id = Identity::load(
             &dir,
-            "localhost".into(),
+            crate::PeerPolicy::SmdpAddress("localhost".into()),
             &parse_eid("89049032123451234512345678901235").unwrap(),
             None,
         )

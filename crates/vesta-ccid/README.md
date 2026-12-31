@@ -1,6 +1,6 @@
 # vesta-ccid
 
-`vesta-ccid` exposes a card as a full-speed USB CCID reader with short and extended APDUs over T=0 or T=1. Card implementations connect through the `ReaderCard` interface. Each exporter accepts one imported client at a time.
+`vesta-ccid` implements a single-slot USB CCID reader with short and extended APDUs over T=0 or T=1. Card implementations connect through the `ReaderCard` interface. The CLI exports the reader over USB/IP to one client at a time. Its in-memory multi-port fixture shows how to export another `ReaderCard` with `vesta_cli::serve_usbip`. [Reader fixture](../vesta-cli/examples/lsi_reader.rs)
 
 For attachment, PC/SC setup and LPA commands, see the [Linux reader guide](../../docs/reader.md).
 
@@ -14,7 +14,8 @@ Other APDU transports can use `T0Transport::default()` and `transmit(&mut card, 
 | --- | --- |
 | Slot activation, warm reset, voltage, protocol and data rate | [ReaderCard and command dispatch](src/lib.rs) · [ATR parsing](src/atr.rs) |
 | T=0 case handling, ENVELOPE fragmentation and GET RESPONSE | [T=0 transport](src/t0.rs) |
-| Endpoint state, USB requests, transfers and response delivery | [USB/IP session](src/usbip/session.rs) |
+| Deferred activation, APDU completion and waiting times | [CCID worker interface](src/deferred.rs) |
+| USB/IP requests, endpoint state and response delivery | [CLI exporter](../vesta-cli/src/usbip.rs) · [USB/IP session](../vesta-cli/src/usbip/session.rs) |
 | Activation failures, clock state, time extensions, aborts and APDU transport | [Reader tests](src/tests.rs) · [Cross-component CCID tests](../vesta-testkit/tests/ccid.rs) |
 
 ## Annex J reader commands on Linux

@@ -103,8 +103,8 @@ impl CardIssuers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::parse_eid;
     use crate::der::{end, next};
+    use crate::input::parse_eid;
     use std::fs;
 
     #[test]
@@ -130,7 +130,13 @@ mod tests {
             ),
         ] {
             let dir = labs.join(dir).join("identity");
-            let id = Identity::load(&dir, "localhost".into(), &eid, None).unwrap();
+            let id = Identity::load(
+                &dir,
+                crate::PeerPolicy::SmdpAddress("localhost".into()),
+                &eid,
+                None,
+            )
+            .unwrap();
             assert_eq!(id.signers.primary().variant, variant);
             for tag in [0xa0, 0xa1] {
                 let encoded = id.signers.primary().issuers.encoded(tag).unwrap();

@@ -176,11 +176,11 @@ mod tests {
         let enc: [u8; BLOCK] = core::array::from_fn(|n| n as u8);
         let mac: [u8; BLOCK] = core::array::from_fn(|n| 16 + n as u8);
         let counter = 0x0102_0304_0506_0708;
-        let command = crate::cli::parse_hex_octets(
+        let command = crate::input::parse_hex_octets(
             "8120c175f8cadda1807c98a83958b7ba53810aeb311f6015b8ffce8a25943d15bf35",
         )
         .unwrap();
-        let response = crate::cli::parse_hex_octets(
+        let response = crate::input::parse_hex_octets(
             "8120c175f8cadda1807c98a83958b7ba538149b4e632b6f66b3103eac269a16420f1",
         )
         .unwrap();
@@ -220,7 +220,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let expected = crate::cli::parse_hex_octets(
+        let expected = crate::input::parse_hex_octets(
             "16206a99a9ca6711aa3bc838ab48ac0e49d804718362b57b502c1307fe4b5da3",
         )
         .unwrap();

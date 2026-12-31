@@ -63,7 +63,7 @@ pub(super) fn verify_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::parse_hex_octets;
+    use crate::input::parse_hex_octets;
 
     #[test]
     fn verifies_independent_appendix_b_signatures() {

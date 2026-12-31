@@ -5,7 +5,9 @@ use crypto_bigint::{
     modular::{FixedMontyForm, FixedMontyParams},
     Odd, U1024, U384, U512,
 };
-pub(crate) use enhanced::{provision_password, start_enhanced};
+#[cfg(any(test, feature = "cli-support"))]
+pub use enhanced::provision_password;
+pub(crate) use enhanced::start_enhanced;
 use vesta_card::{CsimKeyAgreement, CsimRootKeyAgreement, Sw};
 use zeroize::Zeroizing;
 

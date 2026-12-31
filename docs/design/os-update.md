@@ -45,6 +45,6 @@ With a release built using `rsp-v3`, the operator's launch tool verifies the act
 To run the software acceptance check, use the [Linux test environment](interoperability.md) with pySim RSP v3, Python 3.11+, Cargo and GNU strip. The test uses a temporary release store and loopback USB/IP, checks two signed releases, changes the default SM-DP+ over ES10, and queries the firmware version, capability bit and persisted address after the update.
 
 ```sh
-cargo build --locked -p vesta-host --no-default-features --features rsp-v3
+cargo build --locked -p vesta-cli --no-default-features --features rsp-v3
 python3 crates/vesta-testkit/tools/check-os-update.py --vesta target/debug/vesta
 ```

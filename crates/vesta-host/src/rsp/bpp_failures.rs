@@ -17,11 +17,11 @@ use crate::storage::access::registry as registry_records;
 use crate::storage::{fields, Store};
 use crate::{
     backend::Backend,
-    cli::parse_eid,
     der::*,
     download::{Metadata, Reason},
     enterprise::metadata_rejection,
     identity::{ephemeral, verify},
+    input::parse_eid,
     runtime::{personalisation::init, Host},
 };
 use std::{fs, path::PathBuf, sync::Arc};
@@ -1286,7 +1286,7 @@ fn mandatory_eap_checks_the_installed_subscription_and_signs_the_header_offset()
         .unwrap();
     }
     let upp = mandatory(4);
-    let iccid = crate::cli::parse_iccid("89000123456789012341").unwrap();
+    let iccid = crate::input::parse_iccid("89000123456789012341").unwrap();
     let raw = wrap(
         0xbf25,
         &[wrap(0x5a, &iccid), wrap(0x91, b"Vesta"), wrap(0x92, b"EAP")].concat(),
@@ -1343,7 +1343,7 @@ fn mandatory_eap_checks_the_installed_subscription_and_signs_the_header_offset()
         } else {
             assert_eq!(
                 outcome,
-                crate::cli::parse_hex_octets("a11680010581010c820e300ca008300680010a83013e8100")
+                crate::input::parse_hex_octets("a11680010581010c820e300ca008300680010a83013e8100")
                     .unwrap()
             );
         }
@@ -1358,12 +1358,12 @@ fn mandatory_eap_checks_the_installed_subscription_and_signs_the_header_offset()
     assert_ne!(host.card.uicc_capabilities()[1] & 4, 0);
     for apdu in ["00a4040c0ca0000000871002ff49ff0589", "00a4000c026d34"] {
         assert_eq!(
-            host.transmit(&crate::cli::parse_hex_octets(apdu).unwrap()),
+            host.transmit(&crate::input::parse_hex_octets(apdu).unwrap()),
             [0x90, 0]
         );
     }
     assert_eq!(
-        host.transmit(&crate::cli::parse_hex_octets("0088000005012a00050100").unwrap()),
+        host.transmit(&crate::input::parse_hex_octets("0088000005012a00050100").unwrap()),
         [0x6a, 0x81]
     );
     drop(host);

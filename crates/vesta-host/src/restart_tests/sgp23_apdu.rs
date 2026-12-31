@@ -56,10 +56,9 @@ fn single_port_get_eid_challenge_and_default_rat_sequences() {
     let rat = RulesAuthorisationTable::parse(&hex(DEFAULT_RAT)).unwrap();
     personalise(
         &path,
-        parse_eid(EID1).unwrap(),
-        Personalisation {
-            rat: Some(&rat),
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            rat: Some(rat),
+            ..FactoryConfig::for_test(EID1.parse().unwrap())
         },
     )
     .unwrap();
@@ -282,8 +281,16 @@ fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
     let integrated = TreInfo::new(Some("1.3.6.1.4.1.32473/Test"), false).unwrap();
     for (discoveries, ports, tre, reason) in [
         (&[][..], None, None, "at least one Root SM-DS"),
-        (&roots[..], Some((1, MepMode::B)), None, "MEP"),
-        (&roots[..], None, Some(&integrated), "discrete TRE"),
+        (
+            &roots[..],
+            Some(MepPorts {
+                total: 2,
+                mode: MepMode::B,
+            }),
+            None,
+            "MEP",
+        ),
+        (&roots[..], None, Some(integrated), "discrete TRE"),
         (
             &["first.example", "FIRST.EXAMPLE."][..],
             None,
@@ -293,13 +300,12 @@ fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
     ] {
         let error = personalise(
             &path,
-            parse_eid(EID1).unwrap(),
-            Personalisation {
+            &FactoryConfig {
                 removable: true,
-                roots: discoveries,
+                root_ds: discoveries.iter().copied().map(String::from).collect(),
                 ports,
                 tre,
-                ..Personalisation::for_test()
+                ..FactoryConfig::for_test(EID1.parse().unwrap())
             },
         )
         .unwrap_err();
@@ -308,11 +314,10 @@ fn long_default_dp_preserves_the_configured_discovery_roots_after_reopen() {
     }
     personalise(
         &path,
-        parse_eid(EID1).unwrap(),
-        Personalisation {
+        &FactoryConfig {
             removable: true,
-            roots: &roots,
-            ..Personalisation::for_test()
+            root_ds: roots.map(String::from).into(),
+            ..FactoryConfig::for_test(EID1.parse().unwrap())
         },
     )
     .unwrap();
@@ -398,10 +403,12 @@ fn mep_empty_memory_reset_on_the_command_port() {
             std::env::temp_dir().join(format!("vesta-sgp23-{mode:?}-{}.redb", std::process::id()));
         personalise(
             &path,
-            parse_eid(EID1).unwrap(),
-            Personalisation {
-                ports: Some((highest, mode)),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                ports: Some(MepPorts {
+                    total: highest + 1,
+                    mode,
+                }),
+                ..FactoryConfig::for_test(EID1.parse().unwrap())
             },
         )
         .unwrap();
@@ -560,11 +567,10 @@ fn sep_memory_reset_for_operational_profiles_and_default_address() {
         ));
         personalise(
             &path,
-            parse_eid(EID1).unwrap(),
-            Personalisation {
-                roots: &[ROOT],
-                rat: Some(&rat),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                root_ds: vec![ROOT.into()],
+                rat: Some(rat.clone()),
+                ..FactoryConfig::for_test(EID1.parse().unwrap())
             },
         )
         .unwrap();

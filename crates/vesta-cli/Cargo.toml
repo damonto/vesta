@@ -1,0 +1,40 @@
+[package]
+name = "vesta-cli"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "vesta"
+path = "src/main.rs"
+
+[features]
+default = ["rsp-v2"]
+rsp-v2 = ["vesta-host/rsp-v2"]
+rsp-v3 = ["vesta-host/rsp-v3"]
+fixture-tools = ["vesta-host/fixture-tools"]
+local-replay = ["vesta-host/local-replay"]
+
+[dependencies]
+vesta-host = { workspace = true, features = ["cli-support"] }
+vesta-ccid.workspace = true
+log.workspace = true
+clap = { workspace = true, features = ["std", "derive", "help", "usage", "error-context"] }
+p256.workspace = true
+sha2.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["net"] }
+vesta-card.workspace = true
+vesta-profile.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+vesta-card.workspace = true
+vesta-profile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+vesta-rsp.workspace = true
+vesta-host = { workspace = true, features = ["fixture-tools"] }

@@ -7,16 +7,11 @@ use super::{
     packages::StoredPackage,
     records::{Columns, Definition, Record},
 };
-use crate::cli::parse_hex_octets;
-use std::{
-    collections::BTreeSet,
-    io::{self, Write},
-    path::Path,
-};
+use std::{collections::BTreeSet, io::Write, path::Path};
 use vesta_profile::ProfileSource;
 
-#[derive(Clone, Copy, clap::ValueEnum)]
-pub(crate) enum WriteFault {
+#[derive(Clone, Copy)]
+pub enum WriteFault {
     CombinedInstall,
     ReceiptCounter,
     InitialKey,
@@ -39,143 +34,116 @@ impl WriteFault {
     }
 }
 
-#[derive(clap::Subcommand)]
-pub(crate) enum Action {
-    Read {
-        view: String,
-        #[arg(long)]
-        active: bool,
-    },
-    PackageDigests,
-    NotificationSequence {
-        sequence: i64,
-    },
+pub fn set_notification_sequence(path: &Path, sequence: i64) -> Result<()> {
+    let store = Store::open(path)?;
+    let tx = store.transaction()?;
+    for record in tx.matching(&layout::CARD, &[])? {
+        let mut updated = record.clone();
+        updated["seq"] = Field::Integer(sequence);
+        tx.write_record(updated, Some(&record))?;
+    }
+    tx.commit()
+}
+
+pub enum ProfileFixture {
     DeviceChange,
     RpmPolicy {
-        configuration: String,
-        owner: String,
+        configuration: Vec<u8>,
+        owner: Vec<u8>,
     },
     RpmSwitch {
-        configuration: String,
-        first_iccid: String,
+        configuration: Vec<u8>,
+        first_iccid: Vec<u8>,
     },
     Enterprise {
-        configuration: String,
+        configuration: Vec<u8>,
     },
 }
 
-impl Action {
-    pub(crate) fn run(self, path: &Path) -> Result<()> {
+impl ProfileFixture {
+    pub fn apply(self, path: &Path) -> Result<()> {
         let store = Store::open(path)?;
-        match self {
-            Self::Read { view, active } => read_view(&store, &view, active),
-            Self::PackageDigests => package_digests(&store),
-            Self::NotificationSequence { sequence } => {
-                let tx = store.transaction()?;
-                for record in store.matching(&layout::CARD, &[])? {
-                    let mut updated = record.clone();
-                    updated["seq"] = Field::Integer(sequence);
-                    store.write_record(updated, Some(&record))?;
-                }
-                tx.commit()
-            }
-            action => {
-                let tx = store.transaction()?;
-                if matches!(action, Self::Enterprise { .. } | Self::RpmSwitch { .. }) {
-                    erase(&store, &layout::FACTORY_TEST_PROFILES, &[])?;
-                }
-                for profile in store.matching(&layout::PROFILES, &[])? {
-                    let iccid = &profile["iccid"];
-                    let mut updated = profile.clone();
-                    let add = |table, fields: &[(&str, &Field)]| {
-                        insert(&store, table, fields, Conflict::Reject)
-                    };
-                    let subscribe = |event, address: &str| {
-                        add(
-                            &layout::SUBSCRIPTIONS,
-                            &[
-                                ("iccid", iccid),
-                                ("event", &Field::Integer(event)),
-                                ("address", &Field::Text(address.into())),
-                            ],
-                        )
-                    };
-                    match &action {
-                        Self::DeviceChange => {
-                            updated["esim_port"] = Field::Integer(0);
-                            subscribe(16, "a.dc.test")?;
-                            subscribe(16, "b.dc.test")?;
-                        }
-                        Self::RpmPolicy {
-                            configuration,
-                            owner,
-                        } => {
-                            add(
-                                &layout::PROFILE_RPM_CONFIGURATION,
-                                &[
-                                    ("iccid", iccid),
-                                    (
-                                        "configuration",
-                                        &Field::Bytes(parse_hex_octets(configuration)?),
-                                    ),
-                                ],
-                            )?;
-                            add(
-                                &layout::PROFILE_OWNER,
-                                &[
-                                    ("iccid", iccid),
-                                    ("owner", &Field::Bytes(parse_hex_octets(owner)?)),
-                                ],
-                            )?;
-                            updated["policy"] = Field::Integer(32);
-                            subscribe(2, "rpm.example")?;
-                            subscribe(16, "local.example")?;
-                        }
-                        Self::RpmSwitch {
-                            configuration,
-                            first_iccid,
-                        } => {
-                            add(
-                                &layout::PROFILE_RPM_CONFIGURATION,
-                                &[
-                                    ("iccid", iccid),
-                                    (
-                                        "configuration",
-                                        &Field::Bytes(parse_hex_octets(configuration)?),
-                                    ),
-                                ],
-                            )?;
-                            updated["class"] = Field::Integer(2);
-                            if iccid.as_blob()? == parse_hex_octets(first_iccid)? {
-                                updated["esim_port"] = Field::Integer(1);
-                            }
-                            subscribe(126, "operator.example")?;
-                        }
-                        Self::Enterprise { configuration } => {
-                            updated["class"] = Field::Integer(2);
-                            add(
-                                &layout::PROFILE_ENTERPRISE_CONFIGURATION,
-                                &[
-                                    ("iccid", iccid),
-                                    (
-                                        "configuration",
-                                        &Field::Bytes(parse_hex_octets(configuration)?),
-                                    ),
-                                ],
-                            )?;
-                        }
-                        _ => unreachable!(),
-                    }
-                    store.write_record(updated, Some(&profile))?;
-                }
-                tx.commit()
-            }
+        let tx = store.transaction()?;
+        if matches!(self, Self::Enterprise { .. } | Self::RpmSwitch { .. }) {
+            erase(&tx, &layout::FACTORY_TEST_PROFILES, &[])?;
         }
+        for profile in tx.matching(&layout::PROFILES, &[])? {
+            let iccid = &profile["iccid"];
+            let mut updated = profile.clone();
+            let add =
+                |table, fields: &[(&str, &Field)]| insert(&tx, table, fields, Conflict::Reject);
+            let subscribe = |event, address: &str| {
+                add(
+                    &layout::SUBSCRIPTIONS,
+                    &[
+                        ("iccid", iccid),
+                        ("event", &Field::Integer(event)),
+                        ("address", &Field::Text(address.into())),
+                    ],
+                )
+            };
+            match &self {
+                Self::DeviceChange => {
+                    updated["esim_port"] = Field::Integer(0);
+                    subscribe(16, "a.dc.test")?;
+                    subscribe(16, "b.dc.test")?;
+                }
+                Self::RpmPolicy {
+                    configuration,
+                    owner,
+                } => {
+                    add(
+                        &layout::PROFILE_RPM_CONFIGURATION,
+                        &[
+                            ("iccid", iccid),
+                            ("configuration", &Field::Bytes(configuration.clone())),
+                        ],
+                    )?;
+                    add(
+                        &layout::PROFILE_OWNER,
+                        &[("iccid", iccid), ("owner", &Field::Bytes(owner.clone()))],
+                    )?;
+                    updated["policy"] = Field::Integer(32);
+                    subscribe(2, "rpm.example")?;
+                    subscribe(16, "local.example")?;
+                }
+                Self::RpmSwitch {
+                    configuration,
+                    first_iccid,
+                } => {
+                    add(
+                        &layout::PROFILE_RPM_CONFIGURATION,
+                        &[
+                            ("iccid", iccid),
+                            ("configuration", &Field::Bytes(configuration.clone())),
+                        ],
+                    )?;
+                    updated["class"] = Field::Integer(2);
+                    if iccid.as_blob()? == first_iccid.as_slice() {
+                        updated["esim_port"] = Field::Integer(1);
+                    }
+                    subscribe(126, "operator.example")?;
+                }
+                Self::Enterprise { configuration } => {
+                    updated["class"] = Field::Integer(2);
+                    add(
+                        &layout::PROFILE_ENTERPRISE_CONFIGURATION,
+                        &[
+                            ("iccid", iccid),
+                            ("configuration", &Field::Bytes(configuration.clone())),
+                        ],
+                    )?;
+                }
+            }
+            tx.write_record(updated, Some(&profile))?;
+        }
+        tx.commit()
     }
 }
 
-fn read_view(store: &Store, view: &str, active: bool) -> Result<()> {
+pub fn write_view(path: &Path, view: &str, active: bool, mut output: impl Write) -> Result<()> {
     use layout::*;
+    let store = Store::open(path)?;
     let (table, columns): (&Definition, Columns) = match view {
         "profiles" => (&PROFILES, &["iccid", "esim_port", "policy"]),
         "ports" => (&CARD_PORTS, &["port", "pending_iccid", "pending_enable"]),
@@ -225,21 +193,20 @@ fn read_view(store: &Store, view: &str, active: bool) -> Result<()> {
             }
         }
     }
-    let mut output = io::BufWriter::new(io::stdout().lock());
     for record in store.matching(table, &[])? {
         if active && !active_profiles.contains(&record["iccid"]) {
             continue;
         }
         write_row(&mut output, columns.iter().map(|name| &record[*name]))?;
     }
-    Ok(output.flush()?)
+    Ok(())
 }
 
-fn package_digests(store: &Store) -> Result<()> {
-    let mut output = io::stdout().lock();
+pub fn write_package_digests(path: &Path, mut output: impl Write) -> Result<()> {
+    let store = Store::open(path)?;
     for profile in store.matching(&layout::PROFILES, &[])? {
         let mut package = StoredPackage::open(
-            store,
+            &store,
             profile["iccid"].as_blob()?.try_into()?,
             profile["package_length"].number()?.try_into()?,
         )?;

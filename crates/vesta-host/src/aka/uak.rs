@@ -1,5 +1,5 @@
 //! Optional 3G Access UAK personalization (C.S0065-C Annex E).
-use crate::cli::{parse_hex_octets, parse_iccid};
+use crate::input::{parse_hex_octets, parse_iccid};
 use crate::runtime::Host;
 use crate::storage::access::credentials as credential_records;
 use crate::storage::fields;
@@ -7,7 +7,7 @@ use crate::Error;
 use std::{fs::File, io::Read, path::Path};
 use zeroize::Zeroizing;
 
-pub(crate) fn provision(db: &Path, digits: &str, aid: &str, input: &Path) -> Result<(), Error> {
+pub fn provision(db: &Path, digits: &str, aid: &str, input: &Path) -> Result<(), Error> {
     let iccid = parse_iccid(digits)?;
     let aid = parse_hex_octets(aid)?;
     let host = Host::open(db, None)?;

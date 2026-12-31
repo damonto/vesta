@@ -58,10 +58,22 @@ impl T0Transport {
 
     /// Exchange one complete command APDU using the card's T=0 transport.
     pub fn transmit(&mut self, card: &mut impl ReaderCard, command: &[u8]) -> Vec<u8> {
+        let Ok(response) = self.try_transmit(command, |raw| {
+            Ok::<_, core::convert::Infallible>(card.transmit(raw))
+        });
+        response
+    }
+
+    /// Exchange a complete APDU, propagating a failed TPDU without sending further commands.
+    pub fn try_transmit<E>(
+        &mut self,
+        command: &[u8],
+        mut send: impl FnMut(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<Vec<u8>, E> {
         // TS 102 221 §12.1.1: even a command on a different logical
         // channel or LSI interrupts the GET RESPONSE sequence.
         let warning = self.pending_warning.take();
-        let mut response = self.exchange(card, command);
+        let mut response = self.exchange(&mut send, command)?;
         if let (Some((channel, status)), [cla, 0xc0, 0, 0, ..]) = (warning, command) {
             if Self::channel(*cla) == channel {
                 match response.as_mut_slice() {
@@ -71,39 +83,43 @@ impl T0Transport {
                 }
             }
         }
-        response
+        Ok(response)
     }
 
-    fn exchange(&mut self, card: &mut impl ReaderCard, command: &[u8]) -> Vec<u8> {
+    fn exchange<E>(
+        &mut self,
+        send: &mut impl FnMut(&[u8]) -> Result<Vec<u8>, E>,
+        command: &[u8],
+    ) -> Result<Vec<u8>, E> {
         let [cla, ins, p1, p2, 0, hi, lo, tail @ ..] = command else {
             return match command {
                 [cla, ins, p1, p2] => {
-                    let reply = card.transmit(&[*cla, *ins, *p1, *p2, 0]);
-                    collect(card, *cla, reply, 0)
+                    let reply = send(&[*cla, *ins, *p1, *p2, 0])?;
+                    collect(send, *cla, reply, 0)
                 }
                 [cla, ins, _, _, lc, body @ .., le]
                     if *lc != 0 && usize::from(*lc) == body.len() =>
                 {
                     let expected = short_le(*le);
-                    let reply = card.transmit(&command[..command.len() - 1]);
-                    self.finish_case_four(card, *cla, *ins, body, reply, expected)
+                    let reply = send(&command[..command.len() - 1])?;
+                    self.finish_case_four(send, *cla, *ins, body, reply, expected)
                 }
                 [cla, ins, p1, p2, le] => {
-                    self.read_case_two(card, [*cla, *ins, *p1, *p2], short_le(*le))
+                    self.read_case_two(send, [*cla, *ins, *p1, *p2], short_le(*le))
                 }
-                _ => card.transmit(command),
+                _ => send(command),
             };
         };
         let length = usize::from(u16::from_be_bytes([*hi, *lo]));
         let le = |n| if n == 0 { 65536 } else { n };
         if tail.is_empty() {
-            return self.read_case_two(card, [*cla, *ins, *p1, *p2], le(length));
+            return self.read_case_two(send, [*cla, *ins, *p1, *p2], le(length));
         }
         let expected = match (length, tail.get(length..)) {
-            (0, _) => return vec![0x67, 0],
+            (0, _) => return Ok(vec![0x67, 0]),
             (_, Some([])) => 0,
             (_, Some([a, b])) => le(u16::from_be_bytes([*a, *b]).into()),
-            _ => return vec![0x67, 0],
+            _ => return Ok(vec![0x67, 0]),
         };
         // ISO/IEC 7816-3 §§12.2.7–8: cases 3E.1 and 4E.1 fit in a
         // single command TPDU, even when Le needs two bytes in the APDU.
@@ -111,7 +127,7 @@ impl T0Transport {
             let mut tpdu = Vec::with_capacity(5 + length);
             tpdu.extend([*cla, *ins, *p1, *p2, length as u8]);
             tpdu.extend_from_slice(&tail[..length]);
-            card.transmit(&tpdu)
+            send(&tpdu)?
         } else {
             let envelope_cla = Self::class(self.envelope, *cla);
             let mut remaining = command;
@@ -125,66 +141,71 @@ impl T0Transport {
                 let (part, rest) = remaining.split_at(size);
                 let mut frame = vec![envelope_cla, 0xc2, 0, 0, size as u8];
                 frame.extend_from_slice(part);
-                let reply = card.transmit(&frame);
+                let reply = send(&frame)?;
                 if rest.is_empty() {
                     break reply;
                 }
                 if reply != [0x90, 0] {
-                    return reply;
+                    return Ok(reply);
                 }
                 remaining = rest;
             }
         };
         if expected == 0 {
-            reply
+            Ok(reply)
         } else {
-            self.finish_case_four(card, *cla, *ins, &tail[..length], reply, expected)
+            self.finish_case_four(send, *cla, *ins, &tail[..length], reply, expected)
         }
     }
 
-    fn read_case_two(
+    fn read_case_two<E>(
         &self,
-        card: &mut impl ReaderCard,
+        send: &mut impl FnMut(&[u8]) -> Result<Vec<u8>, E>,
         header: [u8; 4],
         expected: usize,
-    ) -> Vec<u8> {
-        let (reply, le) = read_short(card, header, expected);
+    ) -> Result<Vec<u8>, E> {
+        let (reply, le) = read_short(send, header, expected)?;
         match (header[0], reply.as_slice()) {
-            (0xa0, [0x9f, available]) => self.gsm_response(card, *available, le),
-            (cla, _) => collect(card, Self::class(self.response, cla), reply, le),
+            (0xa0, [0x9f, available]) => self.gsm_response(send, *available, le),
+            (cla, _) => collect(send, Self::class(self.response, cla), reply, le),
         }
     }
 
-    fn gsm_response(&self, card: &mut impl ReaderCard, available: u8, expected: usize) -> Vec<u8> {
+    fn gsm_response<E>(
+        &self,
+        send: &mut impl FnMut(&[u8]) -> Result<Vec<u8>, E>,
+        available: u8,
+        expected: usize,
+    ) -> Result<Vec<u8>, E> {
         let cla = Self::class(self.response, 0xa0);
         let le = short_le(available).min(expected);
-        let (reply, limit) = read_short(card, [cla, 0xc0, 0, 0], le);
-        collect(card, cla, reply, limit)
+        let (reply, limit) = read_short(send, [cla, 0xc0, 0, 0], le)?;
+        collect(send, cla, reply, limit)
     }
 
-    fn finish_case_four(
+    fn finish_case_four<E>(
         &mut self,
-        card: &mut impl ReaderCard,
+        send: &mut impl FnMut(&[u8]) -> Result<Vec<u8>, E>,
         cla: u8,
         ins: u8,
         body: &[u8],
         reply: Vec<u8>,
         expected: usize,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, E> {
         if cla == 0xa0 {
             match reply.as_slice() {
-                [0x9f, available] => return self.gsm_response(card, *available, expected),
+                [0x9f, available] => return self.gsm_response(send, *available, expected),
                 [0x9e, available] if ins == 0xc2 && body.first() == Some(&0xd1) => {
-                    let mut data = self.gsm_response(card, *available, expected);
+                    let mut data = self.gsm_response(send, *available, expected)?;
                     // Preserve the SMS download error for the APDU client.
                     if let [.., sw1 @ (0x90 | 0x91), sw2] = data.as_mut_slice() {
                         [*sw1, *sw2] = [0x9e, *available];
                     }
-                    return data;
+                    return Ok(data);
                 }
                 // A GSM proactive notice requests FETCH. An ISO warning or
                 // procedure byte from a proprietary applet follows the CCID path below.
-                [0x90..=0x9f, _] => return reply,
+                [0x90..=0x9f, _] => return Ok(reply),
                 _ => (),
             }
         }
@@ -195,8 +216,8 @@ impl T0Transport {
             if (*sw1, *sw2) != (0x90, 0) && (ins, *sw1, *sw2) != (0xa2, 0x62, 0x82) {
                 // The initial warning fetch always uses Le=00 (§7.3.1.1.4,
                 // step 4b). The application's Le bounds the returned data.
-                let (data, _) = read_short(card, [cla, 0xc0, 0, 0], 256);
-                let mut result = collect(card, cla, data, expected);
+                let (data, _) = read_short(send, [cla, 0xc0, 0, 0], 256)?;
+                let mut result = collect(send, cla, data, expected)?;
                 // Annex C.1.7 restores the original SW after normal completion.
                 // A failure to retrieve the response must reach the caller.
                 if result.ends_with(&[0x90, 0]) {
@@ -207,27 +228,27 @@ impl T0Transport {
                     // original warning to the host's final GET RESPONSE on this channel.
                     self.pending_warning = Some((Self::channel(cla), [*sw1, *sw2]));
                 }
-                return result;
+                return Ok(result);
             }
         }
-        collect(card, cla, reply, expected)
+        collect(send, cla, reply, expected)
     }
 }
 
 // TS 102 221 §7.3.1.1.5. A case 2 read can require a corrected Le
 // followed by one or more GET RESPONSE commands.
-fn read_short(
-    card: &mut impl ReaderCard,
+fn read_short<E>(
+    send: &mut impl FnMut(&[u8]) -> Result<Vec<u8>, E>,
     [cla, ins, p1, p2]: [u8; 4],
     expected: usize,
-) -> (Vec<u8>, usize) {
+) -> Result<(Vec<u8>, usize), E> {
     let mut command = [cla, ins, p1, p2, expected.min(256) as u8];
-    let reply = card.transmit(&command);
+    let reply = send(&command)?;
     if let [0x6c, le] = reply.as_slice() {
         command[4] = *le;
-        return (card.transmit(&command), expected.min(short_le(*le)));
+        return Ok((send(&command)?, expected.min(short_le(*le))));
     }
-    (reply, expected)
+    Ok((reply, expected))
 }
 
 fn short_le(le: u8) -> usize {
@@ -238,19 +259,24 @@ fn short_le(le: u8) -> usize {
     }
 }
 
-fn collect(card: &mut impl ReaderCard, cla: u8, mut reply: Vec<u8>, expected: usize) -> Vec<u8> {
+fn collect<E>(
+    send: &mut impl FnMut(&[u8]) -> Result<Vec<u8>, E>,
+    cla: u8,
+    mut reply: Vec<u8>,
+    expected: usize,
+) -> Result<Vec<u8>, E> {
     let mut result = Vec::new();
     let mut previous_fetch = None;
     loop {
         let [data @ .., sw1, sw2] = reply.as_slice() else {
             // Leave an incomplete status for the CCID transport to report.
-            return reply;
+            return Ok(reply);
         };
         let remaining = expected.saturating_sub(result.len());
         result.extend_from_slice(&data[..remaining.min(data.len())]);
         if *sw1 != 0x61 || result.len() == expected {
             result.extend_from_slice(&[*sw1, *sw2]);
-            return result;
+            return Ok(result);
         }
         let available = if *sw2 == 0 { 256 } else { usize::from(*sw2) };
         let next = available.min(expected - result.len());
@@ -258,9 +284,9 @@ fn collect(card: &mut impl ReaderCard, cla: u8, mut reply: Vec<u8>, expected: us
         // buffer is smaller (TS 102 221 §7.3.1.1.5.1). Without data, only
         // a smaller read makes progress toward completing this response.
         if data.is_empty() && previous_fetch.is_some_and(|limit| next >= limit) {
-            return vec![0x6f, 0];
+            return Ok(vec![0x6f, 0]);
         }
-        let (response, effective_le) = read_short(card, [cla, 0xc0, 0, 0], next);
+        let (response, effective_le) = read_short(send, [cla, 0xc0, 0, 0], next)?;
         reply = response;
         previous_fetch = Some(next.min(effective_le));
     }
@@ -270,6 +296,29 @@ fn collect(card: &mut impl ReaderCard, cla: u8, mut reply: Vec<u8>, expected: us
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn fallible_exchange_stops_at_the_failed_envelope_or_get_response() {
+        let mut extended = vec![0x80, 0xe2, 0x91, 0, 0, 2, 0];
+        extended.resize(519, 0);
+        for (command, expected_ins) in [
+            (extended.as_slice(), [0xc2, 0xc2]),
+            (&[0, 0xca, 0, 0, 4][..], [0xca, 0xc0]),
+        ] {
+            let mut sent = Vec::new();
+            let reply = T0Transport::default().try_transmit(command, |tpdu| {
+                sent.push(tpdu[1]);
+                match sent.len() {
+                    1 if tpdu[1] == 0xc2 => Ok(vec![0x90, 0]),
+                    1 => Ok(vec![0x61, 4]),
+                    2 => Err("failed transaction"),
+                    _ => panic!("extra TPDU after failure"),
+                }
+            });
+            assert_eq!(reply, Err("failed transaction"));
+            assert_eq!(sent, expected_ins);
+        }
+    }
 
     #[derive(Default)]
     struct Trace {

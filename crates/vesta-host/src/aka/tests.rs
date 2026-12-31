@@ -137,7 +137,7 @@ fn service_bindings_follow_the_saip_key_owner_and_preserve_shared_replay_state()
     const ICCID: &str = "89000123456789012341";
     const CSIM: &str = "a0000003431002f310ffff89020000ff";
     const ISIM: &str = "a0000000871004ff49ff0589";
-    let hex = |s| crate::cli::parse_hex_octets(s).unwrap();
+    let hex = |s| crate::input::parse_hex_octets(s).unwrap();
     let fields = [
         wrap(0x80, &[1]),
         wrap(0x81, &[1]),
@@ -152,7 +152,7 @@ fn service_bindings_follow_the_saip_key_owner_and_preserve_shared_replay_state()
         .execute(
             credential_records::INSERT_CSIM_SERVICE_KEY_BY_ICCID_AID_SERVICE_SERVICE_KEY,
             fields![
-                crate::cli::parse_iccid(ICCID).unwrap(),
+                crate::input::parse_iccid(ICCID).unwrap(),
                 hex(CSIM),
                 hex("465b5ce8b199b49faa5f0a2ee238a6bc")
             ],
@@ -256,7 +256,7 @@ fn tuak_known_answer_apdu_counter_rollback_and_deletion() {
 }
 #[test]
 fn eaka_file_controls_usim_resynchronisation_across_reopen() {
-    let hex = |s| crate::cli::parse_hex_octets(s).unwrap();
+    let hex = |s| crate::input::parse_hex_octets(s).unwrap();
     let fields = [
         wrap(0x80, &[1]),
         wrap(0x81, &[1]),
@@ -533,15 +533,20 @@ fn mbms_file_installation_preserves_the_isim_file_with_the_same_fid() {
     isim[6] = 4;
     let source = temp("mbms-upp");
     std::fs::write(&source, &optional).unwrap();
-    for ports in [0, 1] {
+    for ports in [
+        None,
+        Some(crate::MepPorts {
+            total: 2,
+            mode: crate::MepMode::B,
+        }),
+    ] {
         let path = temp("mbms");
         crate::runtime::personalisation::personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            crate::runtime::personalisation::Personalisation {
-                factory_tests: &[&source],
-                ports: Some((ports, vesta_card::lsi::MepMode::B)),
-                ..crate::runtime::personalisation::Personalisation::for_test()
+            &crate::FactoryConfig {
+                factory_test_profiles: vec![source.clone()],
+                ports,
+                ..crate::FactoryConfig::for_test(vesta_card::Eid::EXAMPLE)
             },
         )
         .unwrap();
@@ -619,7 +624,7 @@ fn gba_naf_moves_the_private_key_when_the_public_record_was_edited() {
     update.extend_from_slice(&list[..100]);
     update[7] = b'x'; // Change the first NAF's name in EF.GBANL.
     assert_eq!(
-        host.transmit(&crate::cli::parse_hex_octets("0020000a083535353535353535").unwrap()),
+        host.transmit(&crate::input::parse_hex_octets("0020000a083535353535353535").unwrap()),
         [0x90, 0]
     );
     assert_eq!(host.transmit(&[0, 0xa4, 0, 12, 2, 0x6f, 0xda]), [0x90, 0]);
@@ -805,7 +810,7 @@ fn mbms_in_header_or_usim_service_table_survives_reopen() {
 fn csim_wlan_factory_personalization_replay_and_storage_failure() {
     const ICCID: &str = "89000123456789012341";
     const AID: &str = "a0000003431002f310ffff89020000ff";
-    let hex = |s| crate::cli::parse_hex_octets(s).unwrap();
+    let hex = |s| crate::input::parse_hex_octets(s).unwrap();
     let select_csim = hex("00a4040c10a0000003431002f310ffff89020000ff");
     // TS 35.208 test set 1. Initialize SQN_MS immediately before its published SQN.
     let mut request =

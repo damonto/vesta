@@ -2,18 +2,19 @@
 use crate::storage::access::credentials as credential_records;
 use crate::storage::{fields, Store};
 use vesta_profile::InstalledProfile;
-use zeroize::Zeroizing;
 
 /// Operator personalization of the BCMCS Root Key (C.S0065-C Annex E).
-pub(crate) fn provision(
+#[cfg(any(test, feature = "cli-support"))]
+pub fn provision(
     db: &std::path::Path,
     digits: &str,
     aid: &str,
     input: &std::path::Path,
 ) -> Result<(), crate::Error> {
     use std::io::Read;
-    let iccid = crate::cli::parse_iccid(digits)?;
-    let aid = crate::cli::parse_hex_octets(aid)?;
+    use zeroize::Zeroizing;
+    let iccid = crate::input::parse_iccid(digits)?;
+    let aid = crate::input::parse_hex_octets(aid)?;
     let host = crate::runtime::Host::open(db, None)?;
     let profile = super::csim::installed_csim(&host, &iccid, &aid)?;
     let mut key = Zeroizing::new([0; 16]);

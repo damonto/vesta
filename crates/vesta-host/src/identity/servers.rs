@@ -193,10 +193,15 @@ pub(crate) struct Servers {
 }
 
 impl Servers {
-    pub(super) fn load(dir: &Path, dp_address: String, card_root: &X509) -> Result<Self, Error> {
-        if dp_address == "--trusted-ci" {
+    pub(super) fn load(
+        dir: &Path,
+        peer: crate::PeerPolicy,
+        card_root: &X509,
+    ) -> Result<Self, Error> {
+        let crate::PeerPolicy::SmdpAddress(dp_address) = peer else {
             return Self::from_trust_anchors(dir);
-        }
+        };
+        ServerRole::Profile.validate_address(&dp_address)?;
         let dp = ServerPolicy::load(dir, dp_address, ServerRole::Profile, card_root)?;
         let default_root = dp.chain.root.clone();
         let mut servers = Self::default();
@@ -435,7 +440,7 @@ mod tests {
         let anchors = dir.join("rsp-roots");
         fs::create_dir(&dir).unwrap();
         let signer = X509::from_der(&fs::read(lab.join("identity/ci.der")).unwrap()).unwrap();
-        let load = || Servers::load(&dir, "--trusted-ci".into(), &signer);
+        let load = || Servers::load(&dir, crate::PeerPolicy::TrustedCi, &signer);
         assert!(load().is_err());
         for scenario in ["", "variant-a-card", "variant-b-card", "variant-c-card"] {
             let peer_dir = lab.join(scenario).join("identity");
@@ -498,7 +503,13 @@ mod tests {
         fs::write(dir.join("ds-address"), "ds.example").unwrap();
         fs::write(dir.join("ds-oid.der"), wrap(6, &[0x88, 0x37, 15])).unwrap();
         fs::write(dir.join("dp-oid.der"), wrap(6, &[0x88, 0x37, 10])).unwrap();
-        let load = || Servers::load(&dir, "dp.example".into(), &root);
+        let load = || {
+            Servers::load(
+                &dir,
+                crate::PeerPolicy::SmdpAddress("dp.example".into()),
+                &root,
+            )
+        };
         let servers = load().unwrap();
         fs::write(dir.join("dppb.der"), &binding).unwrap();
         assert!(load().is_err()); // ambiguous pin and rotation configuration

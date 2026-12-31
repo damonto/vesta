@@ -182,8 +182,8 @@ mod tests {
     // GlobalPlatformPro TestGPCertificate.testKnownCertificate, signed on P-256.
     #[test]
     fn parses_and_verifies_known_gp_certificate() {
-        let wire = crate::cli::parse_hex_octets(CERT).unwrap();
-        let ca = crate::cli::parse_hex_octets(CA).unwrap();
+        let wire = crate::input::parse_hex_octets(CERT).unwrap();
+        let ca = crate::input::parse_hex_octets(CA).unwrap();
         let cert = Certificate::parse(&wire).unwrap();
         assert_eq!(cert.issuer, &[0xa0, 0, 0, 1, 0x51, 0, 0, 0]);
         assert_eq!(cert.subject, &[0xa0, 0, 0, 1, 0x51, 0x53, 0x50, 0x41]);
@@ -205,7 +205,7 @@ mod tests {
         let image = vesta_profile::install(upp).unwrap();
         let aid = image.security_domains().next().unwrap().aid;
         let domain = image.scp11_domain(aid).unwrap();
-        let certificate = crate::cli::parse_hex_octets(CERT).unwrap();
+        let certificate = crate::input::parse_hex_octets(CERT).unwrap();
         let context = {
             let db = Store::open(&path).unwrap();
             assert!(peer::present(&db, &domain, &certificate, true)

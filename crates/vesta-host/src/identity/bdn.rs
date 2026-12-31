@@ -1,6 +1,6 @@
 //! TS 31.102 §4.2.46 and TS 51.011 §10.5.16 leave the meaning of
 //! explicit EF.CMI identifiers to the issuer. The card handles the default.
-use crate::cli::{parse_hex_octets, parse_iccid};
+use crate::input::{parse_hex_octets, parse_iccid};
 use crate::Error;
 use std::{fs, io::ErrorKind, path::Path};
 use vesta_card::{GsmDiallingNumber, Sw};

@@ -3,12 +3,9 @@ name = "vesta-host"
 version.workspace = true
 edition.workspace = true
 
-[[bin]]
-name = "vesta"
-path = "src/main.rs"
-
 [features]
-fixture-tools = []
+cli-support = []
+fixture-tools = ["cli-support"]
 local-replay = ["vesta-profile/local-replay"]
 default = ["rsp-v2"]
 rsp-v2 = ["vesta-card/rsp-v2", "vesta-rsp/rsp-v2", "vesta-aka/rsp-v2", "vesta-scp/rsp-v2"]
@@ -46,7 +43,6 @@ hmac.workspace = true
 subtle.workspace = true
 vesta-platform.workspace = true
 log.workspace = true
-clap = { workspace = true, features = ["std", "derive", "help", "usage", "error-context"] }
 vesta-card.workspace = true
 vesta-profile = { workspace = true, features = ["std"] }
 vesta-ccid.workspace = true
@@ -58,11 +54,8 @@ tempfile.workspace = true
 vesta-aka.workspace = true
 vesta-scp = { workspace = true, features = ["scp81"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-libc.workspace = true
-rustix = { workspace = true, features = ["net"] }
-
 [dev-dependencies]
+clap = { workspace = true, features = ["std", "derive", "help", "usage", "error-context"] }
 getrandom = { workspace = true, features = ["sys_rng"] }
 x509-cert = { workspace = true, features = ["builder"] }
 

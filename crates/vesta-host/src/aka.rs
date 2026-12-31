@@ -7,6 +7,7 @@ pub(crate) mod csim_agreement;
 pub(super) mod gba;
 pub(crate) mod mbms;
 pub(crate) mod service_credentials;
+#[cfg(any(test, feature = "cli-support"))]
 pub(crate) mod uak;
 pub(crate) mod voice_group;
 pub(crate) mod wlan;

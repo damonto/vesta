@@ -1224,23 +1224,7 @@ pub(crate) const SET_CARD_EID: Operation = Operation::write(1, |store, args| {
 #[cfg(test)]
 insertion!(INSERT_CARD_BY_EID, CARD, &["eid"], Conflict::Reject);
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) const INSERT_NOTIFICATIONS_BY_ALL_CHECK_INVENTORY: Operation =
-    Operation::write(1, |store, args| {
-        insert(
-            store,
-            &layout::NOTIFICATIONS,
-            &[
-                ("seq", &Field::Integer(21)),
-                ("event", &Field::Integer(16)),
-                ("metadata", &Field::Bytes(vec![0xbf, 0x2f, 0x0])),
-                ("result", &args[0]),
-            ],
-            Conflict::Reject,
-        )
-    });
-
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, feature = "cli-support"))]
 pub(crate) const SET_CARD_PORTS_PENDING_ICCID_BY_PORT: Operation =
     Operation::write(1, |store, args| {
         update_fields(

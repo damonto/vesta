@@ -1,5 +1,5 @@
 use super::*;
-use crate::cli::parse_hex_octets;
+use crate::input::parse_hex_octets;
 
 const FLIGHTS: [&str; 3] = [
     include_str!("../../../../vesta-testkit/fixtures/tls-psk/cbc.hex"),

@@ -27,7 +27,8 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(crate) fn open_private_file(path: &Path) -> io::Result<File> {
+#[cfg(any(all(test, unix), feature = "cli-support"))]
+pub fn open_private_file(path: &Path) -> io::Result<File> {
     let file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {

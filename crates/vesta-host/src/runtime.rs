@@ -8,12 +8,8 @@ mod resources;
 mod transaction;
 
 use crate::storage::Store;
-use crate::{
-    identity::{self, Identity},
-    rsp, Error,
-};
-use std::path::Path;
-use vesta_card::{lsi::LsiBase, ApduTransport, Card};
+use crate::{identity::Identity, rsp};
+use vesta_card::{lsi::LsiBase, Card};
 use vesta_profile::InstalledProfile;
 
 #[cfg(test)]
@@ -32,7 +28,8 @@ pub(crate) fn platform_entropy(out: &mut [u8]) -> Result<(), vesta_profile::Entr
     getrandom::fill(out).map_err(|_| vesta_profile::EntropyUnavailable)
 }
 
-pub(crate) fn profile_image(data: &[u8]) -> Result<InstalledProfile, Error> {
+#[cfg(any(test, feature = "cli-support"))]
+pub(crate) fn profile_image(data: &[u8]) -> Result<InstalledProfile, crate::Error> {
     vesta_profile::interpret_with_session(
         data,
         vesta_profile::AppletSession {
@@ -40,7 +37,7 @@ pub(crate) fn profile_image(data: &[u8]) -> Result<InstalledProfile, Error> {
             // request file control templates for the Profile built so far.
             file_control: Some(&vesta_card::PersonalizationFileControl),
             clock: Some(vesta_profile::CardClock::new(monotonic_micros)),
-            ..ApduTransport::default().into()
+            ..vesta_card::ApduTransport::default().into()
         },
         platform_entropy,
         |_| {},
@@ -60,12 +57,6 @@ pub(crate) struct Host {
     pub(crate) failed: bool,
     pub(crate) base: Option<LsiBase>,
 }
-pub(crate) struct IdentityConfig<'a> {
-    pub(crate) directory: &'a Path,
-    pub(crate) server: &'a str,
-    pub(crate) token: Option<identity::TokenConfig<'a>>,
-}
-
 #[cfg(test)]
 mod tests {
     #[test]

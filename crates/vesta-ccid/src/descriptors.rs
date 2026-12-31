@@ -1,8 +1,10 @@
+//! USB identity and link capabilities of the single-slot CCID device.
 use crate::{VoltageSupport, MAX_FRAME};
 
-pub(crate) const CLOCK: u32 = 4000;
+/// Reader clock frequency in kHz.
+pub const CLOCK: u32 = 4000;
 // Default (372,1), then the UICC speed enhancements (512,8), (512,16), (512,32) and (512,64).
-pub(crate) const RATES: [u32; 5] = [10_753, 62_500, 125_000, 250_000, 500_000];
+pub const RATES: [u32; 5] = [10_753, 62_500, 125_000, 250_000, 500_000];
 
 pub(crate) fn data_rate(fi_di: u8) -> Option<u32> {
     match fi_di {
@@ -18,10 +20,10 @@ pub(crate) fn data_rate(fi_di: u8) -> Option<u32> {
 pub(crate) const GET_RESPONSE_CLASS: u8 = 0xff;
 pub(crate) const ENVELOPE_CLASS: u8 = 0;
 pub(crate) const MAX_IFSD: u8 = 254;
-pub(crate) const BULK_PACKET: u8 = 64;
+pub const BULK_PACKET: u8 = 64;
 // pid.codes' shared test PID, for private simulation only.
-pub(crate) const VID: u16 = 0x1209;
-pub(crate) const PID: u16 = 0x0001;
+pub const VID: u16 = 0x1209;
+pub const PID: u16 = 0x0001;
 
 pub(crate) fn descriptor(
     kind: u8,

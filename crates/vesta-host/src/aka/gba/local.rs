@@ -23,14 +23,16 @@ pub(crate) fn init(db: &Store) -> crate::storage::Result<()> {
 }
 
 /// Optional pre-issuance authorization rules. An empty component matches any ID.
-pub(crate) struct Rule {
+#[derive(Clone, Debug)]
+pub struct Rule {
     terminal: Vec<u8>,
     terminal_app: Vec<u8>,
     card_app: Vec<u8>,
 }
 
 impl Rule {
-    pub(crate) fn parse(
+    /// Parse three hexadecimal identifiers. A dash matches any identifier.
+    pub fn parse(
         terminal: &str,
         terminal_app: &str,
         card_app: &str,
@@ -39,7 +41,7 @@ impl Rule {
             if value == "-" {
                 return Ok(Vec::new());
             }
-            let bytes = crate::cli::parse_hex_octets(value)?;
+            let bytes = crate::input::parse_hex_octets(value)?;
             if !(1..=maximum).contains(&bytes.len()) {
                 return Err(
                     format!("GBA local key rule expects 1..{maximum} octets or '-'").into(),

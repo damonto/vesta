@@ -70,7 +70,7 @@ mod tests {
             (Bearer::CatTp, "0128151e021212b00011ca91ebff5fca3e53c88a3d9c8f9a1b83fc70dd388027d8564585647b6193d606", false, 2,
              "020b0ab0001101020304050002"),
         ] {
-            let packet = crate::cli::parse_hex_octets(command).unwrap();
+            let packet = crate::input::parse_hex_octets(command).unwrap();
             let command = match bearer {
                 Bearer::Sms => SecuredCommand::sms(&packet),
                 Bearer::CatTp => SecuredCommand::cat_tp(&packet),
@@ -84,7 +84,7 @@ mod tests {
             assert_eq!(verified.response_header_len(), 10);
             let data: &[u8] = if status == 0 { &[1, 0x90, 0, 0xaa, 0xbb] } else { &[] };
             let response = verified.receipt(status, data).unwrap();
-            assert_eq!(response, crate::cli::parse_hex_octets(receipt).unwrap());
+            assert_eq!(response, crate::input::parse_hex_octets(receipt).unwrap());
             if status != 0 {
                 assert!(verified.receipt(0, &[]).unwrap().is_empty());
             }
@@ -101,7 +101,7 @@ mod tests {
         ] {
             let enc: Vec<_> = (0..width).collect();
             let mac: Vec<_> = (32..32 + width).collect();
-            let packet = crate::cli::parse_hex_octets(vector).unwrap();
+            let packet = crate::input::parse_hex_octets(vector).unwrap();
             let command = SecuredCommand::sms(&packet).unwrap().open(Scp80Keyset {
                 cipher: Some(Scp80Key { bytes: &enc, aes, mac_len: 8 }),
                 integrity: Scp80Key { bytes: &mac, aes, mac_len: if aes { 4 } else { 8 } },
@@ -135,7 +135,7 @@ mod tests {
                 integrity: Scp80Key { bytes: &mac, aes, mac_len: 8 },
                 initial_counter: 17,
             };
-            let mut input = crate::cli::parse_hex_octets(command).unwrap();
+            let mut input = crate::input::parse_hex_octets(command).unwrap();
             let frame = SecuredCommand::sms(&input).unwrap();
             assert_eq!(frame.tar(), [0xb0, 0, 0x11]);
             assert_eq!(frame.version(), 1);
@@ -146,7 +146,7 @@ mod tests {
             assert_eq!(&*checked.data, &[0, 0xb0, 0, 0, 2]);
             assert_eq!(
                 checked.receipt(0, &[1, 0x90, 0, 0xaa, 0xbb]).unwrap(),
-                crate::cli::parse_hex_octets(receipt).unwrap(),
+                crate::input::parse_hex_octets(receipt).unwrap(),
             );
             let max = checked.max_response_data(REPORT_LIMIT);
             assert!(checked.receipt(0, &vec![0; max]).unwrap().len() <= REPORT_LIMIT);

@@ -157,6 +157,21 @@ impl Eid {
     }
 }
 
+impl core::str::FromStr for Eid {
+    type Err = &'static str;
+
+    fn from_str(digits: &str) -> core::result::Result<Self, Self::Err> {
+        if digits.len() != 32 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("expected 32 decimal EID digits");
+        }
+        let mut packed = [0; 16];
+        for (out, [high, low]) in packed.iter_mut().zip(digits.as_bytes().as_chunks::<2>().0) {
+            *out = (high - b'0') << 4 | (low - b'0');
+        }
+        Self::try_from(packed)
+    }
+}
+
 impl TryFrom<[u8; 16]> for Eid {
     type Error = &'static str;
 

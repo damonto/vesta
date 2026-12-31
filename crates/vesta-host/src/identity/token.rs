@@ -1,6 +1,6 @@
-//! Linux PKCS#11 signer for the long-lived eUICC identity key.
-use crate::cli::parse_hex_octets;
-use crate::Error;
+//! PKCS#11 module, authenticated token session and eUICC signing key lifetimes.
+use crate::input::parse_hex_octets;
+use crate::{Error, HostError};
 use cryptoki::{
     context::{CInitializeArgs, CInitializeFlags, Pkcs11},
     mechanism::Mechanism,
@@ -9,17 +9,10 @@ use cryptoki::{
     types::RawAuthPin,
 };
 use std::{
-    fs,
+    fmt,
     path::Path,
     sync::{Arc, Mutex},
 };
-
-pub(crate) struct TokenConfig<'a> {
-    pub module: &'a Path,
-    pub serial: &'a str,
-    pub key_id: &'a str,
-    pub pin_file: &'a Path,
-}
 
 struct Module(Pkcs11);
 
@@ -32,44 +25,84 @@ impl Drop for Module {
 struct TokenSession {
     // PKCS#11 sessions must be closed before C_Finalize.
     session: Session,
-    _module: Module,
+    _module: Arc<Module>,
 }
 
-pub(super) struct TokenKey {
+/// An initialized native module. Load it once per provider in the process.
+/// Its sessions keep it initialized until the last handle is dropped.
+pub struct Pkcs11Module {
+    inner: Arc<Module>,
+}
+
+impl Pkcs11Module {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, HostError> {
+        let path = path.as_ref();
+        if !path.is_absolute() {
+            return Err(HostError::configuration(
+                "expected an absolute PKCS#11 module path",
+            ));
+        }
+        let client = Pkcs11::new(path).map_err(HostError::configuration)?;
+        client
+            .initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
+            .map_err(HostError::configuration)?;
+        Ok(Self {
+            inner: Arc::new(Module(client)),
+        })
+    }
+
+    /// Log in to the token with the given serial and select its hexadecimal CKA_ID.
+    /// The PIN is consumed as raw bytes. Clone the returned signer for other cards.
+    pub fn login(
+        &self,
+        serial: &str,
+        key_id: &str,
+        pin: Vec<u8>,
+    ) -> Result<Pkcs11Signer, HostError> {
+        let session = self
+            .authenticate(serial, &RawAuthPin::new(Box::new(pin)))
+            .map_err(HostError::Configuration)?;
+        Pkcs11Signer::find(Arc::new(Mutex::new(session)), key_id).map_err(HostError::Configuration)
+    }
+
+    fn authenticate(&self, serial: &str, pin: &RawAuthPin) -> Result<TokenSession, Error> {
+        if serial.trim().is_empty() {
+            return Err("expected a PKCS#11 token serial".into());
+        }
+        let client = &self.inner.0;
+        let mut matched = None;
+        for slot in client.get_slots_with_token()? {
+            let info = client.get_token_info(slot)?;
+            if info.serial_number() == serial && matched.replace(slot).is_some() {
+                return Err("ambiguous PKCS#11 token serial".into());
+            }
+        }
+        let session = client.open_ro_session(matched.ok_or("PKCS#11 token missing")?)?;
+        session.login_with_raw(UserType::User, pin)?;
+        Ok(TokenSession {
+            session,
+            _module: Arc::clone(&self.inner),
+        })
+    }
+}
+
+/// A key in an authenticated token session. Clones share the session and serialize its operations.
+#[derive(Clone)]
+pub struct Pkcs11Signer {
     token: Arc<Mutex<TokenSession>>,
     handle: ObjectHandle,
 }
 
-impl TokenKey {
-    pub fn open(config: TokenConfig<'_>) -> Result<Self, Error> {
-        if !config.module.is_absolute() || config.serial.trim().is_empty() {
-            return Err("expected an absolute PKCS#11 module path and token serial".into());
-        }
-        let client = Pkcs11::new(config.module)?;
-        client.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))?;
-        let module = Module(client);
-        let mut matched = None;
-        for slot in module.0.get_slots_with_token()? {
-            let info = module.0.get_token_info(slot)?;
-            if info.serial_number() == config.serial && matched.replace(slot).is_some() {
-                return Err("ambiguous PKCS#11 token serial".into());
-            }
-        }
-        let session = module
-            .0
-            .open_ro_session(matched.ok_or("PKCS#11 token missing")?)?;
-        let pin = RawAuthPin::new(Box::new(fs::read(config.pin_file)?));
-        session.login_with_raw(UserType::User, &pin)?;
-        drop(pin);
-        let token = Arc::new(Mutex::new(TokenSession {
-            session,
-            _module: module,
-        }));
-        Self::find(token, config.key_id)
+impl fmt::Debug for Pkcs11Signer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pkcs11Signer").finish_non_exhaustive()
     }
+}
 
-    pub fn additional(&self, id: &str) -> Result<Self, Error> {
-        Self::find(Arc::clone(&self.token), id)
+impl Pkcs11Signer {
+    /// Select another signing key on the same authenticated token by hexadecimal CKA_ID.
+    pub fn with_key_id(&self, id: &str) -> Result<Self, HostError> {
+        Self::find(Arc::clone(&self.token), id).map_err(HostError::Configuration)
     }
 
     fn find(token: Arc<Mutex<TokenSession>>, id: &str) -> Result<Self, Error> {
@@ -101,7 +134,7 @@ impl TokenKey {
         })
     }
 
-    pub fn sign(&self, digest: &[u8; 32]) -> crate::der::Result<Vec<u8>> {
+    pub(super) fn sign(&self, digest: &[u8; 32]) -> crate::der::Result<Vec<u8>> {
         let result = self
             .token
             .lock()

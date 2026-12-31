@@ -1,6 +1,6 @@
 //! Open a card and resume work that was committed before shutdown.
 
-use super::{available_profile_space, available_ram, configuration, Host, IdentityConfig};
+use super::{available_profile_space, available_ram, configuration, Host};
 use crate::storage::access::card as card_records;
 use crate::storage::access::registry as registry_records;
 use crate::storage::Store;
@@ -36,12 +36,13 @@ impl Host {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "cli-support"))]
     pub(crate) fn open(path: &Path, identity: Option<(&Path, &str)>) -> Result<Self, Error> {
         Self::open_configured(
             path,
-            identity.map(|(directory, server)| IdentityConfig {
-                directory,
-                server,
+            identity.map(|(directory, server)| crate::DownloadIdentity {
+                directory: directory.to_owned(),
+                peer: crate::PeerPolicy::SmdpAddress(server.to_owned()),
                 token: None,
             }),
             true,
@@ -49,7 +50,7 @@ impl Host {
     }
     pub(crate) fn open_configured(
         path: &Path,
-        identity: Option<IdentityConfig<'_>>,
+        identity: Option<crate::DownloadIdentity>,
         allow_multiple_ports: bool,
     ) -> Result<Self, Error> {
         log::debug!("Opening card database {}", path.display());
@@ -68,9 +69,7 @@ impl Host {
         let eid: [u8; 16] = db.query_one(card_records::CARD_EID, [], |r| r.get(0))?;
         let card_eid = vesta_card::Eid::try_from(eid)?;
         let id = identity
-            .map(|config| {
-                Identity::load(config.directory, config.server.into(), &eid, config.token)
-            })
+            .map(|config| Identity::load(&config.directory, config.peer, &eid, config.token))
             .transpose()?;
         let mut card = configuration::load(&db, card_eid, highest_port, mode)?;
         if let Some(id) = &id {

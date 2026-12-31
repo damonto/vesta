@@ -13,10 +13,9 @@ fn factory_protection_profile_is_stable_across_reopen_with_identity() {
         let path = dir.path().join("vesta.redb");
         personalise(
             &path,
-            parse_eid("89049032123451234512345678901235").unwrap(),
-            Personalisation {
+            &FactoryConfig {
                 pp_version,
-                ..Personalisation::for_test()
+                ..FactoryConfig::for_test("89049032123451234512345678901235".parse().unwrap())
             },
         )
         .unwrap();
@@ -42,11 +41,10 @@ fn environmental_classes_survive_reopen_in_each_port_layout() {
         ));
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            Personalisation {
-                ports: mode.map(|m| (1, m)),
-                factory_env_classes: Some(b"TA-HA"),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                ports: mode.map(|mode| MepPorts { total: 2, mode }),
+                factory_env_classes: Some("TA-HA".into()),
+                ..FactoryConfig::for_test(Eid::EXAMPLE)
             },
         )
         .unwrap();
@@ -65,20 +63,18 @@ fn factory_umpc_reserves_the_last_two_bytes_across_reopen() {
     for value in [[30, 10, 1, 1, 0], [30, 10, 1, 0, 1]] {
         assert!(personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            Personalisation {
+            &FactoryConfig {
                 factory_umpc: Some(value),
-                ..Personalisation::for_test()
+                ..FactoryConfig::for_test(Eid::EXAMPLE)
             }
         )
         .is_err());
     }
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
+        &FactoryConfig {
             factory_umpc: Some([30, 10, 1, 0, 0]),
-            ..Personalisation::for_test()
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();
@@ -98,11 +94,10 @@ fn factory_umpc_survives_reopen_in_each_port_layout() {
                 .join(format!("vesta-umpc-{mode:?}-{}.redb", std::process::id()));
             personalise(
                 &path,
-                vesta_card::Eid::EXAMPLE.into_bytes(),
-                Personalisation {
-                    ports: mode.map(|m| (1, m)),
+                &FactoryConfig {
+                    ports: mode.map(|mode| MepPorts { total: 2, mode }),
                     factory_umpc: factory,
-                    ..Personalisation::for_test()
+                    ..FactoryConfig::for_test(Eid::EXAMPLE)
                 },
             )
             .unwrap();
@@ -135,11 +130,13 @@ fn factory_umpc_combines_only_the_selected_ports_timeout() {
         ));
         personalise(
             &path,
-            vesta_card::Eid::EXAMPLE.into_bytes(),
-            Personalisation {
-                ports: Some((1, MepMode::B)),
+            &FactoryConfig {
+                ports: Some(MepPorts {
+                    total: 2,
+                    mode: MepMode::B,
+                }),
                 factory_umpc: Some([30, timeout, 1, 0, 0]),
-                ..Personalisation::for_test()
+                ..FactoryConfig::for_test(Eid::EXAMPLE)
             },
         )
         .unwrap();
@@ -254,10 +251,9 @@ fn factory_tre_survives_reopen_and_is_only_reported_in_info2() {
     ] {
         personalise(
             &path,
-            parse_eid("89049032123451234512345678901235").unwrap(),
-            Personalisation {
-                tre: tre.as_ref(),
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                tre,
+                ..FactoryConfig::for_test("89049032123451234512345678901235".parse().unwrap())
             },
         )
         .unwrap();
@@ -308,14 +304,13 @@ fn factory_certification_data_survives_each_layout_and_validates_on_reopen() {
             "vesta-certification-{mode:?}-{}.redb",
             std::process::id()
         ));
-        let init = |label, url| {
+        let init = |label: &str, url: &str| {
             personalise(
                 &path,
-                parse_eid("89049032123451234512345678901235").unwrap(),
-                Personalisation {
-                    ports: mode.map(|mode| (1, mode)),
-                    certification_data: Some((label, url)),
-                    ..Default::default()
+                &FactoryConfig {
+                    ports: mode.map(|mode| MepPorts { total: 2, mode }),
+                    certification_data: Some((label.into(), url.into())),
+                    ..FactoryConfig::new("89049032123451234512345678901235").unwrap()
                 },
             )
         };
@@ -359,7 +354,7 @@ fn missing_factory_certification_is_checked_at_creation_and_reopen_by_edition() 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vesta.redb");
     let eid = vesta_card::Eid::EXAMPLE.into_bytes();
-    let result = personalise(&path, eid, Personalisation::default());
+    let result = personalise(&path, &FactoryConfig::from(Eid::EXAMPLE));
     if vesta_card::RSP_V3 {
         assert!(result.unwrap_err().to_string().contains("DLOA"));
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
@@ -412,14 +407,13 @@ fn tre_product_reference_uses_dloa_platform_label_syntax() {
 fn sas_number_round_trips_unicode_and_empty_values() {
     let path = std::env::temp_dir().join(format!("vesta-sas-{}.redb", std::process::id()));
     let number = "测".repeat(64);
-    let create = |number, ports| {
+    let create = |number: &str, ports| {
         personalise(
             &path,
-            parse_eid("89049032123451234512345678901235").unwrap(),
-            Personalisation {
-                sas_accreditation_number: number,
+            &FactoryConfig {
+                sas_accreditation_number: number.into(),
                 ports,
-                ..Personalisation::for_test()
+                ..FactoryConfig::for_test("89049032123451234512345678901235".parse().unwrap())
             },
         )
     };
@@ -482,13 +476,12 @@ fn euicc_info2_advertises_csim_and_java_card() {
 #[test]
 fn additional_euicc_info_survives_reopen_and_only_appears_in_info2() {
     let path = std::env::temp_dir().join(format!("vesta-eum-info-{}.redb", std::process::id()));
-    let create = |info| {
+    let create = |info: Option<&[u8]>| {
         personalise(
             &path,
-            parse_eid("89049032123451234512345678901235").unwrap(),
-            Personalisation {
-                additional_euicc_info: info,
-                ..Personalisation::for_test()
+            &FactoryConfig {
+                additional_euicc_info: info.map(<[u8]>::to_vec),
+                ..FactoryConfig::for_test("89049032123451234512345678901235".parse().unwrap())
             },
         )
     };
@@ -536,11 +529,10 @@ fn factory_default_dp_and_ci_restore_after_clear_and_restart() {
     let server = "factory.example";
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            roots: &["discovery.example"],
-            factory_dp: Some((server, Some(key))),
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            root_ds: vec!["discovery.example".into()],
+            default_dp: Some((server.into(), Some(key))),
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();
@@ -627,11 +619,10 @@ fn factory_preload_file_view_captures_the_configured_mf() {
     ));
     personalise(
         &db,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            factory_tests: &[&source],
-            factory_env_classes: Some(b"TA-HA"),
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            factory_test_profiles: vec![source],
+            factory_env_classes: Some("TA-HA".into()),
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();
@@ -667,21 +658,19 @@ fn factory_preload_is_atomic_and_has_its_own_memory_reset_option() {
     let path = std::env::temp_dir().join(format!("vesta-factory-test-{}.redb", std::process::id()));
     assert!(personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            factory_tests: &[&source, &source],
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            factory_test_profiles: vec![source.clone(), source.clone()],
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         }
     )
     .is_err());
     assert!(!path.exists());
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            factory_tests: &[&source],
-            factory_dp: Some(("factory.example", Some([0x42; 20]))),
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            factory_test_profiles: vec![source],
+            default_dp: Some(("factory.example".into(), Some([0x42; 20]))),
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();
@@ -845,20 +834,20 @@ fn configured_root_ds_order_survives_reopen() {
     let path = std::env::temp_dir().join(format!("vesta-ds-{}.redb", std::process::id()));
     assert!(personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            roots: &["ds.test", "DS.TEST."],
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            root_ds: vec!["ds.test".into(), "DS.TEST.".into()],
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         }
     )
     .is_err());
     assert!(!path.exists());
     personalise(
         &path,
-        vesta_card::Eid::EXAMPLE.into_bytes(),
-        Personalisation {
-            roots: &["first.test", "second.test", "third.test"],
-            ..Personalisation::for_test()
+        &FactoryConfig {
+            root_ds: ["first.test", "second.test", "third.test"]
+                .map(String::from)
+                .into(),
+            ..FactoryConfig::for_test(Eid::EXAMPLE)
         },
     )
     .unwrap();

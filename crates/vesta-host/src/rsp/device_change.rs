@@ -87,7 +87,6 @@ impl Backend<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::parse_eid;
     use crate::crypto::{
         ec::{PrivateKey, SignatureEncoding},
         sha256,
@@ -109,13 +108,12 @@ mod tests {
     fn signed_device_change_retries_after_disable_and_orders_delete_notifications() {
         let lab = std::path::PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
         let path = std::env::temp_dir().join(format!("vesta-dc-{}.redb", std::process::id()));
-        let eid = parse_eid("89049032123451234512345678901235").unwrap();
+        let eid = "89049032123451234512345678901235".parse().unwrap();
         personalise(
             &path,
-            eid,
-            crate::runtime::personalisation::Personalisation {
-                factory_tests: &[&lab.join("smdpp-data/upp/VESTA.der")],
-                ..crate::runtime::personalisation::Personalisation::for_test()
+            &crate::FactoryConfig {
+                factory_test_profiles: vec![lab.join("smdpp-data/upp/VESTA.der")],
+                ..crate::FactoryConfig::for_test(eid)
             },
         )
         .unwrap();

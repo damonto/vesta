@@ -36,7 +36,7 @@ python3 crates/vesta-testkit/tools/check-conformance.py --suite annex-k-installa
 The release USB/IP adapter needs the independent client dependencies described in the [SGP.23 runner instructions](sgp23-card-cases.md#run-the-sequences-over-usbip) and a v3 executable. Supply its absolute path as `VESTA_SGP23_BINARY`. The framework never fetches dependencies or contacts an operator automatically.
 
 ```sh
-cargo build --locked -p vesta-host --no-default-features --features rsp-v3 --target-dir target/conformance-v3
+cargo build --locked -p vesta-cli --no-default-features --features rsp-v3 --target-dir target/conformance-v3
 VESTA_SGP23_BINARY="$PWD/target/conformance-v3/debug/vesta" python3 crates/vesta-testkit/tools/check-conformance.py --tier release --lab .tmp/conformance-lab --output .tmp/conformance-release
 ```
 

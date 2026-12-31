@@ -1104,6 +1104,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesta-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "libc",
+ "log",
+ "p256",
+ "rustix",
+ "sha2",
+ "tempfile",
+ "vesta-card",
+ "vesta-ccid",
+ "vesta-host",
+ "vesta-profile",
+ "vesta-rsp",
+ "zeroize",
+]
+
+[[package]]
 name = "vesta-host"
 version = "0.1.0"
 dependencies = [
@@ -1123,7 +1142,6 @@ dependencies = [
  "getrandom",
  "hkdf",
  "hmac",
- "libc",
  "log",
  "md-5",
  "p256",
@@ -1135,7 +1153,6 @@ dependencies = [
  "redb",
  "roxmltree",
  "rsa",
- "rustix",
  "sec1",
  "sha1",
  "sha2",

@@ -56,7 +56,7 @@ jobs:
           from pathlib import Path
 
           metadata = json.loads((Path(os.environ['RUNNER_TEMP']) / 'metadata.json').read_text())
-          version = next(p['version'] for p in metadata['packages'] if p['name'] == 'vesta-host')
+          version = next(p['version'] for p in metadata['packages'] if p['name'] == 'vesta-cli')
           commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
           tag = os.environ['RELEASE_TAG']
           if os.environ['GITHUB_EVENT_NAME'] == 'release':
@@ -160,6 +160,8 @@ jobs:
           env-vars: MACOSX_DEPLOYMENT_TARGET ZIG_VERSION
           cache-bin: false
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      - name: Check the standalone Rust SDK
+        run: cargo clippy --locked -p vesta-host --all-targets ${{ matrix.edition.args }} -- -D warnings
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets ${{ matrix.edition.args }} -- -D warnings
       - name: Test on the native runner
@@ -171,7 +173,7 @@ jobs:
       - name: Build release binary
         run: >-
           cargo ${{ matrix.platform.macos_deployment_target && 'zigbuild' || 'build' }}
-          --release --locked --target "$CARGO_BUILD_TARGET" -p vesta-host --bin vesta ${{ matrix.edition.args }}
+          --release --locked --target "$CARGO_BUILD_TARGET" -p vesta-cli --bin vesta ${{ matrix.edition.args }}
       - name: Package
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package.py "$CARGO_BUILD_TARGET" "$RSP_EDITION" "$BUILD_IDENTIFIER" dist
       - name: Smoke test the native release archive
