@@ -220,12 +220,17 @@ enum PlatformDomain {
     Ecasd,
 }
 
+const TA4: u8 = 0xc6;
+
+/// The supply voltage class bits from the eUICC's global TA4 (B and C).
+pub const VOLTAGE_CLASSES: u8 = TA4 & 0x07;
+
 // TA1 offers (512,64) for PPS (TS 31.101 §6A.3.2). TB3 selects T=1 BWI=4 and CWI=5 (TS 102 221 §7.2.3.1.2). TA4 allows clock stop at either level for voltage classes B/C,
 // matching the MF characteristics. TB4 indicates eUICC functions.
 // Historical bytes advertise EF.DIR, file selection, data coding 21, extended APDUs,
 // and card-assigned logical channels (more than eight after TERMINAL CAPABILITY).
 pub const ATR: &[u8] = &[
-    0x3b, 0x97, 0x97, 0x80, 0xa1, 0x45, 0x3f, 0xc6, 0x82, 0x80, 0x31, 0xe0, 0x73, 0xf6, 0x21, 0x57,
+    0x3b, 0x97, 0x97, 0x80, 0xa1, 0x45, 0x3f, TA4, 0x82, 0x80, 0x31, 0xe0, 0x73, 0xf6, 0x21, 0x57,
     0xbd,
 ];
 const MAX_SEGMENT: usize = 65536;

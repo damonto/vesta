@@ -549,6 +549,7 @@ impl Device {
                     (value >> 8) as u8,
                     value as u8,
                     index,
+                    reader.voltage_support,
                     reader.pin.is_some(),
                 )?,
                 (0x80, 0) if value == 0 && index == 0 && len == 2 => vec![0, 0],
@@ -650,6 +651,7 @@ mod tests {
         assert_eq!(usize::from(u16::from_le_bytes([cfg[2], cfg[3]])), cfg.len());
         assert_eq!(&cfg[9..18], &[9, 4, 0, 0, 3, 11, 0, 0, 0]);
         assert_eq!(&cfg[18..22], &[54, 33, 0x10, 1]);
+        assert_eq!(cfg[18 + 5], 0x07); // Generic reader supplies all three voltages.
         assert_eq!(&cfg[18 + 23..18 + 27], &500_000u32.to_le_bytes());
         assert_eq!(cfg[18 + 27], 5);
         assert_eq!(cfg[72 + 2], 1);
@@ -679,6 +681,48 @@ mod tests {
         let mut reply = vec![];
         dev.flush(&mut reply, |_| {}).unwrap();
         assert_eq!(&reply[48..], &[0x50, 3]);
+    }
+
+    #[test]
+    fn power_selection_obeys_the_advertised_slot_voltages() {
+        use crate::{Voltage, VoltageSupport};
+
+        struct Slot(Vec<Voltage>);
+        impl ReaderCard for Slot {
+            fn voltage_support(&self) -> VoltageSupport {
+                VoltageSupport::from_bits(0b110).unwrap()
+            }
+            fn power_on(&mut self) -> Vec<u8> {
+                Card.power_on() // The ICC's ATR requires class A.
+            }
+            fn power_on_at(&mut self, voltage: Voltage) -> Vec<u8> {
+                self.0.push(voltage);
+                self.power_on()
+            }
+            fn power_off(&mut self) {}
+            fn transmit(&mut self, _: &[u8]) -> Vec<u8> {
+                unreachable!()
+            }
+        }
+
+        let mut dev = Device::default();
+        let mut reader = Reader::new(Slot(Vec::new()));
+        let cfg = dev
+            .control(&mut reader, &[0x80, 6, 0, 2, 0, 0, 0xff, 0])
+            .unwrap();
+        assert_eq!(cfg[18 + 5], 0x06);
+        for (select, error) in [(1, 7), (2, 0xf5), (3, 0xf5), (0, 0xf5)] {
+            let response = reader
+                .exchange(&[0x62, 0, 0, 0, 0, 0, 1, select, 0, 0])
+                .unwrap();
+            assert_eq!(&response[7..], &[0x41, error, 0]);
+        }
+        // Neither an explicit 5 V request nor the ICC's class A ATR can
+        // make the slot apply an unadvertised voltage.
+        assert_eq!(
+            reader.card.0,
+            [Voltage::ClassB, Voltage::ClassC, Voltage::ClassC]
+        );
     }
 
     #[test]

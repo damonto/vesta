@@ -1,9 +1,12 @@
 //! Wire-level interoperability checks for the Vesta simulator.
 use vesta_card::{ApduTransport, Card, ATR, ISDR};
-use vesta_ccid::{Protocol, Reader};
+use vesta_ccid::{Protocol, Reader, VoltageSupport};
 
 struct Slot(Card);
 impl vesta_ccid::ReaderCard for Slot {
+    fn voltage_support(&self) -> VoltageSupport {
+        const { VoltageSupport::from_bits(vesta_card::VOLTAGE_CLASSES).unwrap() }
+    }
     fn power_on(&mut self) -> Vec<u8> {
         self.0.power_on()
     }
@@ -45,9 +48,16 @@ fn ccid_exchange(
 fn ccid_can_read_card_identity_after_reset() {
     let eid = vesta_card::Eid::EXAMPLE;
     let mut reader = Reader::new(Slot(Card::new(eid)));
+    // The integrated reader rejects 5 V before resetting the card. A host can
+    // then explicitly select the highest advertised voltage (3 V) and read the EID.
+    let power_on_5v = [0x62, 0, 0, 0, 0, 0, 0, 1, 0, 0];
+    assert_eq!(
+        reader.exchange(&power_on_5v).unwrap(),
+        [0x80, 0, 0, 0, 0, 0, 0, 0x41, 7, 0]
+    );
+    assert_eq!(ccid_exchange(&mut reader, 0x62, 1, 2, &[], [0x80, 0]), ATR);
     let mut exchange =
         |op, seq, data: &[u8]| ccid_exchange(&mut reader, op, seq, 0, data, [0x80, 0]);
-    assert_eq!(exchange(0x62, 1, &[]), ATR);
     assert_eq!(
         exchange(0x6f, 2, &[0x80, 0xaa, 0, 0, 5, 0xa9, 3, 0x83, 1, 7]),
         [0x90, 0]

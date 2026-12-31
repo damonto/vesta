@@ -19,7 +19,7 @@ To download a test profile, follow the [controlled download walkthrough](docs/de
 
 ## Project status
 
-Recorded Linux runs cover test-profile download, installation, enablement and reading the enabled profile after a restart. Full SGP.22 v3.1 conformance, Java Card TCK acceptance and native Windows or macOS reader operation remain unverified. See the [interoperability results](docs/design/interoperability.md) for the tested scenarios.
+Recorded Linux runs cover test-profile download, installation, enablement and reading the enabled profile after a restart. A tester confirmed card access through the RSP v2 CCID reader on macOS 27.3. Full SGP.22 v3.1 conformance, Java Card TCK acceptance and native Windows reader operation remain unverified. [Interoperability results](docs/design/interoperability.md)
 
 ## Documentation
 

@@ -1,4 +1,4 @@
-use crate::MAX_FRAME;
+use crate::{VoltageSupport, MAX_FRAME};
 
 pub(crate) const CLOCK: u32 = 4000;
 // Default (372,1), then the UICC speed enhancements (512,8), (512,16), (512,32) and (512,64).
@@ -23,7 +23,13 @@ pub(crate) const BULK_PACKET: u8 = 64;
 pub(crate) const VID: u16 = 0x1209;
 pub(crate) const PID: u16 = 0x0001;
 
-pub(crate) fn descriptor(kind: u8, index: u8, language: u16, pin: bool) -> Option<Vec<u8>> {
+pub(crate) fn descriptor(
+    kind: u8,
+    index: u8,
+    language: u16,
+    voltage_support: VoltageSupport,
+    pin: bool,
+) -> Option<Vec<u8>> {
     match (kind, index, language) {
         (1, 0, 0) => {
             let mut device = vec![18, 1, 0x00, 0x02, 0, 0, 0, 64];
@@ -32,7 +38,7 @@ pub(crate) fn descriptor(kind: u8, index: u8, language: u16, pin: bool) -> Optio
             device.extend_from_slice(&[0, 1, 1, 2, 3, 1]);
             Some(device)
         }
-        (2, 0, 0) => Some(configuration(pin)),
+        (2, 0, 0) => Some(configuration(voltage_support, pin)),
         (3, 0, _) => Some(vec![4, 3, 0x09, 0x04]),
         (3, i @ 1..=3, 0x0409 | 0) => {
             let s = ["Vesta", "Vesta virtual eUICC reader", "VESTA-1"][i as usize - 1];
@@ -46,10 +52,10 @@ pub(crate) fn descriptor(kind: u8, index: u8, language: u16, pin: bool) -> Optio
     }
 }
 
-fn configuration(pin: bool) -> Vec<u8> {
+fn configuration(voltage_support: VoltageSupport, pin: bool) -> Vec<u8> {
     // Full-speed USB 2.0 device, one interface, bulk OUT/IN and interrupt IN.
     let mut d = vec![9, 2, 93, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 3, 0x0b, 0, 0, 0];
-    d.extend_from_slice(&[54, 0x21, 0x10, 0x01, 0, 7]);
+    d.extend_from_slice(&[54, 0x21, 0x10, 0x01, 0, voltage_support.bits()]);
     d.extend_from_slice(&3u32.to_le_bytes()); // T=0 and T=1
     d.extend_from_slice(&CLOCK.to_le_bytes());
     d.extend_from_slice(&CLOCK.to_le_bytes());

@@ -1,6 +1,6 @@
 //! ISO/IEC 7816-3 ATR fields used by this fixed-clock T=0/T=1 reader.
 
-use super::{ReaderCard, Voltage};
+use super::{ReaderCard, Voltage, VoltageSupport};
 
 const ICC_MUTE: u8 = 0xfe;
 const BAD_TS: u8 = 0xf8;
@@ -28,11 +28,7 @@ impl AtrError {
     }
 }
 
-impl Voltage {
-    fn class_bit(self) -> u8 {
-        1 << (self as u8 - 1)
-    }
-}
+pub(super) type ActivationResult = Result<(Activation, Vec<u8>), u8>;
 
 pub(super) struct Activation {
     pub protocol: u8,
@@ -46,12 +42,8 @@ pub(super) struct Activation {
 }
 
 impl Activation {
-    pub fn reset(card: &mut impl ReaderCard, requested: u8) -> Result<(Self, Vec<u8>), u8> {
-        let mut available = match requested {
-            0 => 0b111,
-            1..=3 => 1 << (requested - 1),
-            _ => return Err(CLASS_NOT_SUPPORTED),
-        };
+    pub fn reset(card: &mut impl ReaderCard, voltages: VoltageSupport) -> ActivationResult {
+        let mut available = voltages.bits();
         let mut retries = 3;
         let mut tried_mode_change = false;
         while let Some(applied) = LOWEST_VOLTAGE_FIRST

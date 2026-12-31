@@ -4,7 +4,7 @@ use vesta_card::{
     lsi::{LogicalElements, LsiBase, MepMode},
     ApduTransport, Card, CardProfile, Result as CardResult,
 };
-use vesta_ccid::{Protocol, ReaderCard};
+use vesta_ccid::{Protocol, ReaderCard, VoltageSupport};
 
 struct Elements([Card; 2]);
 
@@ -34,6 +34,10 @@ struct Slot {
 }
 
 impl ReaderCard for Slot {
+    fn voltage_support(&self) -> VoltageSupport {
+        const { VoltageSupport::from_bits(vesta_card::VOLTAGE_CLASSES).unwrap() }
+    }
+
     fn power_on(&mut self) -> Vec<u8> {
         self.base.restart();
         let [basic, other] = &mut self.elements.0;

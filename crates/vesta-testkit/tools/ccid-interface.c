@@ -50,6 +50,10 @@ static void check_clock_and_rates(int fd)
         if (d[0] < 2 || d[0] > size - offset)
             break;
         if (d[1] == 0x21 && d[0] == 54) {
+            if (d[5] != 0x06) {
+                fprintf(stderr, "Expected 3 V and 1.8 V in bVoltageSupport, got 0x%02x\n", d[5]);
+                exit(EXIT_FAILURE);
+            }
             uint8_t list[sizeof(rates)];
             if (d[18] == 1 && d[27] == sizeof(rates) / 4 &&
                 !memcmp(d + 10, frequencies, 4) && !memcmp(d + 14, frequencies, 4) &&
@@ -207,7 +211,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "Slot still active after a power selection error\n");
         return EXIT_FAILURE;
     }
-    send_frame(fd, 0x62, 15, NULL, 0);
+    // Select 3 V explicitly on the inactive slot, as a host choosing the
+    // highest advertised supply would do.
+    switch_voltage[6] = 15;
+    if (bulk(fd, BULK_OUT, switch_voltage, HEADER) != HEADER)
+        return EXIT_FAILURE;
     receive_frame(fd, 0x80, 15, NULL, 0);
     // The next PC/SC driver opens a reader whose previous client closed
     // between issuing GetSlotStatus and collecting the corresponding reply.

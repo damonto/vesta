@@ -12,7 +12,9 @@ target/debug/vesta serve vesta.redb --listen-address 127.0.0.1:3240
 
 Leave the exporter running. On Windows and macOS use a USB/IP **import** client for your system. List the devices at `127.0.0.1:3240`, attach bus ID `1-1`, then select the resulting smart-card reader in your PC/SC client. Use the import client to detach it when finished. The [interoperability record](design/interoperability.md#recorded-results) lists the platforms on which PC/SC and LPA operation have been exercised.
 
-On macOS, for example, add `127.0.0.1` in the [usbip-macos](https://github.com/karstx/usbip-macos) app and select `1-1`. On Windows, use a client with a Windows virtual host controller and its device-attach operation.
+On macOS, add `127.0.0.1` in the [usbip-macos](https://github.com/karstx/usbip-macos) app and select `1-1`. Run `system_profiler SPSmartCardsDataType` and look for an ATR beside the Vesta reader. The reader advertises the eUICC's 3 V and 1.8 V supplies. After upgrading an exporter that advertised 5 V, detach and reattach the device so macOS reads the new descriptor.
+
+On Windows, use a client with a Windows virtual host controller and its device-attach operation.
 
 On Linux, in another terminal on the same host, load the virtual USB controller, check the export, then attach it. You need the `vhci_hcd` module for the running kernel, `usbip` and `lsusb`.
 

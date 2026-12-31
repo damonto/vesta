@@ -1,6 +1,9 @@
 //! Keep USB transfers responsive while the software ICC executes an APDU.
 use super::*;
-use crate::{atr::Activation, Protocol, T0Transport, Voltage};
+use crate::{
+    atr::{Activation, ActivationResult},
+    Protocol, T0Transport, Voltage, VoltageSupport,
+};
 use std::{
     net::Shutdown,
     sync::atomic::{AtomicBool, Ordering},
@@ -66,12 +69,12 @@ impl Urb {
 enum Event {
     Request(io::Result<Urb>),
     Finished(u64, T0Transport, Vec<u8>),
-    Activated(u64, Result<(Activation, Vec<u8>), u8>),
+    Activated(u64, ActivationResult),
     WorkerStopped,
 }
 
 enum CardOperation {
-    Activate(u64, u8, Arc<AtomicBool>),
+    Activate(u64, VoltageSupport, Arc<AtomicBool>),
     PowerOff,
     Protocol(Protocol),
     Transfer {
@@ -119,14 +122,14 @@ fn card_loop(
 ) {
     for operation in operations {
         match operation {
-            CardOperation::Activate(id, voltage, cancelled) => {
+            CardOperation::Activate(id, voltages, cancelled) => {
                 if !cancelled.load(Ordering::Acquire) {
                     let result = Activation::reset(
                         &mut Cancellable {
                             card,
                             cancelled: &cancelled,
                         },
-                        voltage,
+                        voltages,
                     );
                     let _ = events.send(Event::Activated(id, result));
                 }
@@ -194,15 +197,17 @@ impl CardPort {
         let id = reader.card.next_id;
         let reply = reader.exchange_with(
             frame,
-            |reader, voltage| {
+            |reader, voltages| {
                 let (id, cancelled) = reader.card.begin();
                 log::debug!(
-                    "CCID queue activation seq={} id={id} voltage={voltage}",
-                    frame[6]
+                    "CCID queue activation seq={} id={id} bPowerSelect={} classes={:#04x}",
+                    frame[6],
+                    frame[7],
+                    voltages.bits()
                 );
                 reader
                     .card
-                    .enqueue(CardOperation::Activate(id, voltage, cancelled));
+                    .enqueue(CardOperation::Activate(id, voltages, cancelled));
                 None
             },
             |reader, command| {
@@ -429,6 +434,7 @@ pub(super) fn run(
     pin: Option<Arc<crate::ReaderPin>>,
 ) -> io::Result<()> {
     let mut input = stream.try_clone()?;
+    let voltage_support = card.voltage_support();
     thread::scope(|scope| {
         let (send, events) = mpsc::channel();
         let (ops, operations) = mpsc::sync_channel(16);
@@ -460,11 +466,14 @@ pub(super) fn run(
                     break;
                 }
             })?;
-        let mut reader = Reader::new(CardPort {
-            operations: ops,
-            next_id: 0,
-            pending: None,
-        });
+        let mut reader = Reader::with_voltage_support(
+            CardPort {
+                operations: ops,
+                next_id: 0,
+                pending: None,
+            },
+            voltage_support,
+        );
         reader.pin = pin;
         let result = event_loop(&mut stream, &mut reader, events, next);
         let _ = stream.shutdown(Shutdown::Both);

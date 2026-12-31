@@ -1,4 +1,4 @@
-# Linux interoperability
+# Reader interoperability
 
 The Linux download tests use an independent local profile assistant (LPA), pcsc-lite, libccid and the kernel `vhci_hcd` driver. For a first run, follow the [controlled download](#controlled-download). To check persistence with a second client, use the [cold reattachment harness](#repeat-installation-and-cold-reattachment).
 
@@ -12,10 +12,11 @@ Each row describes a previous run. When repeating one, start with a fresh databa
 | Public sysmocom TS48v2_SAIP2.1_NoBERTLV | The directory and EF.ICCID both reported `89000123456789012358`. EF.AD contained `80000002` and EF.IMSI initially contained `080910101032540636`. Installation and enable notifications were delivered and removed. |
 | Google SAIP2.1_NoBERTLV | InitiateAuthentication rejected the proposed Variant O NIST CI before receiving a Matching ID. The service returned `Failed / 8.8.2 / 3.1`. |
 | Reader transport | The Linux stack negotiated T=0 and T=1. Recorded low-level probes covered endpoint halt and clear, CCID ABORT sequencing, slot status and subsequent transfer. |
+| USB/IP CCID on macOS 27.3 | PC/SC listed the reader. Its 5 V power-on request failed with `ICC_CLASS_NOT_SUPPORTED` (`0xF5`). After reattaching an RSP v2 build advertising 3 V and 1.8 V (`bVoltageSupport = 0x06`), the tester confirmed card access with the same database. |
 | vpcd on Linux (2026-12-29) | Upstream vpcd `3e28d7e`, pcsc-lite 2.5.5 and scriptor read EID `89049032123451234512345678901235` and an empty Profile directory over both T=0 and T=1. lpac 2.3.0's native PC/SC driver read the EID, eUICC information and empty directory over T=0; it requests only T=0. Reconnect, response delivery, pending switches and storage failure passed automated tests. Full download/enable over vpcd and cross-machine operation were not verified in this run. |
 | Card-wide ARA-M on an empty card | Through USB/IP and PC/SC T=1, scriptor negotiated SEAC 1.1 and read the 55-byte OMAPI rule in five pages. The bytes matched the imported FF40 file and two DF20 reads returned the same refresh tag. [Reproduce this check](ara-m.md#configure-a-card-wide-omapi-policy) |
 
-Native reader enumeration on Windows and macOS, physical SE validation and complete SGP.23 conformance remain unverified.
+Native reader enumeration on Windows, physical SE validation and complete SGP.23 conformance remain unverified.
 
 Additional clients connected directly to the Linux loopback USB/IP CCID reader. The SGP.23 runner exercised all four port modes on one host binary. The independent eCAT client verified encrypted and integrity-only sessions across database reopening on that same binary. [SGP.23 results](sgp23-card-cases.md#sequence-reports) · [eCAT client and procedure](ecat.md#linux-reader)
 

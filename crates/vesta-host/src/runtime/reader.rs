@@ -1,9 +1,13 @@
 //! Translate reader and logical interface callbacks into card operations.
 use super::Host;
 use vesta_card::{lsi, ApduTransport};
-use vesta_ccid::ReaderCard;
+use vesta_ccid::{ReaderCard, VoltageSupport};
 
 impl ReaderCard for Host {
+    fn voltage_support(&self) -> VoltageSupport {
+        const { VoltageSupport::from_bits(vesta_card::VOLTAGE_CLASSES).unwrap() }
+    }
+
     fn set_protocol(&mut self, protocol: vesta_ccid::Protocol) {
         self.card.set_transport(match protocol {
             vesta_ccid::Protocol::T0 => ApduTransport::T0,

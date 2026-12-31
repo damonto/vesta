@@ -4,11 +4,13 @@ mod descriptors;
 mod pin;
 mod t0;
 mod usbip;
+mod voltage;
 
 pub use pin::ReaderPin;
 use std::sync::Arc;
 pub use t0::T0Transport;
 pub use usbip::serve;
+pub use voltage::{Voltage, VoltageSupport};
 
 /// Active contact protocol. T=1 sizes count information bytes in one block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,20 +19,13 @@ pub enum Protocol {
     T1 { ifsc: u8, ifsd: u8, nad: u8 },
 }
 
-/// Supply voltage applied to the card contacts, in CCID bPowerSelect encoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Voltage {
-    /// 5 V
-    ClassA = 1,
-    /// 3 V
-    ClassB = 2,
-    /// 1.8 V
-    ClassC = 3,
-}
-
 /// Card-side interface. Calling power_on on an active slot resets the card.
 pub trait ReaderCard {
+    /// Voltages the slot can supply, sampled when the reader is created.
+    /// An integrated reader can restrict these to the classes its fixed card accepts.
+    fn voltage_support(&self) -> VoltageSupport {
+        VoltageSupport::ALL
+    }
     fn power_on(&mut self) -> Vec<u8>;
     /// Voltage-sensitive cards can return an empty ATR when the supply is too low.
     fn power_on_at(&mut self, _voltage: Voltage) -> Vec<u8> {
@@ -53,6 +48,7 @@ pub(crate) const MAX_FRAME: usize = 10 + MAX_DATA;
 
 pub struct Reader<C> {
     card: C,
+    voltage_support: VoltageSupport,
     activation: Option<atr::Activation>,
     abort: Option<u8>,
     // Bulk-OUT and control requests can reach the reader in either order.
@@ -67,8 +63,15 @@ pub struct Reader<C> {
 
 impl<C: ReaderCard> Reader<C> {
     pub fn new(card: C) -> Self {
+        let voltage_support = card.voltage_support();
+        Self::with_voltage_support(card, voltage_support)
+    }
+
+    // USB/IP keeps the slot capabilities here while the card runs on its worker.
+    fn with_voltage_support(card: C, voltage_support: VoltageSupport) -> Self {
         Self {
             card,
+            voltage_support,
             activation: None,
             abort: None,
             deferred_abort: None,
@@ -190,15 +193,31 @@ impl<C: ReaderCard> Reader<C> {
     pub fn exchange(&mut self, frame: &[u8]) -> Option<Vec<u8>> {
         self.exchange_with(
             frame,
-            |r, v| Some(atr::Activation::reset(&mut r.card, v)),
+            |r, voltages| Some(atr::Activation::reset(&mut r.card, voltages)),
             Self::transmit,
         )
     }
 
-    fn finish_activation(
+    fn power_on(
         &mut self,
-        result: Result<(atr::Activation, Vec<u8>), u8>,
+        power_select: u8,
+        activate: impl FnOnce(&mut Self, VoltageSupport) -> Option<atr::ActivationResult>,
     ) -> Result<Vec<u8>, u8> {
+        let active = self.activation.as_ref().map(|a| a.voltage);
+        let Some(voltages) = self.voltage_support.select(power_select, active) else {
+            // CCID table 6.1-2: a bPowerSelect error leaves the ICC inactive.
+            self.disconnect();
+            return Err(7);
+        };
+        self.command_chain = None;
+        self.t0_classes.clear_pending_warning();
+        match activate(self, voltages) {
+            Some(result) => self.finish_activation(result),
+            None => Ok(Vec::new()), // The USB worker completes the reserved DataBlock.
+        }
+    }
+
+    fn finish_activation(&mut self, result: atr::ActivationResult) -> Result<Vec<u8>, u8> {
         match result {
             Ok((activation, atr)) => {
                 self.set_parameters(
@@ -221,7 +240,7 @@ impl<C: ReaderCard> Reader<C> {
     fn exchange_with(
         &mut self,
         frame: &[u8],
-        activate: impl FnOnce(&mut Self, u8) -> Option<Result<(atr::Activation, Vec<u8>), u8>>,
+        activate: impl FnOnce(&mut Self, VoltageSupport) -> Option<atr::ActivationResult>,
         transmit: impl FnOnce(&mut Self, &[u8]) -> Result<Vec<u8>, u8>,
     ) -> Option<Vec<u8>> {
         let h: &[u8; 10] = frame.get(..10)?.try_into().ok()?;
@@ -264,30 +283,13 @@ impl<C: ReaderCard> Reader<C> {
             Some(0xe0) // CMD_SLOT_BUSY
         } else {
             match h[0] {
-                0x62 if h[7] > 3
-                    || (h[7] != 0
-                        && self
-                            .activation
-                            .as_ref()
-                            .is_some_and(|a| a.voltage as u8 != h[7])) =>
-                {
-                    // CCID table 6.1-2: a bPowerSelect error leaves the ICC inactive.
-                    self.disconnect();
-                    Some(7)
-                }
-                0x62 => {
-                    self.command_chain = None;
-                    self.t0_classes.clear_pending_warning();
-                    let voltage = self.activation.as_ref().map_or(h[7], |a| a.voltage as u8);
-                    match activate(self, voltage).map(|result| self.finish_activation(result)) {
-                        Some(Ok(atr)) => {
-                            response = atr;
-                            None
-                        }
-                        Some(Err(error)) => Some(error),
-                        None => None, // USB worker will complete the reserved DataBlock.
+                0x62 => match self.power_on(h[7], activate) {
+                    Ok(atr) => {
+                        response = atr;
+                        None
                     }
-                }
+                    Err(error) => Some(error),
+                },
                 0x63 => {
                     self.disconnect();
                     None
