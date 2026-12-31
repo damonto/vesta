@@ -247,7 +247,6 @@ dependencies = [
  "num-traits",
  "rand_core 0.6.4",
  "subtle",
- "zeroize",
 ]
 
 [[package]]
@@ -1172,7 +1171,7 @@ dependencies = [
  "cbc",
  "ccm",
  "clap",
- "crypto-bigint 0.6.1",
+ "crypto-bigint 0.7.12",
  "crypto-primes 0.6.2",
  "cryptoki",
  "ctr",
