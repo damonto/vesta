@@ -280,16 +280,6 @@ dependencies = [
 
 [[package]]
 name = "crypto-primes"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acbaf157961745008b5a80ee1cc974150691304fe9177edf69747142bfd9878"
-dependencies = [
- "crypto-bigint 0.6.1",
- "rand_core 0.6.4",
-]
-
-[[package]]
-name = "crypto-primes"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3633a51a39c69ebbaa4feaa694bd83d241e4093901c84a0963b19d9bb3f0cf8f"
@@ -861,7 +851,7 @@ dependencies = [
  "const-oid",
  "crypto-bigint 0.7.12",
  "crypto-common",
- "crypto-primes 0.7.2",
+ "crypto-primes",
  "digest",
  "hmac",
  "rand_core 0.10.1",
@@ -1173,7 +1163,7 @@ dependencies = [
  "ccm",
  "clap",
  "crypto-bigint 0.6.1",
- "crypto-primes 0.6.2",
+ "crypto-primes",
  "cryptoki",
  "ctr",
  "des",
