@@ -10,6 +10,7 @@ Choose the archive from [GitHub Releases](https://github.com/damonto/vesta/relea
 | --- | --- | --- |
 | Linux x86_64 / ARM64 | `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` | `.tar.gz` |
 | Windows x64 | `x86_64-pc-windows-msvc` | `.zip` |
+| macOS 15 or later on Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
 
 Vesta uses RustCrypto for software cryptography on all release targets. On Linux, install compatible glibc and GCC runtime libraries. Check the archive’s `BUILD-INFO.txt` for the build environment and dependencies. Token-backed signing additionally requires your PKCS#11 provider.
 
@@ -31,7 +32,7 @@ On Windows use `Get-FileHash -Algorithm SHA256` to compare the downloaded archiv
 .\vesta.exe serve vesta.redb --listen-address 127.0.0.1:3240
 ```
 
-On Apple Silicon, build Vesta locally and use a private directory on APFS for the card database. [Native desktop builds](development/releases.md#build-a-desktop-release-locally)
+On Apple Silicon, compare `shasum -a 256 <archive>` with the archive's entry in `SHA256SUMS`. Extract the tarball and run `./vesta --version` from the extracted directory. Use a private directory on APFS for the card database.
 
 Each archive contains the executable, `README.md`, `LICENSE` and `BUILD-INFO.txt`. Leave `serve` running and follow the [reader setup](reader.md) to connect an LPA. Development builds are available for 14 days under artifacts in the [CI workflow](https://github.com/damonto/vesta/actions/workflows/ci.yml), with the checked-out commit SHA in their names.
 

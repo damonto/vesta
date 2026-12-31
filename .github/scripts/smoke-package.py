@@ -1,14 +1,51 @@
-"""Run the packaged binary on its native OS and check the USB/IP export."""
+"""Smoke-test a native release archive or inspect an Apple Silicon build on Linux."""
 import argparse
 from pathlib import Path
 import re
 import shutil
 import socket
-import stat
 import struct
 import subprocess
+import tarfile
 import tempfile
 import time
+
+from package import SGP_VERSIONS, output
+
+
+def release_tar_filter(member, destination):
+    if member.name.endswith("/vesta") and (not member.isfile() or member.mode != 0o755):
+        raise RuntimeError(f"{member.name} must be a regular file with mode 0755")
+    return tarfile.data_filter(member, destination)
+
+
+def unpack_package(archive, directory):
+    if archive.suffix == ".zip":
+        shutil.unpack_archive(archive, directory)
+        executable = "vesta.exe"
+    else:
+        with tarfile.open(archive) as package:
+            package.extractall(directory, filter=release_tar_filter)
+        executable = "vesta"
+    folder, = directory.iterdir()
+    expected = {executable, "LICENSE", "BUILD-INFO.txt", "README.md"}
+    if {p.name for p in folder.iterdir()} != expected:
+        raise RuntimeError("Incomplete or unexpected release contents")
+    return folder / executable
+
+
+def check_macos(binary, deployment_target):
+    headers = output("llvm-readobj", "--file-header", "--macho-version-min", binary)
+    expected = {
+        "Format": "Mach-O arm64",
+        "FileType": "Executable (0x2)",
+        "Platform": "macos",
+        "Version": deployment_target,
+    }
+    for field, value in expected.items():
+        found = re.findall(rf"^\s*{field}: (.+)$", headers, re.MULTILINE)
+        if found != [value]:
+            raise RuntimeError(f"Expected Mach-O {field} {value!r}, found {found}")
 
 
 def check_reader(binary, database):
@@ -48,23 +85,28 @@ def check_reader(binary, database):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("edition", choices=["rsp-v2", "rsp-v3"])
+    parser.add_argument("edition", choices=SGP_VERSIONS)
     parser.add_argument("version", help="expected vesta-host package version")
+    parser.add_argument("--inspect-macos", metavar="MIN_VERSION",
+                        help="inspect the packaged Mach-O executable for this deployment target")
     args = parser.parse_args()
-    sgp_version = "2.5.0" if args.edition == "rsp-v2" else "3.1.0"
+    if args.inspect_macos and not args.archive.name.endswith(".tar.gz"):
+        parser.error("--inspect-macos expects a macOS .tar.gz package")
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        shutil.unpack_archive(args.archive, work)
-        folder, = work.iterdir()
-        executable = "vesta.exe" if args.archive.suffix == ".zip" else "vesta"
-        expected = {executable, "LICENSE", "BUILD-INFO.txt", "README.md"}
-        if {p.name for p in folder.iterdir()} != expected:
-            raise RuntimeError("Incomplete or unexpected release contents")
-        binary = folder / executable
-        if args.archive.suffix != ".zip" and stat.S_IMODE(binary.stat().st_mode) != 0o755:
-            raise RuntimeError("Packaged executable has unexpected permissions")
-        reported = subprocess.check_output([binary, "--version"], text=True).strip()
-        if reported != f"vesta {args.version} (SGP.22 {sgp_version})":
+        binary = unpack_package(args.archive, work)
+        info = (binary.parent / "BUILD-INFO.txt").read_text(encoding="utf-8")
+        expected = {f"Version: {args.version}", f"RSP edition: {args.edition}"}
+        if args.inspect_macos:
+            expected.add("Target: aarch64-apple-darwin")
+        missing = expected.difference(info.partition("\n\n")[0].splitlines())
+        if missing:
+            raise RuntimeError(f"BUILD-INFO.txt is missing {sorted(missing)}")
+        if args.inspect_macos:
+            check_macos(binary, args.inspect_macos)
+            return
+        reported = output(binary, "--version")
+        if reported != f"vesta {args.version} (SGP.22 {SGP_VERSIONS[args.edition]})":
             raise RuntimeError(f"Unexpected package version: {reported}")
         subprocess.run([binary, "--help"], check=True)
         database = work / "vesta.redb"

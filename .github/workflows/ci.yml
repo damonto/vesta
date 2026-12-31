@@ -88,9 +88,11 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
-          # - runner: macos-latest
-          #   target: aarch64-apple-darwin
-          #   deployment_target: '11.0'
+          - runner: ubuntu-latest
+            target: aarch64-apple-darwin
+            macos_deployment_target: '15.0'
+            zig: '0.17.1'
+            cargo_zigbuild: '0.25.1'
         edition:
           - name: rsp-v2
             args: ''
@@ -98,7 +100,9 @@ jobs:
             args: --no-default-features --features rsp-v3
     env:
       CARGO_BUILD_TARGET: ${{ matrix.platform.target }}
-      # MACOSX_DEPLOYMENT_TARGET: ${{ matrix.platform.deployment_target }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.platform.macos_deployment_target }}
+      ZIG_VERSION: ${{ matrix.platform.zig }}
+      CARGO_ZIGBUILD_VERSION: ${{ matrix.platform.cargo_zigbuild }}
       RSP_EDITION: ${{ matrix.edition.name }}
       BUILD_IDENTIFIER: ${{ needs.check.outputs.identifier }}
       PACKAGE_VERSION: ${{ needs.check.outputs.version }}
@@ -107,7 +111,7 @@ jobs:
         with:
           ref: ${{ needs.check.outputs.commit }}
           persist-credentials: false
-      - name: Install native dependencies
+      - name: Install Linux dependencies
         id: system
         if: runner.os == 'Linux'
         run: |
@@ -116,7 +120,12 @@ jobs:
           source /etc/os-release
           echo "image=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y build-essential unzip binutils
+          if [[ -n "$MACOSX_DEPLOYMENT_TARGET" ]]; then
+            sudo apt-get install --no-install-recommends -y file llvm xz-utils
+            /usr/bin/llvm-config --bindir >> "$GITHUB_PATH"
+          else
+            sudo apt-get install --no-install-recommends -y build-essential unzip binutils
+          fi
       - name: Configure Windows dependencies
         if: runner.os == 'Windows'
         shell: pwsh
@@ -124,33 +133,59 @@ jobs:
           if (-not (Get-Command unzip.exe -ErrorAction SilentlyContinue)) {
             choco install unzip --yes --no-progress
           }
-      - name: Install native Rust toolchain
+      - name: Install Zig
+        if: matrix.platform.macos_deployment_target != ''
+        uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - name: Install cargo-zigbuild
+        if: matrix.platform.macos_deployment_target != ''
+        working-directory: ${{ runner.temp }}
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-          host=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
-          [[ $host == "$CARGO_BUILD_TARGET" ]] || { echo "Expected $CARGO_BUILD_TARGET, found $host" >&2; exit 1; }
+          name=cargo-zigbuild-x86_64-unknown-linux-gnu
+          curl --fail --location --silent --show-error --retry 3 -o "$name.tar.xz" \
+            "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${CARGO_ZIGBUILD_VERSION}/$name.tar.xz"
+          echo "58b40e7992d49d967f0f024577d608524ef10dc125ea6edc5aa9ab5828c80ecd  $name.tar.xz" | sha256sum --check -
+          tar -xJf "$name.tar.xz" "$name/cargo-zigbuild"
+          echo "$PWD/$name" >> "$GITHUB_PATH"
+      - name: Install Rust toolchain and target
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target "$CARGO_BUILD_TARGET"
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2.9.3
         with:
           # rust-cache also keys on Rust, manifests, lockfiles and build settings,
           # and prunes workspace build artifacts before saving.
           key: ${{ steps.system.outputs.image }}-${{ matrix.platform.target }}-${{ matrix.edition.name }}
+          env-vars: MACOSX_DEPLOYMENT_TARGET ZIG_VERSION
           cache-bin: false
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets ${{ matrix.edition.args }} -- -D warnings
-      - name: Test
-        run: cargo test --locked --workspace ${{ matrix.edition.args }}
+      - name: Test on the native runner
+        if: matrix.platform.macos_deployment_target == ''
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
+          [[ $host == "$CARGO_BUILD_TARGET" ]] || { echo "Expected $CARGO_BUILD_TARGET, found $host" >&2; exit 1; }
+          cargo test --locked --workspace ${{ matrix.edition.args }}
       - name: Build release binary
-        run: cargo build --release --locked -p vesta-host --bin vesta ${{ matrix.edition.args }}
+        run: >-
+          cargo ${{ matrix.platform.macos_deployment_target && 'zigbuild' || 'build' }}
+          --release --locked --target "$CARGO_BUILD_TARGET" -p vesta-host --bin vesta ${{ matrix.edition.args }}
       - name: Package
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package.py "$CARGO_BUILD_TARGET" "$RSP_EDITION" "$BUILD_IDENTIFIER" dist
       - name: Smoke test the native release archive
+        if: matrix.platform.macos_deployment_target == ''
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/smoke-package.py dist/* "$RSP_EDITION" "$PACKAGE_VERSION"
+      - name: Inspect the macOS release archive
+        if: matrix.platform.macos_deployment_target != ''
+        run: >-
+          python3 .github/scripts/smoke-package.py dist/* "$RSP_EDITION" "$PACKAGE_VERSION"
+          --inspect-macos "$MACOSX_DEPLOYMENT_TARGET"
       - name: Upload build artifact
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: vesta-${{ needs.check.outputs.identifier }}-${{ matrix.platform.target }}-${{ matrix.edition.name }}
+          name: vesta-${{ env.BUILD_IDENTIFIER }}-${{ env.CARGO_BUILD_TARGET }}-${{ env.RSP_EDITION }}
           path: dist/*
           if-no-files-found: error
           compression-level: 0
@@ -184,14 +219,14 @@ jobs:
             x86_64-unknown-linux-gnu
             aarch64-unknown-linux-gnu
             x86_64-pc-windows-msvc
-            # aarch64-apple-darwin
+            aarch64-apple-darwin
           )
           for target in "${targets[@]}"; do
             ext=tar.gz
             if [[ $target == *windows-msvc ]]; then ext=zip; fi
             for edition in rsp-v2 rsp-v3; do
               archive="vesta-${BUILD_IDENTIFIER}-${target}-${edition}.$ext"
-              test -s "$archive"
+              [[ -s "$archive" ]] || { echo "Missing or empty release package: $archive" >&2; exit 1; }
               expected+=("$archive")
             done
           done
