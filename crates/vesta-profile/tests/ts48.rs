@@ -3610,6 +3610,44 @@ fn generic_file_management_reports_command_and_trailing_component_errors_at_thei
 }
 
 #[test]
+fn legacy_adf_zero_arr_record_stays_unresolved() {
+    let base = fixture("2.1_NoBERTLV");
+    let original = install(&base).unwrap();
+    let mut v3 = base.clone();
+    assert_eq!(&v3[3..6], &[0x80, 1, 2]);
+    v3[5] = 3;
+    install(&v3).unwrap();
+    for fid in [0xd0, 0xb0] {
+        // ADF.USIM and ADF.ISIM
+        let path = [0x7f, fid];
+        let adf = original.directory(&path).unwrap();
+        assert!(original.file_tree().directory_rule(&path, None).is_some());
+        let mut prefix = short_tlv(0x83, &path);
+        prefix.extend(short_tlv(0x84, &adf.application));
+        prefix.extend([0x8b, 3, 0x2f, 6, 1]);
+        let record = base
+            .windows(prefix.len())
+            .position(|v| v == prefix)
+            .unwrap()
+            + prefix.len()
+            - 1;
+        let mut upp = base.clone();
+        upp[record] = 0;
+        let image = install(&upp).unwrap();
+        assert_eq!(image.directory(&path).unwrap().arr, [0x2f, 6, 0]);
+        assert_eq!(image.file_tree().directory_rule(&path, None), None);
+
+        let mut invalid = v3.clone();
+        invalid[record] = 0;
+        assert_eq!(install(&invalid).err(), Some(Error::Encoding));
+        for reference in [[0x2f, 6, 0xff], [0x6f, 6, 0]] {
+            upp[record - 2..=record].copy_from_slice(&reference);
+            assert_eq!(install(&upp).err(), Some(Error::Encoding));
+        }
+    }
+}
+
+#[test]
 fn generic_file_size_encoding_depends_on_the_package_version() {
     let base = fixture("2.1_NoBERTLV");
     // Encoding errors point to efFileSize, overflow to the createFCP command.

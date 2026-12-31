@@ -171,7 +171,7 @@ pub(crate) fn iot_files(
                 commands = &[];
             }
             let fcp = directory_fcp(commands, ef, header)?;
-            check_template_directory_fcp(&fcp)?;
+            check_template_directory_fcp(&fcp, false)?;
             dir = directory(
                 img,
                 if optional { app.as_slice() } else { &[] },

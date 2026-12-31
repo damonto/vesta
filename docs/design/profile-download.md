@@ -71,6 +71,8 @@ For trailing context-specific extensions in PIN, PUK, AKA, CDMA, Security Domain
 
 SAIP v3.3.1 §8.3.2 requires the shortest encoding for `efFileSize`. For legacy SAIP v2 packages only, Generic File Management also accepts a two-byte size with a leading zero. The [file size tests](../../crates/vesta-profile/tests/ts48.rs) check both versions for empty values, extra padding and overflow above 65535. They also verify that v2 rejects partial records and writes past the end of the file.
 
+Some SAIP v2 USIM and ISIM templates specify `8B 03 2F 06 00` for the application directory. Vesta preserves this explicit reference to record zero of MF EF.ARR. It resolves to no rule, so operations that require access through this reference are denied. The [TS.48 regression](../../crates/vesta-profile/tests/ts48.rs) also checks that SAIP v3 rejects the same encoding.
+
 ### SCP11 and S16
 
 The Linux card accepts Profile Header services `scp11ac`, `scp11c-authorization-mechanism` and `s16mode` (tags `9A`–`9C`, capability bits 27–29). SGP.22 cites GP Amendment F v1.3, which specifies the GP certificate format and a one-byte implementation option. BF20 controls SCP11c commands in this edition. The SCP11a BF20 option appeared in v1.4. ELF upgrade is outside the simulator's command set. [Edition notes](../references/supporting/sgp22-normative-references.md) · [Amendment F](https://globalplatform.org/specs-library/secure-channel-protocol-11-amendment-f/)

@@ -31,20 +31,20 @@ impl FieldLayouts<'_> {
             statics,
             helpers,
         } = self;
-        let references = references::recover(methods, starts, pool, statics, applet, imports)?;
+        let copies = references::scan(methods, starts, pool, applet, imports)?;
         let recovered = loop {
-            let mut fields =
-                fields::recover(methods, starts, pool, access, imports, applet, statics)?;
+            let fields = fields::recover(methods, starts, pool, access, imports, applet, statics)?;
             // Copies through locals and returns can identify fields on both
             // the applet and its helpers. Use the same types at call sites.
-            fields.extend(&references.fields);
+            let references::Recovered { fields, locals } =
+                copies.recover(starts, statics, fields)?;
             if !arguments::recover(
                 methods,
                 starts,
                 pool,
                 &fields,
                 applet,
-                (statics, &references.locals),
+                (statics, &locals),
                 imports,
             )? {
                 break fields;
@@ -948,6 +948,53 @@ mod tests {
         assert!(statics.iter().all(|(_, ty)| *ty == FieldType::ByteArray));
         assert!(starts[1..].iter().all(|(_, entry)| matches!(entry,
             Entry::Method(sig) if sig.arguments.as_ref() == [MethodType::Buffer])));
+    }
+
+    #[test]
+    fn refined_parameter_reaches_the_next_call_through_a_return() {
+        // process calls consume(identity(buffer)). The first pass identifies
+        // the argument to identity, the next propagates it through areturn.
+        let methods = [
+            0, 1, 0x20, 0x7b, 0, 0, 0x8d, 0, 1, 0x8d, 0, 2, 0x7a, // process
+            1, 0x10, 0x18, 0x77, // identity
+            1, 0x10, 0x18, 0x3b, 0x7a, // consume
+        ];
+        let pool = [[5, 0, 0, 0], [6, 0, 0, 13], [6, 0, 0, 17]];
+        let method = |result| {
+            Entry::Method(MethodSignature {
+                invocation: Invocation::Static,
+                arguments: Shared::from([MethodType::Object]),
+                result,
+            })
+        };
+        for (field, expected) in [
+            (FieldType::ByteArray, MethodType::Buffer),
+            (FieldType::Object, MethodType::Object),
+        ] {
+            let mut starts = [
+                (1, Entry::Process),
+                (13, method(Some(MethodType::Object))),
+                (17, method(None)),
+            ];
+            FieldLayouts {
+                instance: None,
+                statics: &mut [(0, field)],
+                helpers: &mut BTreeMap::new(),
+            }
+            .recover(
+                &methods,
+                &mut starts,
+                &pool,
+                &MemberAccess::default(),
+                Imports::default(),
+                0,
+            )
+            .unwrap();
+            assert!(matches!(&starts[1].1, Entry::Method(sig) if sig.result == Some(expected)));
+            assert!(
+                matches!(&starts[2].1, Entry::Method(sig) if sig.arguments.as_ref() == [expected])
+            );
+        }
     }
 
     #[test]

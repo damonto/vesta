@@ -262,7 +262,7 @@ impl Package {
         let usat_constants = usat.map(|p| u16::from_be_bytes([p, 0]));
         // javacard.framework.ISO7816 (export token 0) declares constants only.
         let iso7816 = u16::from_be_bytes([framework, 0]);
-        for id in [
+        let constant_interfaces = [
             Some(iso7816),
             uicc_constants,
             service_constants,
@@ -270,10 +270,8 @@ impl Package {
             toolkit_constants,
             sim_constants,
             usat_constants,
-        ]
-        .into_iter()
-        .flatten()
-        {
+        ];
+        for id in constant_interfaces.into_iter().flatten() {
             let parents = if Some(id) == usat_constants {
                 toolkit_constants.into_iter().collect()
             } else {
@@ -462,46 +460,54 @@ impl Package {
         } else {
             Vec::new()
         };
+        let local_interface = |id: u16| interface_ids.binary_search(&id).is_ok();
         let constant_marker = |id: u16, slots: &[u8]| {
             let [package, token] = id.to_be_bytes();
             slots.is_empty()
-                && (id == iso7816
-                    || (Some(package) == usim_access && token <= 1)
-                    || Some(id) == service_constants
-                    || Some(id) == suspend_constants
-                    || Some(id) == uicc_constants
-                    || Some(id) == toolkit_constants
-                    || (Some(id) == usat_constants && toolkit_constants.is_some()))
+                && (Some(id) != usat_constants || toolkit_constants.is_some())
+                && (constant_interfaces.contains(&Some(id))
+                    || (Some(package) == usim_access && token <= 1))
         };
-        if stripped.is_some()
-            && (!applet_ancestors.is_empty()
-                || helper_classes.values().any(|info| {
-                    if info.extends_applet {
-                        !owners.contains(&info.offset) || info.parent.is_some()
-                    } else {
-                        let known_parent = Some(info.declared_parent)
-                            == java_lang.map(|p| u16::from_be_bytes([p, 0]))
-                            || (info.parent.is_none() && info.extends_card_exception);
-                        !known_parent
-                            || info.interfaces.references.iter().any(|reference| {
-                                let id = u16::from_be_bytes(*reference);
-                                info.interfaces
-                                    .declared
-                                    .get(&id)
-                                    .is_none_or(|slots| !constant_marker(id, slots))
-                            })
-                            || info.remote.is_some()
-                    }
-                })
+        if stripped.is_some() {
+            let supported_interface =
+                |id, slots: &[u8]| local_interface(id) || constant_marker(id, slots);
+            if !applet_ancestors.is_empty()
                 || interfaces.declared.iter().any(|(&id, slots)| {
-                    !interface_ids.contains(&id)
-                        && !constant_marker(id, slots)
+                    !supported_interface(id, slots)
                         && !imported_callbacks
                             .iter()
                             .any(|&(interface, _)| interface == id)
-                }))
-        {
-            return Err(Error::Unsupported);
+                })
+            {
+                return Err(Error::Unsupported);
+            }
+            let object = java_lang.map(|p| u16::from_be_bytes([p, 0]));
+            for helper in helper_classes.values() {
+                if helper.extends_applet {
+                    if !owners.contains(&helper.offset) || helper.parent.is_some() {
+                        return Err(Error::Unsupported);
+                    }
+                    continue;
+                }
+                let known_parent = Some(helper.declared_parent) == object
+                    || (helper.parent.is_none() && helper.extends_card_exception);
+                if !known_parent || helper.remote.is_some() {
+                    return Err(Error::Unsupported);
+                }
+                // Framework callbacks such as MultiSelectable are recorded
+                // separately from declared slots and belong only on applets.
+                for &reference in &helper.interfaces.references {
+                    let id = u16::from_be_bytes(reference);
+                    let slots = helper
+                        .interfaces
+                        .declared
+                        .get(&id)
+                        .ok_or(Error::Unsupported)?;
+                    if !supported_interface(id, slots) {
+                        return Err(Error::Unsupported);
+                    }
+                }
+            }
         }
         let external_classes: Vec<_> = imports_table.class_imports.keys().copied().collect();
         let imported = Imports {
@@ -668,31 +674,19 @@ impl Package {
                 let access = inferred.methods(index, modules, &helper_classes, &mut starts)?;
                 starts.push((inferred.constructors[index], Entry::Constructor));
                 starts.sort_unstable_by_key(|s| s.0);
-                for &id in interfaces.declared.keys() {
-                    table.implementations.insert((None, id), Vec::new());
-                    table.parents.insert(
-                        id,
-                        imports_table.parents.get(&id).cloned().unwrap_or_default(),
-                    );
-                }
-                if interfaces.shareable {
-                    table
-                        .implementations
-                        .insert((None, u16::from_be_bytes([framework, 2])), Vec::new());
-                }
-                if !interface_ids.is_empty() || components[10].is_some() {
-                    stripped_interfaces::link(
-                        &applet_class,
-                        &interface_ids,
-                        parents,
-                        components[10],
-                        shareable,
-                        starts
-                            .iter()
-                            .filter(|(offset, _)| !access.sibling_methods.contains(offset)),
-                        table,
-                    )?;
-                }
+                // Local interfaces get concrete targets after type inference.
+                // Only imported markers and callbacks need empty entries here.
+                let mut register_imports = |owner, class: &ClassInfo| {
+                    for &id in class.interfaces.declared.keys() {
+                        if !local_interface(id) {
+                            table.implementations.insert((owner, id), Vec::new());
+                            table.parents.entry(id).or_insert_with(|| {
+                                imports_table.parents.get(&id).cloned().unwrap_or_default()
+                            });
+                        }
+                    }
+                };
+                register_imports(None, &applet_class);
                 let mut helper_fields = BTreeMap::new();
                 for (&id, helper) in helper_classes.iter().filter(|(_, c)| !c.extends_applet) {
                     let (fields, _) = stripped_layout(
@@ -707,19 +701,11 @@ impl Package {
                         narrow,
                         wide,
                     )?;
-                    for &interface in helper.interfaces.declared.keys() {
-                        table
-                            .implementations
-                            .insert((Some(id), interface), Vec::new());
-                        table.parents.entry(interface).or_insert_with(|| {
-                            imports_table
-                                .parents
-                                .get(&interface)
-                                .cloned()
-                                .unwrap_or_default()
-                        });
-                    }
+                    register_imports(Some(id), helper);
                     helper_fields.insert(id, fields);
+                }
+                if interfaces.shareable {
+                    table.implementations.insert((None, shareable), Vec::new());
                 }
                 let mut instance = stripped_instance_fields(
                     class_offset,
@@ -745,6 +731,20 @@ impl Package {
                         &access,
                         imported,
                         class_offset,
+                    )?;
+                }
+                // Bind the final inferred parameter and return types on every receiver.
+                if !interface_ids.is_empty() || components[10].is_some() {
+                    stripped_interfaces::link(
+                        (&applet_class, &helper_classes),
+                        &interface_ids,
+                        parents,
+                        components[10],
+                        shareable,
+                        starts
+                            .iter()
+                            .filter(|(offset, _)| !access.sibling_methods.contains(offset)),
+                        table,
                     )?;
                 }
                 // CAP field tokens index the declared fields. Place the native reason

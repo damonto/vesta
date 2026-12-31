@@ -36,7 +36,7 @@ pub(super) fn reserved_life_cycle(value: u8) -> bool {
 
 // TCA §8.3.3 fixes the descriptor of a template directory and reserves
 // size, SFI and proprietaryEFInfo for elementary files.
-pub(super) fn check_template_directory_fcp(mut fcp: &[u8]) -> Result<()> {
+pub(super) fn check_template_directory_fcp(mut fcp: &[u8], allow_zero_mf_arr: bool) -> Result<()> {
     let mut seen = BTreeSet::new();
     while !fcp.is_empty() {
         let (tag, value) = take(&mut fcp)?;
@@ -45,6 +45,10 @@ pub(super) fn check_template_directory_fcp(mut fcp: &[u8]) -> Result<()> {
             0x8a if !matches!(value, [n] if !reserved_life_cycle(*n)) => {
                 return Err(Error::Encoding)
             }
+            // Some v2 USIM and ISIM templates explicitly reference MF EF.ARR
+            // record zero. Preserve it so rule_record denies access without
+            // substituting the template default.
+            0x8b if allow_zero_mf_arr && value == [0x2f, 0x06, 0] => (),
             0x8b if !valid_profile_arr(value) => return Err(Error::Encoding),
             0x83 | 0x84 | 0x8a | 0x8b | 0xc6 | 0xc7 => (),
             0x80 | 0x82 | 0x88 | 0xa5 => return Err(Error::Encoding),
@@ -289,7 +293,9 @@ pub(crate) fn template_files(
             } else {
                 &root
             };
-            check_template_directory_fcp(fcp)?;
+            let allow_zero_mf_arr =
+                primary && policy.version == PackageVersion::V2 && matches!(pe, 0xb3 | 0xb5);
+            check_template_directory_fcp(fcp, allow_zero_mf_arr)?;
             let adf = matches!(pe, 0xb3 | 0xb5 | 0xb9);
             if attribute(fcp, 0x84)?.is_some() != adf {
                 return Err(Error::Encoding);

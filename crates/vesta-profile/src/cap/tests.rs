@@ -1741,6 +1741,8 @@ fn stripped_references_preserve_local_slots_and_require_types_for_import() {
     let &(slot, address) = applet.virtuals.iter().find(|v| v.0 == 8).unwrap();
     for (arguments, result) in [
         (&[MethodType::This][..], Some(MethodType::Object)),
+        (&[MethodType::This][..], Some(MethodType::Buffer)),
+        (&[MethodType::This, MethodType::Buffer][..], None),
         (&[MethodType::This, MethodType::Object][..], None),
         (
             &[MethodType::This, MethodType::Object, MethodType::Short][..],
@@ -1761,7 +1763,7 @@ fn stripped_references_preserve_local_slots_and_require_types_for_import() {
             ..Default::default()
         };
         stripped_interfaces::link(
-            applet,
+            (applet, &BTreeMap::new()),
             &class.interface_ids,
             class.parents.clone(),
             Some(&block[component_range(block, 10)]),
@@ -1793,6 +1795,80 @@ fn stripped_references_preserve_local_slots_and_require_types_for_import() {
             .methods
             .is_none());
         assert!(!client.methods.contains_key(&(0x8200, 0)));
+    }
+}
+
+#[test]
+fn stripped_helper_interfaces_resolve_slots_per_receiver() {
+    // B @1 extends A @0. X implements A and B. Y implements only A,
+    // using its second virtual method for the same interface token.
+    let mut data = alloc::vec![0x80, 0x81, 0, 0];
+    let x = data.len() as u16;
+    data.extend([2, 0x81, 0, 0, 0xff, 0, 1, 2, 0, 0, 0, 10, 0, 20]);
+    data.extend([0, 0, 1, 1, 0, 1, 2, 1, 2]);
+    let y = data.len() as u16;
+    data.extend([1, 0x81, 0, 0, 0xff, 0, 1, 2, 0, 0, 0, 30, 0, 40]);
+    data.extend([0, 0, 1, 2]);
+    data.extend([0, 0x80, 3, 0, 0xff, 0, 7, 0, 0, 0]);
+    let classes = read_classes(&data, 1, 0x80, Some(0x81), Default::default(), &[], 0).unwrap();
+    let method = |class, slot, result| {
+        Entry::Method(MethodSignature {
+            invocation: Invocation::HelperVirtual(class, slot),
+            arguments: Shared::from([MethodType::Helper(class)]),
+            result: Some(result),
+        })
+    };
+    let link = |helpers: &BTreeMap<u16, ClassInfo>, last| {
+        let entries = [
+            (10, method(x, 1, MethodType::Buffer)),
+            (20, method(x, 2, MethodType::Short)),
+            (30, method(y, 1, MethodType::Short)),
+            (40, last),
+        ];
+        let mut table = InterfaceTable::default();
+        stripped_interfaces::link(
+            (&classes.applet, helpers),
+            &classes.interface_ids,
+            classes.parents.clone(),
+            None,
+            0x8002,
+            entries.iter(),
+            &mut table,
+        )?;
+        Ok::<_, Error>(table)
+    };
+    let valid = method(y, 2, MethodType::Buffer);
+    let mut helpers = classes.helpers;
+    let table = link(&helpers, valid.clone()).unwrap();
+    assert_eq!(table.implementations[&(Some(x), 0)], [0]);
+    assert_eq!(table.implementations[&(Some(x), 1)], [0, 1]);
+    assert_eq!(table.implementations[&(Some(y), 0)], [3]);
+    assert!(table.methods[&(0, 0)].result == Some(MethodType::Buffer));
+    assert!(table.exported.is_empty() && table.descriptors.is_empty());
+    assert_eq!(
+        link(&helpers, method(y, 2, MethodType::Short)).err(),
+        Some(Error::Encoding)
+    );
+    assert_eq!(
+        link(&helpers, method(x, 2, MethodType::Buffer)).err(),
+        Some(Error::Unsupported)
+    );
+    let mut extra_arg = valid.clone();
+    let Entry::Method(sig) = &mut extra_arg else {
+        unreachable!()
+    };
+    sig.arguments = Shared::from([MethodType::Helper(y), MethodType::Short]);
+    assert_eq!(link(&helpers, extra_arg).err(), Some(Error::Encoding));
+
+    for (owner, interface, slots) in [
+        (x, 1, alloc::vec![2]), // B omits the method inherited from A on X.
+        (y, 0, Vec::new()),     // Y omits a method of A.
+    ] {
+        let declared = &mut helpers.get_mut(&owner).unwrap().interfaces.declared;
+        let original = declared.insert(interface, slots).unwrap();
+        assert_eq!(link(&helpers, valid.clone()).err(), Some(Error::Encoding));
+        let declared = &mut helpers.get_mut(&owner).unwrap().interfaces.declared;
+        declared.insert(interface, original);
     }
 }
 
@@ -3234,14 +3310,18 @@ fn stripped_helper_records_its_constant_interfaces() {
     let mut parsed = parse_components(block).unwrap();
     let mut imports = parsed.standard[4].unwrap().to_vec();
     let package = 0x80 | imports[0];
-    imports[0] += 1;
+    let sim = package + 1;
+    imports[0] += 2;
     imports.extend([
         2, 1, 16, 0xa0, 0, 0, 0, 9, 0, 5, 255, 255, 255, 255, 0x89, 0x11, 0, 0, 0,
     ]);
+    imports.extend([
+        6, 2, 16, 0xa0, 0, 0, 0, 9, 0, 3, 255, 255, 255, 255, 0x89, 0x10, 0x71, 0, 2,
+    ]);
     let mut class = parsed.standard[6].unwrap().to_vec();
     let helper = 28;
-    class[helper] += 2;
-    class.extend([package, 1, 0, 0x81, 0, 0]);
+    class[helper] += 3;
+    class.extend([package, 1, 0, 0x81, 0, 0, sim, 0, 0]);
     let mut directory = parsed.standard[2].unwrap().to_vec();
     let count = directory.len() - 3;
     directory[count] = imports[0];
@@ -3251,7 +3331,11 @@ fn stripped_helper_records_its_constant_interfaces() {
     }
     parsed.standard[2] = Some(&directory);
     let modules = Package::link_against(&parsed, &[]).unwrap();
-    for id in [u16::from_be_bytes([package, 1]), 0x8100] {
+    for id in [
+        u16::from_be_bytes([package, 1]),
+        0x8100,
+        u16::from_be_bytes([sim, 0]),
+    ] {
         assert_eq!(
             modules[0]
                 .interfaces

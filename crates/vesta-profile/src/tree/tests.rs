@@ -263,6 +263,7 @@ fn template_directory_rejects_forbidden_and_duplicate_attributes_only_on_install
             &[0xa5, 0],
             &[0xc6, 1, 2],
             &[0x8a, 1, 2],
+            &[0x8b, 3, 0x2f, 6, 0], // Only v2 ADF.USIM and ADF.ISIM accept record zero.
             &[0x8b, 6, 0x2f, 6, 0, 1, 1, 2],
             &[0x83, 2, 0x7f, 0x11, 0x83, 2, 0x7f, 0x20],
         ] {

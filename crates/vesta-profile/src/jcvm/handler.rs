@@ -380,7 +380,26 @@ pub(crate) fn interface_arguments(
     Ok(Call::interface(package, class, token)?.args())
 }
 
+// TS 43.019 Annex B. getTheHandler returns its concrete declaring class.
+pub(crate) fn sim_factory_class(package: u8, class: u8, token: u8) -> Option<u16> {
+    Call::sim_factory(package, class, token).map(|call| call.owner)
+}
+
 impl Call {
+    pub(super) fn sim_factory(package: u8, class: u8, token: u8) -> Option<Self> {
+        let method = match (class, token) {
+            (5, 0) => Method::ProactiveResponse,
+            (6, 0) => Method::Response,
+            (8, 0) => Method::Envelope,
+            (10, 0) => Method::Proactive,
+            _ => return None,
+        };
+        Some(Self {
+            owner: u16::from_be_bytes([package, class]),
+            method,
+        })
+    }
+
     pub(super) fn builder(package: u8, token: u8) -> Self {
         Self {
             owner: u16::from_be_bytes([package, 0]),

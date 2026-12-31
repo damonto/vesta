@@ -1,10 +1,9 @@
-//! Recover helper and byte-array references through fields, locals and returns.
+//! Recover reference types through fields, locals and returns.
 use super::{signatures::operands, *};
 
 // (Method component offset, local variable slot) -> inferred reference type.
 pub(super) type LocalTypes = BTreeMap<(usize, usize), MethodType>;
 
-#[derive(Default)]
 pub(super) struct Recovered {
     pub(super) locals: LocalTypes,
     pub(super) fields: BTreeMap<(u16, u8), FieldType>,
@@ -12,7 +11,8 @@ pub(super) struct Recovered {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Slot {
-    Receiver(u16),
+    Parameter(usize, usize),
+    Interface(u16),
     Bytes,
     Null,
     Unknown,
@@ -23,6 +23,40 @@ enum Slot {
 }
 
 impl Slot {
+    // Identify sources independently of the copy graph. The field pass
+    // can prove a constructor's result even if the operand stack was lost.
+    fn source_type(
+        self,
+        starts: &[(usize, Entry)],
+        statics: &[(usize, FieldType)],
+        fields: &BTreeMap<(u16, u8), FieldType>,
+    ) -> Option<MethodType> {
+        let field = match self {
+            Self::Bytes => return Some(MethodType::Buffer),
+            Self::Interface(id) => return Some(MethodType::Interface(id)),
+            Self::Parameter(i, arg) => {
+                let Entry::Method(sig) = &starts[i].1 else {
+                    return None;
+                };
+                use MethodType::{Buffer, Helper, Interface};
+                let ty = sig.arguments[arg];
+                return matches!(ty, Helper(_) | Interface(_) | Buffer).then_some(ty);
+            }
+            Self::Static(offset) => {
+                let i = statics.binary_search_by_key(&offset, |f| f.0).ok()?;
+                statics[i].1
+            }
+            Self::Field(owner, token) => *fields.get(&(owner, token))?,
+            _ => return None,
+        };
+        match field {
+            FieldType::ByteArray => Some(MethodType::Buffer),
+            FieldType::Helper(class) => Some(MethodType::Helper(class)),
+            FieldType::Interface(id) => Some(MethodType::Interface(id)),
+            _ => None,
+        }
+    }
+
     // JCVM §§6.8, 7.5. Resolve local field and static method references
     // by their targets, since multiple constant pool entries may alias.
     fn decode(start: usize, op: u8, args: &[u8], pool: &[[u8; 4]]) -> Option<Self> {
@@ -47,30 +81,40 @@ impl Slot {
     }
 }
 
+// The bytecode determines which slots are copied. Only their types can
+// change when a call site refines an Object parameter in a later pass.
 #[derive(Default)]
-struct Copies {
+pub(super) struct Copies {
     edges: BTreeMap<Slot, Vec<Slot>>,
-    pending: Vec<(Slot, Option<MethodType>)>,
 }
 
 impl Copies {
-    fn bind(&mut self, slot: Slot, ty: MethodType) {
-        self.pending.push((slot, Some(ty)));
-    }
-
     fn assign(&mut self, dest: Slot, source: Slot) {
-        match source {
-            Slot::Null => (), // Assignable to every reference type.
-            Slot::Unknown if matches!(dest, Slot::JoinedLocal(..)) => {
-                self.pending.push((dest, None));
-            }
-            slot => self.edges.entry(slot).or_default().push(dest),
+        if source != Slot::Null {
+            self.edges.entry(source).or_default().push(dest);
         }
     }
 
-    fn resolve(mut self) -> BTreeMap<Slot, Option<MethodType>> {
+    fn resolve(
+        &self,
+        starts: &[(usize, Entry)],
+        statics: &[(usize, FieldType)],
+        fields: &BTreeMap<(u16, u8), FieldType>,
+    ) -> BTreeMap<Slot, Option<MethodType>> {
+        let mut pending = Vec::new();
+        for (&slot, targets) in &self.edges {
+            if let Some(ty) = slot.source_type(starts, statics, fields) {
+                pending.push((slot, Some(ty)));
+            } else if matches!(slot, Slot::Unknown | Slot::Parameter(..)) {
+                for &dest in targets {
+                    if matches!(dest, Slot::JoinedLocal(..)) {
+                        pending.push((dest, None));
+                    }
+                }
+            }
+        }
         let mut types = BTreeMap::new();
-        self.propagate(&mut types);
+        self.propagate(&mut types, pending);
         // A byte[] requires a known source for every non-null write. In
         // particular, the verifier reads an unwritten Object field as Object.
         // A helper receiver can instead be identified by its class, with the
@@ -92,10 +136,14 @@ impl Copies {
         types
     }
 
-    fn propagate(&mut self, types: &mut BTreeMap<Slot, Option<MethodType>>) {
+    fn propagate(
+        &self,
+        types: &mut BTreeMap<Slot, Option<MethodType>>,
+        mut pending: Vec<(Slot, Option<MethodType>)>,
+    ) {
         // Propagate conflicts even through cycles. A slot changes at most
         // twice, from unseen to a candidate and then to ambiguous.
-        while let Some((slot, ty)) = self.pending.pop() {
+        while let Some((slot, ty)) = pending.pop() {
             let value = match types.get(&slot) {
                 Some(old) if old.is_none() || *old == ty => continue,
                 Some(_) => None,
@@ -103,22 +151,19 @@ impl Copies {
             };
             types.insert(slot, value);
             for &next in self.edges.get(&slot).into_iter().flatten() {
-                self.pending.push((next, value));
+                pending.push((next, value));
             }
         }
     }
 }
 
-// Propagate reference types through direct copies. Program::link checks
-// every assignment and return against the resulting candidate types.
-pub(super) fn recover(
+pub(super) fn scan(
     methods: &[u8],
-    starts: &mut [(usize, Entry)],
+    starts: &[(usize, Entry)],
     pool: &[[u8; 4]],
-    statics: &mut [(usize, FieldType)],
     applet: u16,
     imports: Imports,
-) -> Result<Recovered> {
+) -> Result<Copies> {
     let virtuals: BTreeMap<_, _> = starts
         .iter()
         .filter_map(|(at, entry)| {
@@ -132,33 +177,25 @@ pub(super) fn recover(
         })
         .collect();
     let mut copies = Copies::default();
-    copies.bind(Slot::Bytes, MethodType::Buffer);
-    for &(offset, ty) in statics.iter() {
-        if ty == FieldType::ByteArray {
-            copies.bind(Slot::Static(offset), MethodType::Buffer);
-        }
-    }
     let mut targets = handler_targets(methods)?;
     for (i, (start, entry)) in starts.iter().enumerate() {
         let end = starts.get(i + 1).map_or(methods.len(), |s| s.0);
         let mut code = method_code(methods, *start, end)?;
         let mut locals = BTreeMap::new();
-        let mut argument_words = if matches!(entry, Entry::Process) {
-            2
-        } else {
-            usize::MAX
-        };
-        if let Entry::Method(sig) = entry {
-            argument_words = sig
-                .arguments
-                .iter()
-                .map(|ty| if *ty == MethodType::Int { 2 } else { 1 })
-                .sum();
-            if let Some(&MethodType::Helper(class)) = sig.arguments.first() {
-                locals.insert(0, Slot::Receiver(class));
-                copies.bind(Slot::Receiver(class), MethodType::Helper(class));
+        let argument_words = match entry {
+            Entry::Process => 2,
+            Entry::Method(sig) => {
+                let mut words = 0;
+                for (arg, &ty) in sig.arguments.iter().enumerate() {
+                    if !matches!(ty, MethodType::Int | MethodType::Short | MethodType::Unused) {
+                        locals.insert(words, Slot::Parameter(i, arg));
+                    }
+                    words += if ty == MethodType::Int { 2 } else { 1 };
+                }
+                words
             }
-        }
+            _ => usize::MAX,
+        };
         let mut unchanged = locals.clone();
         scan_locals(code, end, &mut targets, &mut unchanged)?;
         let mut stack = Vec::new();
@@ -192,6 +229,12 @@ pub(super) fn recover(
                         }
                         Some(&[6, p, 1, 0]) if op == 0x8d && Some(p) == imports.uicc_system => {
                             Some(Slot::Bytes)
+                        }
+                        Some(&[6, p, class, token])
+                            if op == 0x8d && Some(p) == imports.sim_toolkit =>
+                        {
+                            crate::jcvm::handler::sim_factory_class(p, class, token)
+                                .map(Slot::Interface)
                         }
                         _ if op == 0x8d => Slot::decode(*start, op, args, pool),
                         Some([3, hi, lo, token]) if u16::from_be_bytes([*hi, *lo]) == applet => {
@@ -248,47 +291,76 @@ pub(super) fn recover(
         }
     }
 
-    let mut recovered = Recovered::default();
-    for (slot, ty) in copies.resolve() {
-        let Some(bound) = ty else { continue };
-        let field = match bound {
-            MethodType::Helper(class) => FieldType::Helper(class),
-            MethodType::Buffer => FieldType::ByteArray,
-            _ => continue,
-        };
-        match slot {
-            Slot::Static(offset) => {
-                if let Ok(i) = statics.binary_search_by_key(&offset, |f| f.0) {
-                    if statics[i].1 == FieldType::Object {
-                        statics[i].1 = field;
+    Ok(copies)
+}
+
+impl Copies {
+    // Propagate reference types through direct copies. Program::link checks
+    // every assignment and return against the resulting candidate types.
+    pub(super) fn recover(
+        &self,
+        starts: &mut [(usize, Entry)],
+        statics: &mut [(usize, FieldType)],
+        mut fields: BTreeMap<(u16, u8), FieldType>,
+    ) -> Result<Recovered> {
+        let mut locals = LocalTypes::new();
+        for (slot, ty) in self.resolve(starts, statics, &fields) {
+            let Some(bound) = ty else { continue };
+            let field = match bound {
+                MethodType::Helper(class) => FieldType::Helper(class),
+                MethodType::Buffer => FieldType::ByteArray,
+                MethodType::Interface(id) => FieldType::Interface(id),
+                _ => continue,
+            };
+            match slot {
+                Slot::Static(offset) => {
+                    if let Ok(i) = statics.binary_search_by_key(&offset, |f| f.0) {
+                        if statics[i].1 == FieldType::Object {
+                            statics[i].1 = field;
+                        }
                     }
                 }
-            }
-            Slot::Field(owner, token) => {
-                recovered.fields.insert((owner, token), field);
-            }
-            Slot::Result(offset) => {
-                let i = starts
-                    .binary_search_by_key(&offset, |s| s.0)
-                    .map_err(|_| Error::Encoding)?;
-                if let Entry::Method(sig) = &mut starts[i].1 {
-                    if sig.result == Some(MethodType::Object) {
-                        sig.result = Some(bound);
+                Slot::Field(owner, token) => {
+                    fields.entry((owner, token)).or_insert(field);
+                }
+                Slot::Result(offset) => {
+                    let i = starts
+                        .binary_search_by_key(&offset, |s| s.0)
+                        .map_err(|_| Error::Encoding)?;
+                    if let Entry::Method(sig) = &mut starts[i].1 {
+                        if sig.result == Some(MethodType::Object) {
+                            sig.result = Some(bound);
+                        }
                     }
                 }
+                Slot::JoinedLocal(start, index) => {
+                    locals.insert((start, index), bound);
+                }
+                Slot::Bytes
+                | Slot::Null
+                | Slot::Unknown
+                | Slot::Parameter(..)
+                | Slot::Interface(_) => {}
             }
-            Slot::JoinedLocal(start, index) => {
-                recovered.locals.insert((start, index), bound);
-            }
-            Slot::Bytes | Slot::Null | Slot::Unknown | Slot::Receiver(_) => (),
         }
+        Ok(Recovered { fields, locals })
     }
-    Ok(recovered)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recover(
+        methods: &[u8],
+        starts: &mut [(usize, Entry)],
+        pool: &[[u8; 4]],
+        statics: &mut [(usize, FieldType)],
+        applet: u16,
+        imports: Imports,
+    ) -> Result<Recovered> {
+        scan(methods, starts, pool, applet, imports)?.recover(starts, statics, BTreeMap::new())
+    }
 
     fn helper(class: u16) -> Entry {
         Entry::Method(MethodSignature {
@@ -373,6 +445,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(statics[0].1, FieldType::Helper(9));
+    }
+
+    #[test]
+    fn field_types_reach_getters_without_a_copy_source() {
+        // getfield_a_this; areturn. The initializer is known to the field
+        // pass even if the copy pass cannot follow its constructor call.
+        let methods = [0, 1, 0x10, 0xad, 0, 0x77];
+        for (field, result) in [
+            (FieldType::Helper(7), MethodType::Helper(7)),
+            (FieldType::ByteArray, MethodType::Buffer),
+            (FieldType::Object, MethodType::Object),
+        ] {
+            let getter = Entry::Method(MethodSignature {
+                invocation: Invocation::HelperVirtual(9, 1),
+                arguments: Shared::from([MethodType::Helper(9)]),
+                result: Some(MethodType::Object),
+            });
+            let mut starts = [(1, getter)];
+            let copies = scan(&methods, &starts, &[[2, 0, 9, 0]], 0, Imports::default()).unwrap();
+            copies
+                .recover(&mut starts, &mut [], BTreeMap::from([((9, 0), field)]))
+                .unwrap();
+            assert!(matches!(&starts[0].1, Entry::Method(sig) if sig.result == Some(result)));
+        }
+    }
+
+    #[test]
+    fn sim_handler_factories_preserve_the_concrete_type_in_locals() {
+        // invokestatic; astore_2; return
+        let methods = [0, 1, 0x21, 0x8d, 0, 0, 0x2d, 0x7a];
+        let imports = Imports {
+            sim_toolkit: Some(0x82),
+            ..Imports::default()
+        };
+        for (package, class, token, expected) in [
+            (0x82, 5, 0, Some(0x8205)),
+            (0x82, 6, 0, Some(0x8206)),
+            (0x82, 8, 0, Some(0x8208)),
+            (0x82, 10, 0, Some(0x820a)),
+            (0x81, 6, 0, None),
+            (0x82, 4, 0, None),
+            (0x82, 6, 1, None),
+        ] {
+            let recovered = recover(
+                &methods,
+                &mut [(1, Entry::Process)],
+                &[[6, package, class, token]],
+                &mut [],
+                0,
+                imports,
+            )
+            .unwrap();
+            assert!(recovered.locals.get(&(1, 2)).copied() == expected.map(MethodType::Interface));
+        }
     }
 
     #[test]

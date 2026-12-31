@@ -938,10 +938,12 @@ pub(super) fn check_descriptors(
         if Some(pkg) == imports.sim_toolkit && matches!(kind, 3 | 6) && !(kind == 3 && token == 0) {
             use DescriptorType::Primitive as P;
             let signature: &[DescriptorType] = match (kind, class, token) {
-                (6, c @ (5 | 6 | 8 | 10), 0) => &[DescriptorType::Reference {
-                    array: false,
-                    class: u16::from_be_bytes([pkg, c]),
-                }],
+                (6, c, t) if crate::jcvm::handler::sim_factory_class(pkg, c, t).is_some() => {
+                    &[DescriptorType::Reference {
+                        array: false,
+                        class: u16::from_be_bytes([pkg, c]),
+                    }]
+                }
                 (3, 2 | 4..=6 | 8 | 10, t @ 1..=11) => match t {
                     1 => &[P(3), P(3), P(3)],
                     2 => &[P(4), P(11), P(4), P(4), P(4)],

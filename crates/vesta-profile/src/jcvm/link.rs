@@ -1310,18 +1310,9 @@ impl Program {
                     } else if Some(package) == imports.sim_toolkit
                         && matches!(class, 2 | 4..=6 | 8 | 10)
                     {
-                        let owner = u16::from_be_bytes([package, class]);
                         let call = match (opcode, kind, token) {
-                            (0x8d, 6, 0) => handler::Call {
-                                owner,
-                                method: match class {
-                                    5 => handler::Method::ProactiveResponse,
-                                    6 => handler::Method::Response,
-                                    8 => handler::Method::Envelope,
-                                    10 => handler::Method::Proactive,
-                                    _ => return Err(Error::Unsupported),
-                                },
-                            },
+                            (0x8d, 6, token) => handler::Call::sim_factory(package, class, token)
+                                .ok_or(Error::Unsupported)?,
                             (0x8b, 3, token) => handler::Call::sim_virtual(package, class, token)?,
                             _ => return Err(Error::Unsupported),
                         };

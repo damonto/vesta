@@ -545,12 +545,16 @@ impl InterfaceTable {
             declarations.push(ImportedInterface { id, methods });
             for (&(_, method), signature) in exports.methods.range((offset, 0)..=(offset, u8::MAX))
             {
-                // Reference loads and returns in a stripped provider do not
-                // establish declared Java types at a package boundary.
-                // Keep the exported interface identity for reference-only uses.
+                // Even a reference refined by local bytecode (e.g. byte[])
+                // cannot establish a declared type at the package boundary.
+                // Exclude the interface receiver itself from this check.
                 if descriptors.is_none()
-                    && (signature.result == Some(MethodType::Object)
-                        || signature.arguments.contains(&MethodType::Object))
+                    && signature
+                        .arguments
+                        .iter()
+                        .skip(1)
+                        .chain(&signature.result)
+                        .any(|ty| !matches!(ty, MethodType::Short | MethodType::Int))
                 {
                     continue;
                 }
