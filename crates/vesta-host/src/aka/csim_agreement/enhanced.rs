@@ -88,12 +88,8 @@ fn password_mask(role: u32, password: &[u8; 16], root: Root) -> Result<Zeroizing
     let mut wide = Zeroizing::new([0; 256]);
     wide[112..].copy_from_slice(mask.as_slice());
     let value = Zeroizing::new(U2048::from_be_slice(wide.as_slice()));
-    let reduced = Zeroizing::new(
-        value
-            .rem(&NonZero::new(MODP_1024.resize()).unwrap())
-            .resize(),
-    );
-    Ok(Zeroizing::new(Residue::new(&reduced, group(MODP_1024)?)))
+    let reduced = Zeroizing::new(value.rem(&NonZero::new(MODP_1024).unwrap()));
+    Ok(Zeroizing::new(Residue::new(&reduced, &group(MODP_1024)?)))
 }
 
 struct Enhanced {
@@ -109,7 +105,7 @@ impl Enhanced {
     fn new(password: Zeroizing<[u8; 16]>, root: Root) -> Result<Self> {
         let params = group(MODP_1024)?;
         let exponent = exponent::<48>()?;
-        let mobile = Zeroizing::new(Residue::new(&U1024::from_u8(13), params).pow(&exponent));
+        let mobile = Zeroizing::new(Residue::new(&U1024::from_u8(13), &params).pow(&exponent));
         let mobile_public = Zeroizing::new(mobile.retrieve());
         let mobile_mask = password_mask(1, &password, root)?;
         let masked = mobile.mul(&mobile_mask).retrieve();
@@ -117,7 +113,7 @@ impl Enhanced {
             return Err(Sw::CONDITIONS);
         }
         let inverse_bs_mask = Zeroizing::new(
-            Option::from(password_mask(2, &password, root)?.inv()).ok_or(Sw::CONDITIONS)?,
+            Option::from(password_mask(2, &password, root)?.invert()).ok_or(Sw::CONDITIONS)?,
         );
         Ok(Self {
             root,
@@ -125,7 +121,7 @@ impl Enhanced {
             password,
             mobile_public,
             inverse_bs_mask,
-            ms_result: masked.to_be_bytes(),
+            ms_result: masked.to_be_bytes().into(),
         })
     }
 }
@@ -144,7 +140,7 @@ impl CsimRootKeyAgreement for Enhanced {
             return Err(Sw::DATA);
         }
         let base = Zeroizing::new(
-            Residue::new(&masked, *self.inverse_bs_mask.params()).mul(&self.inverse_bs_mask),
+            Residue::new(&masked, self.inverse_bs_mask.params()).mul(&self.inverse_bs_mask),
         );
         let base_public = Zeroizing::new(base.retrieve());
         if *base_public < U1024::from_u8(2) || *base_public >= MODP_1024.wrapping_sub(&U1024::ONE) {

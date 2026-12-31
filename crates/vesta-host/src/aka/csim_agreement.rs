@@ -2,7 +2,7 @@
 mod enhanced;
 use crate::{der::Result, identity::crypto};
 use crypto_bigint::{
-    modular::{MontyForm, MontyParams},
+    modular::{FixedMontyForm, FixedMontyParams},
     Odd, U1024, U384, U512,
 };
 pub(crate) use enhanced::{provision_password, start_enhanced};
@@ -21,8 +21,8 @@ const MODP_1024: U1024 = U1024::from_be_hex(concat!(
     "4FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED",
     "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF",
 ));
-type Params = MontyParams<{ U1024::LIMBS }>;
-type Residue = MontyForm<{ U1024::LIMBS }>;
+type Params = FixedMontyParams<{ U1024::LIMBS }>;
+type Residue = FixedMontyForm<{ U1024::LIMBS }>;
 
 fn group(prime: U1024) -> Result<Params> {
     Ok(Params::new(Odd::new(prime).into_option().ok_or(Sw::DATA)?))
@@ -58,9 +58,9 @@ struct Agreement<const WIDTH: usize> {
 pub(crate) fn start(prime: &[u8; 64], generator: &[u8; 20]) -> Result<Box<dyn CsimKeyAgreement>> {
     let prime = U512::from_be_slice(prime);
     let generator = integer(generator)?;
-    if prime.bits_vartime() != 512
+    if prime.bit_width_vartime() != 512
         || generator < U1024::from_u8(2)
-        || !crypto_primes::is_prime(&prime)
+        || !crypto_primes::is_prime(crypto_primes::Flavor::Any, &prime)
     {
         return Err(Sw::DATA);
     }
@@ -89,7 +89,7 @@ impl<const WIDTH: usize> Agreement<WIDTH> {
     ) -> Result<Self> {
         let params = group(prime)?;
         let exponent = exponent::<ENTROPY>()?;
-        let bytes = Residue::new(&generator, params)
+        let bytes = Residue::new(&generator, &params)
             .pow(&exponent)
             .retrieve()
             .to_be_bytes();
@@ -111,7 +111,7 @@ impl<const WIDTH: usize> Agreement<WIDTH> {
         {
             return Err(Sw::DATA);
         }
-        let base = Residue::new(&peer, self.params);
+        let base = Residue::new(&peer, &self.params);
         if self
             .subgroup_order
             .is_some_and(|order| base.pow(&order).retrieve() != U1024::ONE)
