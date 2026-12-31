@@ -46,7 +46,7 @@ Each session sends complete command APDUs. `Protocol::T0` performs the reader's 
 
 A successful exchange returns response data followed by SW1 and SW2, including card error status words. After a host runtime failure, drop the session and card and reopen the database. A T=0 exchange can span several TPDUs, so inspect the committed state before retrying a command. `HostError::AfterResponse` carries the committed command's response when the follow-up delivery transaction fails.
 
-The library sends diagnostics to the application's `log` implementation. Raw protocol traces can contain PINs and profile data.
+The library sends diagnostics to the application's `log` implementation. Debug logs can contain ephemeral download keys, PINs, profile data and certificates. Keep them private.
 
 ## Open a card with a download identity
 

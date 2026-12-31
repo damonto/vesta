@@ -1,7 +1,7 @@
 //! Common authentication with SGP.26 credentials and a version 3 ServerSigned1.
 use crate::storage::access::card as card_records;
-mod logging;
 mod multiple_servers;
+mod replay_log;
 use super::*;
 use crate::identity::Identity;
 use crate::input::parse_eid;

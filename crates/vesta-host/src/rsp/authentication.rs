@@ -1,5 +1,5 @@
 use super::{Authenticated, PreparedDownload, Session};
-use crate::crypto::certificate::X509;
+use crate::crypto::{certificate::X509, ec::PrivateKey};
 use crate::storage::access::profiles as profile_records;
 use crate::storage::Store;
 use crate::{
@@ -54,6 +54,41 @@ impl vesta_rsp::authentication::AuthenticationPlatform for LinuxAuth<'_> {
         certs.extend(crypto(signer.issuers.encoded(0xa0))?);
         Ok((sig, certs))
     }
+}
+
+fn log_prepare_download_replay(
+    key: &PrivateKey,
+    public: &[u8],
+    binding: &X509,
+    session: &Session,
+) -> std::result::Result<(), crate::Error> {
+    if !log::log_enabled!(log::Level::Debug) {
+        return Ok(());
+    }
+    let auth = session
+        .authenticated
+        .as_ref()
+        .ok_or("missing authenticated server")?;
+    let issuers = auth.server.issuers();
+    let mut chain = Vec::new();
+    for cert in &issuers[..issuers.len().saturating_sub(1)] {
+        chain.extend_from_slice(&cert.to_der()?);
+    }
+    let signer = auth.signer.id();
+    let pem = key.pkcs8_pem()?;
+    log::debug!(
+        "PrepareDownload replay tx.bin={:02X?} ephemeral-key.pem={:02X?} ephemeral-otpk.bin={public:02X?} \
+         binding.der={:02X?} server-address.txt={:02X?} server-auth.der={:02X?} \
+         server-intermediates.der={chain:02X?} signer-ci.bin={:02X?} signer-v3.txt={}",
+        session.tx,
+        pem.as_bytes(),
+        binding.to_der()?,
+        session.server_address,
+        auth.server.auth.to_der()?,
+        signer.ci,
+        u8::from(signer.v3),
+    );
+    Ok(())
 }
 
 impl Session {
@@ -139,6 +174,9 @@ impl Backend<'_> {
             }
         };
         let (key, public) = ephemeral(&binding)?;
+        if let Err(error) = log_prepare_download_replay(&key, &public, &binding, self.session) {
+            log::debug!("Failed to log PrepareDownload replay: {error}");
+        }
         let reply = request.response(&public, |input| self.session.signer()?.sign(input))?;
         self.session.ephemeral = Some(PreparedDownload {
             key,
