@@ -26,7 +26,8 @@ zeroize = { workspace = true, features = ["alloc"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
-rustix = { workspace = true, features = ["net"] }
+getrandom.workspace = true
+rustix = { workspace = true, features = ["event", "net", "process"] }
 vesta-card.workspace = true
 vesta-profile.workspace = true
 
@@ -36,5 +37,6 @@ vesta-card.workspace = true
 vesta-profile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+vesta-scp.workspace = true
 vesta-rsp.workspace = true
 vesta-host = { workspace = true, features = ["fixture-tools"] }

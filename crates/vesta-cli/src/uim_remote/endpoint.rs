@@ -41,7 +41,7 @@ impl Endpoint {
         Ok(Self::Direct(device))
     }
 
-    fn fd(&self) -> BorrowedFd<'_> {
+    pub(super) fn fd(&self) -> BorrowedFd<'_> {
         match self {
             Self::Proxy(socket) => socket.as_fd(),
             Self::Direct(device) => device.as_fd(),

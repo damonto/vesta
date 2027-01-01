@@ -22,13 +22,13 @@ pub(super) struct Serve {
     #[arg(long, value_name = "LOOPBACK:PORT", help_heading = "Reader")]
     #[cfg_attr(
         target_os = "linux",
-        arg(required_unless_present_any = ["uim_remote", "slot", "uim_remote_compat", "uim_remote_transport", "vpcd", "vpcd_protocol"])
+        arg(required_unless_present_any = ["uim_remote", "slot", "uim_remote_unix_socket", "uim_remote_transport", "vpcd", "vpcd_protocol"])
     )]
     #[cfg_attr(not(target_os = "linux"), arg(required = true))]
     listen_address: Option<String>,
     /// Connect the card to a local or remote vpcd reader (for example localhost:35963).
     #[cfg(target_os = "linux")]
-    #[arg(long, value_name = "HOST:PORT", conflicts_with_all = ["listen_address", "uim_remote", "slot", "uim_remote_compat", "uim_remote_transport", "reader_pin_file"], help_heading = "Reader")]
+    #[arg(long, value_name = "HOST:PORT", conflicts_with_all = ["listen_address", "uim_remote", "slot", "uim_remote_unix_socket", "uim_remote_transport", "reader_pin_file"], help_heading = "Reader")]
     vpcd: Option<String>,
     /// Fix the vpcd card protocol and advertise it in the ATR.
     #[cfg(target_os = "linux")]
@@ -61,7 +61,7 @@ pub(super) struct Serve {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "uim_remote", conflicts_with = "listen_address", value_parser = clap::value_parser!(u32).range(1..=3), help_heading = "Reader")]
     slot: Option<u32>,
-    /// Enable the negotiated APDU compatibility protocol for Remote UIM.
+    /// Expose ES10 management on a Unix socket and reserve ISD-R for local clients.
     #[cfg(target_os = "linux")]
     #[arg(
         long,
@@ -69,7 +69,7 @@ pub(super) struct Serve {
         conflicts_with = "listen_address",
         help_heading = "Reader"
     )]
-    uim_remote_compat: bool,
+    uim_remote_unix_socket: bool,
     /// Bind a protected eCAT endpoint for this run using a private TSV file with a fresh PSK.
     #[arg(long, value_name = "FILE", help_heading = "Reader")]
     ecat_endpoint: Option<PathBuf>,
@@ -129,6 +129,12 @@ impl Serve {
                 .map_or(PeerPolicy::TrustedCi, PeerPolicy::SmdpAddress),
             token,
         });
+        #[cfg(target_os = "linux")]
+        let local = self
+            .uim_remote_unix_socket
+            .then_some(crate::uim_remote::LocalManagement {
+                provisioning: identity.is_some(),
+            });
         let mut card = Card::open(&self.db, OpenOptions { identity })?;
         #[cfg(feature = "fixture-tools")]
         cli_support::set_write_fault(&mut card, self.fixture_write_fault);
@@ -147,7 +153,7 @@ impl Serve {
                 reader,
                 device,
                 self.slot.unwrap_or(1),
-                self.uim_remote_compat,
+                local,
                 self.uim_remote_transport,
                 stop_on_signal()?,
             );
@@ -269,7 +275,7 @@ mod tests {
             &["--listen-address", "addr"][..],
             &["--uim-remote", "dev"],
             &["--slot", "1"],
-            &["--uim-remote-compat"],
+            &["--uim-remote-unix-socket"],
             &["--uim-remote-transport", "auto"],
             &["--reader-pin-file", "pin"],
             &["--vpcd-protocol", "auto"],
@@ -309,9 +315,18 @@ mod tests {
         {
             use crate::uim_remote::TransportMode::{Auto, Direct, Proxy};
 
-            for (args, compat, mode) in [
+            for (args, unix_socket, mode) in [
                 (&["--slot", "2"][..], false, Auto),
-                (&["--uim-remote-compat"], true, Auto),
+                (&["--uim-remote-unix-socket"], true, Auto),
+                (
+                    &[
+                        "--uim-remote-unix-socket",
+                        "--uim-remote-transport",
+                        "proxy",
+                    ],
+                    true,
+                    Proxy,
+                ),
                 (&["--uim-remote-transport", "auto"], false, Auto),
                 (&["--uim-remote-transport", "direct"], false, Direct),
                 (&["--uim-remote-transport", "proxy"], false, Proxy),
@@ -320,12 +335,12 @@ mod tests {
                 let super::super::Command::Serve(serve) = parse(&args).unwrap().command else {
                     unreachable!()
                 };
-                assert_eq!(serve.uim_remote_compat, compat);
+                assert_eq!(serve.uim_remote_unix_socket, unix_socket);
                 assert_eq!(serve.uim_remote_transport, mode);
             }
             for args in [
                 &["--slot", "2"][..],
-                &["--uim-remote-compat"],
+                &["--uim-remote-unix-socket"],
                 &["--uim-remote-transport", "proxy"],
             ] {
                 let error = parse(args).err().unwrap().to_string();
@@ -334,7 +349,7 @@ mod tests {
             }
             for args in [
                 &["--slot", "2", "--listen-address", "addr"][..],
-                &["--uim-remote-compat", "--listen-address", "addr"],
+                &["--uim-remote-unix-socket", "--listen-address", "addr"],
                 &["--uim-remote-transport=proxy", "--listen-address", "addr"],
                 &["--uim-remote", "dev", "--uim-remote-transport", "unknown"],
                 &["--uim-remote", "dev", "--slot", "0"],

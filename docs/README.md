@@ -11,6 +11,7 @@ New to Vesta? Start with the [quick start](../README.md#quick-start).
 | Attach the reader and connect an LPA | [USB/IP reader setup](reader.md) |
 | Connect to a local or remote vpcd reader | [vpcd setup](reader.md#connect-through-vpcd) |
 | Offer a card to a Qualcomm modem | [Native Remote UIM](reader.md#offer-the-card-to-a-qualcomm-modem) |
+| Manage Profiles while a modem uses the card | [Remote UIM Unix socket](reader.md#manage-profiles-over-a-unix-socket) |
 | Set card options, download credentials or server trust | [Card configuration](configuration.md) |
 | Download and enable a test profile | [Controlled download walkthrough](design/interoperability.md#controlled-download) |
 | Configure access rules, eCAT or simulator updates | [Access rules](design/ara-m.md) · [eCAT](design/ecat.md) · [OS updates](design/os-update.md) |
@@ -26,7 +27,7 @@ New to Vesta? Start with the [quick start](../README.md#quick-start).
 | Topic | References |
 | --- | --- |
 | Architecture and card behavior | [Architecture](design/architecture.md) · [Card interface](design/card-api.md) |
-| Remote UIM long responses | [Vesta APDU compatibility protocol v1](design/uim-remote-compat.md) |
+| Remote UIM and ES10 | [Unix socket design and protocol](design/uim-remote-unix-socket.md) |
 | Profile installation and RSP | [Profile download](design/profile-download.md) · [RSP editions](design/rsp-editions.md) · [Profile crate](../crates/vesta-profile/README.md) |
 | Java Card | [Runtime](design/java-card.md) · [Opcode coverage](design/jcvm-3.0.5-opcodes.md) · [API coverage](design/jcvm-api-coverage.md) |
 | Protocol and application coverage | [Interoperability results](design/interoperability.md#recorded-results) · [SGP.23](design/sgp23-card-cases.md) · [Annex K](design/tca-annex-k.md) · [SIM applications](design/sim-coverage.md) |

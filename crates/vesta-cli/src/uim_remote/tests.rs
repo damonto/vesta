@@ -1,7 +1,7 @@
 //! Drive the native QMUX stream as a proxy/modem peer, using a real redb card.
+mod provisioning;
 use super::*;
 use crate::reader_tests::{factory, open_reader};
-use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use vesta_host::cli_support::{parse_hex_octets, profile_iccid, seed_notification};
@@ -138,65 +138,21 @@ impl Peer {
         }
         assert_eq!(status, [0x90, 0]);
     }
-
-    fn check_paged_notification(&mut self, notification: &[u8]) {
-        // Reuse the standard channel number with the private AID.
-        assert_eq!(self.exchange(&[0, 0x70, 0x80, 1, 0]), [0x90, 0]);
-        assert_eq!(self.exchange(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
-        assert_eq!(
-            self.exchange(b"\x01\xa4\x04\x0c\x10\xf0VESTA-ISDR-QMI\x01"),
-            [0x90, 0]
-        );
-        assert_eq!(
-            self.exchange(b"\x81\xe2\x7e\x00\x08VST1\x01\x02\x03\x04"),
-            b"VST1\x03\x20\x00\x90\x00"
-        );
-
-        let store = parse_hex_octets("81e2910008bf2b05a003800101").unwrap();
-        let mut raw = der::wrap(0xbf2b, &der::wrap(0xa0, notification));
-        assert_eq!(raw.len(), 1364);
-        raw.extend([0x90, 0]);
-        let mut page = self.exchange(&store);
-        for (index, chunk) in raw.chunks(208).enumerate() {
-            let offset = ((index * 208) as u32).to_be_bytes();
-            let mut read = vec![0x81, 0xe2, 0x7e, 3, 8, 1, 2, 3, 4];
-            read.extend(offset);
-            if index == 0 {
-                // A reader can recover a lost first page without resending STORE DATA.
-                assert_eq!(self.exchange(&read), page);
-            } else {
-                page = self.exchange(&read);
-            }
-            let mut expected = b"VST1\x01\x02\x03\x04".to_vec();
-            expected.extend((raw.len() as u32).to_be_bytes());
-            expected.extend(offset);
-            expected.extend(chunk);
-            let digest = Sha256::digest([&store[..], &expected].concat());
-            expected.extend(digest);
-            expected.extend([0x90, 0]);
-            assert_eq!(page, expected);
-        }
-    }
 }
 
 #[test]
 fn modem_reads_eid_and_profile_inventory_from_the_offered_euicc() {
-    check_inventory(None, false);
-}
-
-#[test]
-fn compatibility_keeps_standard_isdr_and_pages_the_private_response() {
-    check_inventory(None, true);
+    check_inventory(None);
 }
 
 #[test]
 #[ignore = "requires the public TS.48 package in VESTA_TS48_DER"]
 fn modem_reads_preinstalled_profile_iccid() {
     let file = std::path::PathBuf::from(std::env::var_os("VESTA_TS48_DER").unwrap());
-    check_inventory(Some(&file), false);
+    check_inventory(Some(&file));
 }
 
-fn check_inventory(package: Option<&std::path::Path>, compat_enabled: bool) {
+fn check_inventory(package: Option<&std::path::Path>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vesta.redb");
     let mut config = factory();
@@ -255,23 +211,14 @@ fn check_inventory(package: Option<&std::path::Path>, compat_enabled: bool) {
                 assert!(entries.is_empty());
             }
             peer.check_long_notification(&notification);
-            if compat_enabled {
-                peer.check_paged_notification(&notification);
-            }
             stopped.store(true, Ordering::Relaxed);
             peer.indicate(0x24, &[1, 4, 0, 1, 0, 0, 0]);
             peer.withdraw();
         });
         let mut transport = Transport::attach(client, "/dev/test").unwrap();
-        run(
-            &mut transport,
-            &mut host,
-            1,
-            compat_enabled,
-            &stopped,
-            &mut 0,
-            || advertised = true,
-        )
+        run(&mut transport, &mut host, 1, None, &stopped, &mut 0, || {
+            advertised = true
+        })
         .unwrap();
     });
     assert!(advertised);
@@ -280,11 +227,18 @@ fn check_inventory(package: Option<&std::path::Path>, compat_enabled: bool) {
 #[derive(Default)]
 struct Card {
     calls: Vec<&'static str>,
+    fail_delivery: bool,
 }
 
-impl RemoteCard for Card {
+impl ReaderBackend for Card {
+    fn cold_atr(&self) -> Vec<u8> {
+        vec![0x3b, 0]
+    }
     fn isdr_selected(&self, _: u8) -> bool {
         false
+    }
+    fn failed(&self) -> bool {
+        self.fail_delivery && self.calls.contains(&"delivered")
     }
 }
 
@@ -310,6 +264,72 @@ impl ReaderCard for Card {
     fn response_abandoned(&mut self) {
         self.calls.push("abandoned");
     }
+}
+
+#[test]
+fn power_up_without_a_first_command_still_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server =
+        local::Server::listen(dir.path(), "/dev/null", 1, LocalManagement::default()).unwrap();
+    server.set_activation_timeout(Duration::from_millis(500));
+    let (client, modem) = UnixStream::pair().unwrap();
+    let mut card = Card::default();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let (mut peer, offer) = Peer::open(modem);
+            peer.accept_and_power_up(&offer);
+            peer.withdraw();
+        });
+        let mut transport = Transport::attach(client, "/dev/test").unwrap();
+        let err = run(
+            &mut transport,
+            &mut card,
+            1,
+            Some(&mut server),
+            &AtomicBool::new(false),
+            &mut 0,
+            || {},
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("activation stalled"));
+    });
+    assert_eq!(card.calls, ["power off"]);
+}
+
+#[test]
+fn storage_failure_withdraws_before_the_next_queued_apdu() {
+    let (client, modem) = UnixStream::pair().unwrap();
+    let mut card = Card {
+        fail_delivery: true,
+        ..Default::default()
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let (mut peer, offer) = Peer::open(modem);
+            peer.accept_and_power_up(&offer);
+            peer.command(&[0, 0x84, 0, 0, 8]);
+            let first = peer.response();
+            peer.reply(&first, OK);
+            let last = peer.response();
+            peer.command(&[0, 0x84, 0, 0, 4]);
+            peer.reply(&last, OK);
+            peer.withdraw();
+        });
+        let mut transport = Transport::attach(client, "/dev/test").unwrap();
+        let err = run(
+            &mut transport,
+            &mut card,
+            1,
+            None,
+            &AtomicBool::new(false),
+            &mut 0,
+            || {},
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "card storage failure");
+    });
+    assert_eq!(card.calls, ["transmit", "delivered", "power off"]);
 }
 
 #[test]
@@ -354,7 +374,7 @@ fn shutdown_delivers_the_response_acknowledged_after_stop() {
             peer.withdraw();
         });
         let mut transport = Transport::attach(client, "/dev/test").unwrap();
-        run(&mut transport, &mut card, 1, false, &stopped, &mut 0, || {}).unwrap();
+        run(&mut transport, &mut card, 1, None, &stopped, &mut 0, || {}).unwrap();
     });
     assert_eq!(card.calls, ["transmit", "delivered", "power off"]);
 }
@@ -380,7 +400,7 @@ fn reconnect_drops_unacknowledged_and_queued_commands_and_ignores_stale_replies(
             &mut transport,
             &mut card,
             1,
-            false,
+            None,
             &stopped,
             &mut transaction,
             || {},
@@ -413,7 +433,7 @@ fn reconnect_drops_unacknowledged_and_queued_commands_and_ignores_stale_replies(
             &mut transport,
             &mut card,
             1,
-            false,
+            None,
             &stopped,
             &mut transaction,
             || {},
@@ -423,119 +443,246 @@ fn reconnect_drops_unacknowledged_and_queued_commands_and_ignores_stale_replies(
     assert_eq!(card.calls[3..], ["transmit", "delivered", "power off"]);
 }
 
-const READ_FIRST: &[u8] = &[0x81, 0xe2, 0x7e, 3, 8, 1, 2, 3, 4, 0, 0, 0, 0];
+// Keep this client independent of the implementation to exercise framing and
+// partial requests from an independent client.
+struct LocalClient(UnixStream);
 
-fn open_private_channel(send: &mut impl FnMut(&[u8]) -> Vec<u8>) {
-    assert_eq!(send(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
-    assert_eq!(
-        send(b"\x01\xa4\x04\x0c\x10\xf0VESTA-ISDR-QMI\x01"),
-        [0x90, 0]
-    );
-    assert_eq!(
-        send(b"\x81\xe2\x7e\x00\x08VST1\x01\x02\x03\x04"),
-        b"VST1\x03\x20\x00\x90\x00"
-    );
+impl LocalClient {
+    fn send(&mut self, op: u8, body: &[u8]) {
+        self.0
+            .write_all(&((body.len() + 2) as u32).to_be_bytes())
+            .unwrap();
+        self.0.write_all(&[1, op]).unwrap();
+        self.0.write_all(body).unwrap();
+    }
+
+    fn receive(&mut self, status: u8) -> Vec<u8> {
+        let mut prefix = [0; 4];
+        self.0.read_exact(&mut prefix).unwrap();
+        let mut reply = vec![0; u32::from_be_bytes(prefix) as usize];
+        self.0.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply[..2], &[1, status]);
+        reply.split_off(2)
+    }
+
+    fn request(&mut self, op: u8, body: &[u8]) -> Vec<u8> {
+        self.send(op, body);
+        self.receive(0)
+    }
 }
 
 #[test]
-#[ignore = "requires the generated VESTA-TERMINATION UPP"]
-fn only_successful_card_termination_invalidates_private_reads() {
-    let lab = std::path::PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("vesta.redb");
+fn local_reads_share_the_live_card_and_switch_only_after_withdrawal() {
+    for handoff in [
+        Handoff::Rejected,
+        Handoff::Contended,
+        Handoff::Disconnected,
+        Handoff::Accepted,
+    ] {
+        local_handoff(handoff);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Handoff {
+    Rejected,
+    Contended,
+    Disconnected,
+    Accepted,
+}
+
+pub(super) fn create_operational_card(path: &std::path::Path) -> [u8; 10] {
     let mut config = factory();
-    config
-        .factory_test_profiles
-        .push(lab.join("smdpp-data/upp/VESTA-TERMINATION.der"));
-    vesta_host::create_card(&path, &config).unwrap();
-    {
-        let mut card = vesta_host::Card::open(&path, Default::default()).unwrap();
-        let mut session = card.power_on(vesta_host::Protocol::T1).unwrap();
-        let select = [&[0, 0xa4, 4, 12, 16][..], &vesta_card::ISDR].concat();
-        assert_eq!(session.transmit(&select).unwrap().status_word(), 0x9000);
-        let mut enable = parse_hex_octets("80e291001abf3117a0124f10").unwrap();
-        enable.extend(vesta_card::FIRST_ISDP_AID);
-        enable.extend([0x81, 1, 0, 0]);
-        assert_eq!(
-            session.transmit(&enable).unwrap().as_bytes(),
-            [0xbf, 0x31, 3, 0x80, 1, 0, 0x90, 0]
+    let profile = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../vesta-testkit/fixtures/rsp/sgp23-operational1.der");
+    let target = vesta_profile::swap_iccid_nibbles(
+        profile_iccid(&std::fs::read(&profile).unwrap()).unwrap(),
+    );
+    config.factory_test_profiles.push(profile);
+    vesta_host::create_card(path, &config).unwrap();
+    target
+}
+
+fn local_handoff(handoff: Handoff) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("card.redb");
+    let target = create_operational_card(&path);
+    let notification = der::wrap(0x30, &vec![0xab; 4646]);
+    seed_notification(&path, 16, &[0xbf, 0x2f, 0], &notification).unwrap();
+    let expected = der::wrap(0xbf2b, &der::wrap(0xa0, &notification));
+    assert_eq!(expected.len(), 4659);
+    let mut card = open_reader(&path);
+    let mut server =
+        local::Server::listen(dir.path(), "/dev/null", 1, LocalManagement::default()).unwrap();
+    let mut client = LocalClient(UnixStream::connect(server.path()).unwrap());
+    client
+        .0
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let (remote, modem) = UnixStream::pair().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let (mut peer, offer) = Peer::open(modem);
+            peer.accept_and_power_up(&offer);
+            assert_eq!(&client.request(1, &[])[..2], &[1, 0]);
+            assert_eq!(peer.exchange(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+            let select = [&[1, 0xa4, 4, 12, 16][..], &vesta_card::ISDR].concat();
+            assert_eq!(peer.exchange(&select), [0x69, 0x85]);
+            let partial = [&[1, 0xa4, 4, 0, 12][..], &vesta_card::ISDR[..12]].concat();
+            assert_eq!(peer.exchange(&partial), [0x69, 0x85]);
+            assert_eq!(
+                peer.exchange(&[0x80, 0xaa, 0, 0, 5, 0xa9, 3, 0x83, 1, 0]),
+                [0x90, 0]
+            );
+            let description = client.request(1, &[]);
+            assert_eq!(&description[..2], &[1, 1]);
+            // A card without signing credentials still supports inventory and switching.
+            assert_eq!(client.request(5, &[]), [0]);
+            assert_eq!(&description[26..42], &factory().eid.into_bytes());
+            assert_eq!(&description[42..52], &[0xff; 10]);
+            assert_eq!(&description[52..], b"/dev/null");
+            let token = &description[2..18];
+            client.send(2, &[0; 16]);
+            client.receive(2);
+            client.request(2, token);
+            // A QMI ACK delivers just one TPDU. No local card access is
+            // allowed until the modem has collected the MF file control data.
+            peer.command(&[0, 0xa4, 0, 4, 2, 0x3f, 0]);
+            let select = peer.response();
+            let sw = &wire::field(&select[13..], 0x11).unwrap()[2..];
+            assert_eq!(sw[0], 0x61);
+            client.send(1, &[]);
+            client.receive(3);
+            peer.reply(&select, OK);
+            client.send(5, &[]);
+            client.receive(3);
+            client.send(3, &parse_hex_octets("81e2910006bf3e035c015a00").unwrap());
+            client.receive(3);
+            client.request(4, &[]);
+            client.send(2, token);
+            client.receive(3);
+            let fcp = peer.exchange(&[0, 0xc0, 0, 0, sw[1]]);
+            let data = fcp.strip_suffix(&[0x90, 0]).unwrap();
+            assert_eq!(data.len(), usize::from(sw[1]));
+            assert!(!der::single(data, 0x62).unwrap().is_empty());
+            client.request(2, token);
+            client.send(3, &parse_hex_octets("81e2910003bf2e0000").unwrap());
+            client.receive(4);
+            let mut response = client.request(
+                3,
+                &parse_hex_octets("81e2910008bf2b05a00380010100").unwrap(),
+            );
+            for (index, chunk) in expected.chunks(256).enumerate() {
+                let (data, status) = response.split_at(response.len() - 2);
+                assert_eq!(data, chunk);
+                let remaining = expected.len() - 256 * index - chunk.len();
+                if remaining == 0 {
+                    assert_eq!(status, [0x90, 0]);
+                    break;
+                }
+                assert_eq!(status, [0x61, remaining.min(256) as u8]);
+                if index == 0 {
+                    assert_eq!(peer.exchange(&[0, 0x70, 0x80, 1, 0]), [0x90, 0]);
+                }
+                response = client.request(3, &[0x81, 0xc0, 0, 0, status[1]]);
+            }
+            let remove = parse_hex_octets("81e2910006bf300380010100").unwrap();
+            assert_eq!(
+                client.request(3, &remove),
+                [0xbf, 0x30, 3, 0x80, 1, 0, 0x90, 0]
+            );
+            assert_eq!(
+                client.request(3, &remove),
+                [0xbf, 0x30, 3, 0x80, 1, 1, 0x90, 0]
+            );
+            peer.indicate(0x27, &[1, 4, 0, 1, 0, 0, 0]);
+            let reset = peer.request();
+            peer.reply(&reset, OK);
+            client.send(3, &[0x81, 0xc0, 0, 0, 0]);
+            client.receive(2);
+            client.request(4, &[]);
+            assert_eq!(peer.exchange(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+            let fresh = client.request(1, &[]);
+            assert_ne!(&fresh[2..18], token);
+            client.request(2, &fresh[2..18]);
+            let mut command = parse_hex_octets("81e2910014bf3111a00c5a0a").unwrap();
+            command.extend(target);
+            command.extend([0x81, 1, 0, 0]);
+            client.send(3, &command);
+            match handoff {
+                Handoff::Accepted => {
+                    peer.withdraw();
+                    assert_eq!(client.receive(0), [0xbf, 0x31, 3, 0x80, 1, 0, 0x90, 0]);
+                }
+                Handoff::Rejected => {
+                    let withdraw = peer.request();
+                    peer.reply(&withdraw, &[2, 4, 0, 1, 0, 3, 0]);
+                    client.receive(3);
+                }
+                Handoff::Contended => {
+                    let _withdraw = peer.request();
+                    peer.command(&[0, 0x70, 0, 0, 1]);
+                    client.receive(3);
+                }
+                Handoff::Disconnected => {
+                    let withdraw = peer.request();
+                    drop(client);
+                    peer.reply(&withdraw, OK);
+                    let release = peer.request();
+                    assert_eq!(&release[8..10], &[0x23, 0]);
+                }
+            }
+        });
+        let mut transport = Transport::attach(remote, "/dev/test").unwrap();
+        let result = run(
+            &mut transport,
+            &mut card,
+            1,
+            Some(&mut server),
+            &AtomicBool::new(false),
+            &mut 0,
+            || {},
         );
-    }
-    let mut host = open_reader(&path);
-    assert_eq!(host.power_on(), vesta_card::ATR);
-    host.set_protocol(vesta_ccid::Protocol::T0);
-    let mut compat = compat::Compat::default();
-    let mut send = |cmd: &[u8]| compat.transmit(&mut host, cmd).0;
-    open_private_channel(&mut send);
-    let get_eid = parse_hex_octets("81e2910006bf3e035c015a").unwrap();
-    let cached = send(&get_eid);
-    assert!(cached.starts_with(b"VST1"));
-    let terminate = [0, 0xfe, 0, 0];
-    assert_eq!(send(&terminate), [0x69, 0x82]);
-    assert_eq!(send(READ_FIRST), cached);
+        drop(transport);
+        server.invalidate().unwrap();
+        if matches!(handoff, Handoff::Accepted | Handoff::Disconnected) {
+            let change = result.unwrap().unwrap();
+            server.complete_handoff(change, &mut card, &AtomicBool::new(false));
+        } else {
+            assert!(result.is_err());
+        }
+    });
+    drop(card);
+    let mut reader = open_reader(&path);
+    reader.power_on();
+    reader.set_protocol(vesta_ccid::Protocol::T0);
     assert_eq!(
-        send(&parse_hex_octets("0020000a083535353535353535").unwrap()),
-        [0x90, 0]
+        local::inspect_active(&mut reader),
+        (handoff == Handoff::Accepted).then_some(target)
     );
-    assert_eq!(send(&terminate), [0x90, 0]);
-    assert_eq!(send(READ_FIRST), [0x69, 0]);
+    reader.power_off();
 }
 
+#[cfg(feature = "rsp-v3")]
 #[test]
-fn refresh_that_closes_isdr_invalidates_private_reads() {
-    check_refresh(true);
-    check_refresh(false);
-}
-
-fn check_refresh(performed: bool) {
+fn multi_port_local_management_is_rejected_before_opening_the_modem() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("vesta.redb");
+    let path = dir.path().join("mep.redb");
     let mut config = factory();
-    config.factory_test_profiles.push(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../vesta-testkit/fixtures/rsp/sgp23-operational1.der"),
-    );
+    config.ports = Some(vesta_host::MepPorts {
+        mode: vesta_host::MepMode::B,
+        total: 2,
+    });
     vesta_host::create_card(&path, &config).unwrap();
-    let mut host = open_reader(&path);
-    assert_eq!(host.power_on(), vesta_card::ATR);
-    host.set_protocol(vesta_ccid::Protocol::T0);
-    let mut compat = compat::Compat::default();
-    let mut send = |cmd: &[u8]| compat.transmit(&mut host, cmd).0;
-    let mut profile = vec![0x80, 0x10, 0, 0, 34];
-    profile.extend([0; 34]);
-    profile[7] = 0x80;
-    profile[38] = 0x20; // REFRESH with eUICC Profile State Change
-    assert_eq!(send(&profile), [0x90, 0]);
-    open_private_channel(&mut send);
-
-    let mut enable = parse_hex_octets("81e291001abf3117a0124f10").unwrap();
-    enable.extend(vesta_card::FIRST_ISDP_AID);
-    enable.extend([0x81, 1, 0xff]);
-    let result = send(&enable);
-    assert_eq!(&result[16..24], &[0xbf, 0x31, 3, 0x80, 1, 0, 0x91, 11]);
-    assert_eq!(send(&[0x80, 0x12, 0, 0, 11])[6], 9);
-    let before_refresh = send(READ_FIRST);
-    assert_eq!(&before_refresh[16..24], &result[16..24]);
-    let mut response = parse_hex_octets("801400000c810301010982028281830100").unwrap();
-    if !performed {
-        *response.last_mut().unwrap() = 0x30;
-    }
-    assert_eq!(send(&response), [0x90, 0]);
-    if performed {
-        assert_eq!(send(READ_FIRST), [0x68, 0x81]);
-        assert_eq!(send(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
-        assert!(!send(READ_FIRST).starts_with(b"VST1"));
-    } else {
-        assert_eq!(send(READ_FIRST), before_refresh);
-    }
-    // Select the standard ISD-R on the same channel and read the state before another reset.
-    let select = [&[1, 0xa4, 4, 12, 16][..], &vesta_card::ISDR].concat();
-    assert_eq!(send(&select), [0x90, 0]);
-    assert_eq!(
-        send(&parse_hex_octets("81e2910007bf2d045c029f70").unwrap()),
-        [0x61, 11]
-    );
-    let mut expected = parse_hex_octets("bf2d08a006e3049f7001009000").unwrap();
-    expected[10] = u8::from(performed);
-    assert_eq!(send(&[1, 0xc0, 0, 0, 11]), expected);
+    let card = vesta_host::Card::open(&path, Default::default()).unwrap();
+    let err = serve(
+        vesta_host::cli_support::into_reader(card),
+        "/dev/nonexistent",
+        1,
+        Some(LocalManagement::default()),
+        TransportMode::Proxy,
+        &AtomicBool::new(true),
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "local ES10 requires a single-port card");
 }

@@ -88,6 +88,7 @@ impl std::fmt::Display for TransportMode {
 pub(super) struct Transport {
     endpoint: Endpoint,
     input: Vec<u8>,
+    partial_deadline: Option<Instant>,
     cid: Option<u8>,
 }
 
@@ -148,6 +149,7 @@ impl Transport {
         let mut transport = Self {
             endpoint,
             input: Vec::new(),
+            partial_deadline: None,
             cid: None,
         };
         match transport.endpoint {
@@ -219,10 +221,26 @@ impl Transport {
     fn read_frame(&mut self, deadline: Instant) -> io::Result<Option<Frame>> {
         loop {
             if let Some(frame) = take_frame(&mut self.input)? {
+                self.partial_deadline = None;
                 return Ok(Some(frame));
             }
+            // An idle stream is healthy. A partial QMUX frame blocks local
+            // management, so bound its lifetime across successive poll calls.
+            let until = if self.input.is_empty() {
+                deadline
+            } else {
+                let now = Instant::now();
+                let expires = *self.partial_deadline.get_or_insert(now + CONTROL_TIMEOUT);
+                if now >= expires {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "incomplete QMUX frame",
+                    ));
+                }
+                deadline.min(expires)
+            };
             let mut bytes = [0; 4096];
-            match self.endpoint.read_until(&mut bytes, deadline) {
+            match self.endpoint.read_until(&mut bytes, until) {
                 Ok(0) => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -234,6 +252,14 @@ impl Transport {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    pub(super) fn fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.endpoint.fd()
+    }
+
+    pub(super) fn buffered(&self) -> bool {
+        !self.input.is_empty()
     }
 
     fn client_id(&self) -> io::Result<u8> {
@@ -310,11 +336,40 @@ mod tests {
     }
 
     #[test]
+    fn only_incomplete_frames_expire_across_polls() {
+        let (socket, mut proxy) = UnixStream::pair().unwrap();
+        let mut transport = Transport {
+            endpoint: Endpoint::Proxy(socket),
+            input: Vec::new(),
+            partial_deadline: None,
+            cid: Some(7),
+        };
+        assert!(transport.receive(Instant::now()).unwrap().is_none());
+        assert!(transport.partial_deadline.is_none());
+        transport.input.extend(&INDICATION[..2]);
+        assert!(transport.receive(Instant::now()).unwrap().is_none());
+        let expires = transport.partial_deadline.unwrap();
+        transport.input.push(INDICATION[2]);
+        assert!(transport.receive(Instant::now()).unwrap().is_none());
+        assert_eq!(transport.partial_deadline, Some(expires));
+        proxy.write_all(&INDICATION[3..]).unwrap();
+        assert!(transport.receive(expires).unwrap().is_some());
+        assert!(transport.partial_deadline.is_none());
+        transport.input.push(1);
+        transport.partial_deadline = Some(Instant::now());
+        assert_eq!(
+            transport.receive(expires).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
     fn revoked_client_rejects_further_io_and_skips_release() {
         let (socket, mut proxy) = UnixStream::pair().unwrap();
         let mut transport = Transport {
             endpoint: Endpoint::Proxy(socket),
             input: Vec::new(),
+            partial_deadline: None,
             cid: Some(7),
         };
         // Ordinary CTL SYNC is broadcast to live clients and keeps their CIDs.

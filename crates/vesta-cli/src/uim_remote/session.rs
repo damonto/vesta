@@ -1,9 +1,12 @@
 //! One modem slot and one powered card. QMI acknowledgements are part of delivery.
-use super::compat::{Compat, Receipt};
+mod continuity;
+mod management;
+
 use super::wire::{self, Command, Event};
-use super::RemoteCard;
+use continuity::Continuity;
 use std::{collections::VecDeque, io};
 use vesta_ccid::Protocol;
+use vesta_host::cli_support::ReaderBackend;
 
 pub(super) struct Request {
     pub message: u16,
@@ -15,48 +18,43 @@ struct Exchange {
     command: Command,
     response: Vec<u8>,
     offset: usize,
-    receipt: Receipt,
+    receipt: bool,
 }
 
-pub(super) struct Session<'a, C: RemoteCard> {
+pub(super) struct Session<'a, C: ReaderBackend> {
     card: &'a mut C,
     slot: u32,
     powered: bool,
-    compat: Option<Compat>,
+    pub(super) local: bool,
+    continuity: Continuity,
     queue: VecDeque<(u32, Command)>,
     exchange: Option<Exchange>,
     last: Option<Exchange>,
 }
 
-impl<'a, C: RemoteCard> Session<'a, C> {
+impl<'a, C: ReaderBackend> Session<'a, C> {
     pub fn new(card: &'a mut C, slot: u32) -> Self {
         Self {
             card,
             slot,
             powered: false,
-            compat: None,
+            local: false,
+            continuity: Continuity::default(),
             queue: VecDeque::new(),
             exchange: None,
             last: None,
         }
     }
 
-    pub fn with_compat(mut self, enabled: bool) -> Self {
-        self.compat = enabled.then(Compat::default);
-        self
+    pub fn reader(&mut self) -> &mut C {
+        self.card
     }
 
     fn clear(&mut self) {
-        if let Some(compat) = &mut self.compat {
-            *compat = Compat::default();
-        }
-        if self
-            .exchange
-            .take()
-            .is_some_and(|e| e.receipt == Receipt::Pending)
-        {
+        if self.exchange.take().is_some_and(|e| e.receipt) {
             self.card.response_abandoned();
         }
+        self.continuity = Continuity::default();
         self.queue.clear();
         self.last = None;
     }
@@ -109,9 +107,6 @@ impl<'a, C: RemoteCard> Session<'a, C> {
 
     /// Called only when the preceding request has completed or been superseded.
     pub fn next(&mut self) -> io::Result<Option<Request>> {
-        if let Some(compat) = &mut self.compat {
-            compat.expire();
-        }
         if self.exchange.is_none() {
             let Some((id, command)) = self.queue.pop_front() else {
                 return Ok(None);
@@ -122,18 +117,21 @@ impl<'a, C: RemoteCard> Session<'a, C> {
                 last
             } else {
                 let mut response = Vec::new();
-                let mut receipt = Receipt::None;
+                let mut receipt = false;
                 if let (true, Command::Plain(bytes)) = (self.powered, &command) {
-                    (response, receipt) = match &mut self.compat {
-                        Some(compat) => compat.transmit(self.card, bytes),
-                        None => (self.card.transmit(bytes), Receipt::Pending),
-                    };
-                    if !(2..=65538).contains(&response.len()) {
-                        if receipt == Receipt::Pending {
-                            self.card.response_abandoned();
-                            receipt = Receipt::None;
+                    if self.local && management::conflicts(self.card, bytes) {
+                        response = vesta_card::Sw::CONDITIONS.0.to_be_bytes().to_vec();
+                    } else {
+                        let terminal = self.local.then(|| management::with_lpa(bytes)).flatten();
+                        response = self.card.transmit(terminal.as_deref().unwrap_or(bytes));
+                        receipt = (2..=65538).contains(&response.len());
+                        if self.local {
+                            self.continuity.observe(bytes, &response);
                         }
-                        response.clear();
+                        if !receipt {
+                            self.card.response_abandoned();
+                            response.clear();
+                        }
                     }
                 }
                 Exchange {
@@ -157,21 +155,30 @@ impl<'a, C: RemoteCard> Session<'a, C> {
         }))
     }
 
+    pub fn busy(&self) -> bool {
+        self.has_active_exchange()
+            || !self.queue.is_empty()
+            || self.powered && self.continuity.busy()
+    }
+
     pub fn has_active_exchange(&self) -> bool {
         self.exchange.is_some()
     }
 
-    pub fn acknowledged(&mut self) {
+    pub fn acknowledged(&mut self) -> bool {
         let mut e = self.exchange.take().expect("pending APDU");
         e.offset = (e.offset + wire::MAX_SEGMENT).min(e.response.len());
         if e.offset < e.response.len() {
             self.exchange = Some(e);
+            false
         } else {
-            if e.receipt == Receipt::Pending {
+            if e.receipt {
                 self.card.response_delivered(&e.response);
-                e.receipt = Receipt::None;
+                e.receipt = false;
             }
+            let confirmed = !e.response.is_empty();
             self.last = Some(e);
+            confirmed
         }
     }
 }
@@ -187,7 +194,7 @@ fn same_command(previous: &Command, next: &Command) -> io::Result<()> {
     }
 }
 
-impl<C: RemoteCard> Drop for Session<'_, C> {
+impl<C: ReaderBackend> Drop for Session<'_, C> {
     fn drop(&mut self) {
         self.down();
     }
@@ -203,15 +210,27 @@ mod tests {
         delivered: u32,
         abandoned: u32,
         down: u32,
+        invalid_atr: bool,
     }
-    impl RemoteCard for Card {
-        fn isdr_selected(&self, channel: u8) -> bool {
-            channel == 1
+    impl ReaderBackend for Card {
+        fn cold_atr(&self) -> Vec<u8> {
+            vec![0x3b, 0]
+        }
+        fn failed(&self) -> bool {
+            false
+        }
+        fn isdr_selected(&self, _: u8) -> bool {
+            false
         }
     }
+
     impl vesta_ccid::ReaderCard for Card {
         fn power_on(&mut self) -> Vec<u8> {
-            vec![0x3b, 0]
+            if self.invalid_atr {
+                Vec::new()
+            } else {
+                self.cold_atr()
+            }
         }
         fn power_off(&mut self) {
             self.down += 1;
@@ -239,6 +258,30 @@ mod tests {
     }
 
     #[test]
+    fn modem_rejection_is_cached_without_a_card_delivery_callback() {
+        let mut card = Card::default();
+        let mut session = Session::new(&mut card, 1);
+        session.local = true;
+        session.power_up(false).unwrap();
+        let select = [&[1, 0xa4, 4, 12, 16][..], &vesta_card::ISDR].concat();
+        for _ in 0..2 {
+            session.enqueue(1, Command::Plain(select.clone())).unwrap();
+            let request = session.next().unwrap().unwrap();
+            assert!(wire::field(&request.body, 0x11)
+                .unwrap()
+                .ends_with(&[0x69, 0x85]));
+            session.acknowledged();
+        }
+        assert_eq!((session.card.executions, session.card.delivered), (0, 0));
+        session.card.invalid_atr = true;
+        assert_eq!(
+            session.power_up(true).unwrap().body,
+            wire::event(1, Event::CardError).unwrap()
+        );
+        assert_eq!(session.card.down, 1);
+    }
+
+    #[test]
     fn acknowledgements_cover_all_segments_and_duplicates_reuse_the_response() {
         let mut card = Card::default();
         let mut session = Session::new(&mut card, 1);
@@ -263,38 +306,6 @@ mod tests {
             (card.executions, card.delivered, card.abandoned, card.down),
             (1, 1, 0, 1)
         );
-    }
-
-    #[test]
-    fn private_responses_relay_proactive_status_once_without_card_receipts() {
-        let mut card = Card::default();
-        let mut session = Session::new(&mut card, 1).with_compat(true);
-        session.power_up(false).unwrap();
-        let select = b"\x01\xa4\x04\x0c\x10\xf0VESTA-ISDR-QMI\x01";
-        let hello = b"\x81\xe2\x7e\x00\x08VST1\x01\x02\x03\x04";
-        let store = [0x81, 0xe2, 0x91, 0, 1, 1, 0];
-        let read = [0x81, 0xe2, 0x7e, 3, 8, 1, 2, 3, 4, 0, 0, 0, 208];
-        for (id, cmd, sw) in [
-            (1, &select[..], [0x90, 0]),
-            (2, hello, [0x90, 0]),
-            (3, &store, [0x91, 0x14]),
-            (4, &read, [0x90, 0]),
-        ] {
-            session.enqueue(id, Command::Plain(cmd.to_vec())).unwrap();
-            let req = session.next().unwrap().unwrap();
-            let data = wire::field(&req.body, 0x11).unwrap();
-            assert!(data.ends_with(&sw));
-            if id == 4 {
-                // The last page still contains the original status inside its digest.
-                assert_eq!(&data[data.len() - 36..data.len() - 34], &[0x91, 0x14]);
-            }
-            session.acknowledged();
-        }
-        session.enqueue(5, Command::Plain(read.to_vec())).unwrap();
-        session.next().unwrap().unwrap();
-        session.down();
-        drop(session);
-        assert_eq!((card.executions, card.delivered, card.abandoned), (3, 1, 0));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Connect the virtual reader
 
-Vesta connects your LPA to a virtual smart-card reader through USB/IP or, on Linux, [vpcd](#connect-through-vpcd), both accessed through PC/SC. Each Vesta process uses one reader connection. The USB/IP examples use bus ID `1-1` and device ID `1209:0001`.
+Vesta connects your LPA to a virtual smart-card reader through USB/IP or, on Linux, [vpcd](#connect-through-vpcd), both accessed through PC/SC. On Linux, [Remote UIM](#offer-the-card-to-a-qualcomm-modem) can also serve a modem while a local LPA manages Profiles over a Unix socket. The USB/IP examples use bus ID `1-1` and device ID `1209:0001`.
 
 ## Attach the reader
 
@@ -95,40 +95,88 @@ Initial connection failure exits with an error. After a successful connection, i
 
 ## Offer the card to a Qualcomm modem
 
-On Linux, Vesta can serve an existing card database directly over QMI UIM Remote (service 0x32). Use a modem with Remote UIM enabled in its firmware and a native QMI control port. Select the modem's active physical slot (1–3, default 1).
-
-Use `--uim-remote-transport` to choose how Vesta opens the device.
-
-- `proxy` connects only through the Linux abstract `qmi-proxy` socket. Use this when sharing a port with Sigmo. Start Sigmo first and wait for it to discover the modem. With a standalone proxy and ModemManager, start the proxy before either client.
-- `direct` opens the device and synchronizes the QMI control point. It requires read/write permission and exclusive use of the port.
-- `auto` (default) tries the proxy first and opens the device directly only if the socket has no listener. Proxy handshake and service errors propagate to the caller.
-
-Once the modem accepts the initial offer, Vesta reconnects using the same transport even if the proxy starts or stops. If the initial connection, service allocation or offer fails, Vesta exits with an error.
+On Linux, use a modem with QMI Remote UIM (service `0x32`) enabled in its
+firmware. Each Vesta process serves one Remote UIM slot on one QMI control
+port. Use the absolute path to the device and the slot number expected by
+the modem (1–3, default 1). For a first test, use a card with an enabled
+test USIM Profile.
 
 ```sh
 target/debug/vesta serve vesta.redb --uim-remote /dev/cdc-wdm0 --uim-remote-transport proxy --slot 1
 ```
 
-The message `Remote UIM available` means the modem accepted the offer. The same line identifies the selected transport (`qmi-proxy` or `direct`). When the modem connects, Vesta returns the card's current ATR and processes its T=0 commands. In Sigmo, check the active slot's card type, then open its eSIM profiles and compare the EID and ICCIDs with those of the served database. For a first test, use a card with an enabled test USIM profile. To query eUICCInfo2 or perform a download, supply the usual [download identity options](configuration.md#download-identities).
+Choose `--uim-remote-transport` according to who owns the control port.
 
-This mode uses one modem slot per process and one QMI control port. Encrypted command APDUs receive a failure response for that command and leave the session available for subsequent commands. On Ctrl-C or SIGTERM, Vesta waits for acknowledgement of the active APDU response, including its remaining segments, before withdrawing the offer. Target firmware must expose the remote ATR and route ordinary UIM logical-channel commands to the remote card for Sigmo to manage profiles. MBIM-only ports and firmware requiring a vendor-specific activation sequence are outside the tested path.
+- `proxy` connects through the Linux abstract `qmi-proxy` socket. Start the
+  proxy before Vesta when sharing the port. A standard libqmi proxy works
+  without extensions.
+- `direct` opens the device and synchronizes the QMI control point. It
+  requires read/write permission and exclusive use of the port.
+- `auto` (default) tries the proxy first. It opens the device directly only
+  if the socket has no listener. A proxy handshake or service error stops
+  startup.
+
+`Remote UIM available` identifies the selected transport and confirms that
+the modem accepted the offer. The modem then connects, obtains the ATR and
+sends T=0 commands. Check the active ICCID against the served database.
+Encrypted command APDUs fail individually and leave the session available.
+
+Firmware can support Remote UIM yet fail to route Profile management
+commands to the remote card. In that case, use the Unix socket below.
+
+### Manage Profiles over a Unix socket
+
+Add `--uim-remote-unix-socket` to let a local profile assistant (LPA)
+manage the same card while the modem uses the USIM. The option reserves
+ISD-R, the card's Profile management application, for the socket. Use a
+single-port card and an LPA that implements the
+[ES10 socket protocol](design/uim-remote-unix-socket.md#socket-protocol-v1).
+
+```sh
+target/debug/vesta serve vesta.redb --uim-remote /dev/cdc-wdm0 \
+  --uim-remote-transport proxy --slot 1 --uim-remote-unix-socket
+```
+
+The flag takes no path argument. Vesta creates `/run/vesta` with mode
+`0700` and the socket with mode `0600`. To use a different location, set
+`VESTA_SOCKET_DIR` to the same absolute, private directory for the reader
+and the LPA. Run both under the same user and give them access to the same
+device nodes. Leave the `.lock` file in place. The kernel releases its lock
+when Vesta exits.
+
+Wait for `first APDU acknowledged`, then use the LPA to read the EID and
+active ICCID. Verify both before changing the card. The modem has priority
+and a read can still return busy. Retry the read after the modem finishes.
+
+| Operation | What to expect |
+| --- | --- |
+| List Profiles or read notifications | The modem stays connected. The reader borrows a logical channel for each command. |
+| Discover or download Profiles | Supply a [download identity](configuration.md#download-identities). One connection can provision at a time. An installed Profile starts disabled. |
+| Enable, disable, delete or rename a Profile | Service pauses while the reader withdraws the card, applies the change and offers it again. Reconnect and verify the EID and Profile state. |
+
+A reset or disconnect can interrupt a download or leave a change committed
+without a reply. Check the Profile list and pending notifications before
+starting another operation. A fresh connection cannot resume a partial
+download. See [why the reader separates modem and management traffic](design/uim-remote-unix-socket.md).
 
 ### Remote UIM startup and recovery
 
-Vesta uses the standard `qmi-proxy` interface. The proxy needs no Remote UIM extensions. An accepted offer does not guarantee that the modem has finished initializing the card.
+Vesta exits if the initial connection, service allocation or offer fails.
+After the modem accepts an offer, Vesta keeps the selected transport across
+reconnects. With the Unix socket enabled, the reader allows 20 seconds for
+activation after an offer or interruption. If activation stalls, it withdraws
+the card and retries. An active card can remain idle indefinitely.
 
-On the tested QDC507, the modem kernel reported `MBN restart` during initialization of an enabled Profile. The USB device number can stay unchanged while the modem stops acknowledging APDU responses. Vesta logs the missing transaction and reconnects without replaying the APDU. A separate DMS GetMsisdn request from a modem client can also trigger a card power cycle on this firmware.
+On the tested QDC507, the modem kernel reported `MBN restart` during
+initialization of an enabled Profile. The USB device number can stay the
+same while the modem stops acknowledging responses. Vesta logs the missing
+transaction and reconnects without replaying the APDU. A DMS GetMsisdn
+request can also trigger a card power cycle on this firmware.
 
-After a restart, allow time for initialization and retry read-only queries. If USB re-enumerates, verify the control port first. Confirm the EID before managing profiles and check the card state before repeating an interrupted profile change.
+If USB re-enumerates, verify the control port and restart Vesta if the device
+node changed. A storage failure stops the reader. Resolve the storage error
+before reopening the committed database.
 
-When shutting down a shared setup, close the client's logical channels before stopping Vesta. Once Vesta withdraws the card, the modem may reject requests to close those channels.
-
-### Long responses with Sigmo
-
-Some modems truncate long responses during automatic GET RESPONSE. This can prevent Sigmo from listing profiles or retrieving a pending notification. With a version of Sigmo that supports Vesta's private APDU protocol, add `--uim-remote-compat` when starting the Remote UIM reader.
-
-```sh
-target/debug/vesta serve vesta.redb --uim-remote /dev/cdc-wdm0 --uim-remote-transport proxy --slot 1 --uim-remote-compat
-```
-
-Sigmo detects the additional application identifier (AID) and negotiates the protocol on that logical channel. Clients selecting the standard ISD-R AID keep the usual card behavior and can still encounter the modem's length limit. The option is off by default, requires `--uim-remote` and applies only to the current run. Restart without it to disable the private AID.
+Close client channels before stopping Vesta. On Ctrl-C or SIGTERM, Vesta
+waits for acknowledgement of the current APDU response, including any
+remaining segments, before withdrawing the card.
