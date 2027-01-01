@@ -1,5 +1,4 @@
 //! Offline assignment of a Profile's GSM-context USIM to its native DF.GSM.
-use super::STORE;
 use crate::der::Result;
 use crate::storage::access::credentials as credential_records;
 use crate::storage::{OptionalRecord, Store};
@@ -19,7 +18,7 @@ pub(crate) fn binding(db: &Store, iccid: &[u8; 10]) -> Result<Option<Vec<u8>>> {
         row.get(0)
     })
     .optional()
-    .map_err(|_| STORE)
+    .map_err(|e| db.card_error(e))
 }
 
 #[cfg(any(test, feature = "cli-support"))]

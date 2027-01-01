@@ -1,5 +1,5 @@
 //! TS 31.102 §7.1.2.2. A8_V is operator specific (TS 43.020 Annex F.4.4.1).
-use super::{applications, count_authentication, STORE};
+use super::{applications, count_authentication};
 use crate::der::Result;
 use crate::storage::access::credentials as credential_records;
 use crate::storage::{fields, OptionalRecord, Store};
@@ -122,7 +122,7 @@ pub(super) fn authenticate(
             |r| Ok(Zeroizing::new(r.get::<_, [u8; 16]>(0)?)),
         )
         .optional()
-        .map_err(|_| STORE)?
+        .map_err(|e| db.card_error(e))?
         .ok_or(MISSING)?;
     let (_, limit) = applications(&profile.image).map_err(|_| Sw::DATA)?;
     count_authentication(db, &iccid, limit)?;

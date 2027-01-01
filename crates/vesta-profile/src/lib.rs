@@ -10,6 +10,8 @@ use alloc::rc::{Rc as Shared, Weak};
 #[cfg(feature = "std")]
 use alloc::sync::{Arc as Shared, Weak};
 
+mod residency;
+pub use residency::{ProfileImage, ReloadProfile};
 pub mod access;
 pub mod apdu;
 mod application;
@@ -242,7 +244,7 @@ impl<const N: usize> PartialEq<[u8; N]> for FileDescriptor {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct InstalledFile {
     entry_state: tree::EntryState,
     pub fid: u16,

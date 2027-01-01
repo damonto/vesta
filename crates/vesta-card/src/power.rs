@@ -147,7 +147,7 @@ impl Card {
             port.envelope = None;
             if transport != self.transport {
                 for ch in port.channels.iter_mut().flatten() {
-                    ch.t0_empty_status = None;
+                    ch.response.clear_status();
                 }
             }
         }

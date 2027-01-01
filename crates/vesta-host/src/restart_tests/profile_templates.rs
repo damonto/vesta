@@ -694,8 +694,8 @@ fn iot_adm_is_generated_only_at_installation() {
     assert_eq!(CALLS.load(Ordering::Relaxed), 0);
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     let iccid = wire_iccid(&image);
-    let profile = |image| vesta_card::CardProfile {
-        image,
+    let profile = |image: vesta_profile::InstalledProfile| vesta_card::CardProfile {
+        image: image.into(),
         details: Default::default(),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
         provider: Some(String::new()),

@@ -1,6 +1,8 @@
 //! SensitiveResult has one typed slot per JCRE entry, shared by nested calls.
 use super::signature::Method as SignatureMethod;
-use super::{big_number, counter, duration, MethodType, Op, PinMethod, SecurityMethod, Value};
+use super::{
+    big_number, counter, duration, MethodType, Native, Op, PinMethod, SecurityMethod, Value,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
@@ -12,45 +14,65 @@ pub(super) enum Kind {
 impl Kind {
     pub(super) fn returned_by(op: &Op) -> Option<Self> {
         Some(match op {
-            Op::Counter(_, counter::Method::Maximum) => Self::Boolean,
-            Op::Counter(
+            Op::Native(Native::Counter(_, counter::Method::Maximum)) => Self::Boolean,
+            Op::Native(Native::Counter(
                 _,
                 counter::Method::Set
                 | counter::Method::Increment
                 | counter::Method::CompareBytes
                 | counter::Method::CompareObject,
-            ) => Self::Number,
-            Op::Duration(_, duration::Method::Compare | duration::Method::CompareAmount) => {
-                Self::Number
+            )) => Self::Number,
+            Op::Native(Native::Duration(
+                _,
+                duration::Method::Compare | duration::Method::CompareAmount,
+            )) => Self::Number,
+            Op::Native(Native::Signature(
+                _,
+                SignatureMethod::Sign | SignatureMethod::SignHash,
+                _,
+            )) => Self::Number,
+            Op::Native(Native::Signature(
+                _,
+                SignatureMethod::Verify | SignatureMethod::VerifyHash,
+                _,
+            )) => Self::Boolean,
+            Op::Native(Native::Cipher(call)) if call.data_method() => Self::Number,
+            Op::Native(Native::GetShareable(_)) | Op::Native(Native::System(3 | 6 | 11)) => {
+                Self::Reference
             }
-            Op::Signature(_, SignatureMethod::Sign | SignatureMethod::SignHash, _) => Self::Number,
-            Op::Signature(_, SignatureMethod::Verify | SignatureMethod::VerifyHash, _) => {
-                Self::Boolean
-            }
-            Op::Cipher(call) if call.data_method() => Self::Number,
-            Op::GetShareable(_) | Op::Call([8, 3 | 6 | 11]) => Self::Reference,
-            Op::PinSuper(PinMethod::Check | PinMethod::GetFlag | PinMethod::Validated, _)
-            | Op::Pin(PinMethod::Check | PinMethod::GetFlag | PinMethod::Validated, _)
-            | Op::Call([6, 1 | 2 | 4] | [22, 1 | 2]) => Self::Boolean,
+            Op::Native(Native::PinSuper(
+                PinMethod::Check | PinMethod::GetFlag | PinMethod::Validated,
+                _,
+            ))
+            | Op::Native(Native::Pin(
+                PinMethod::Check | PinMethod::GetFlag | PinMethod::Validated,
+                _,
+            ))
+            | Op::Native(Native::Aid(1 | 2 | 4))
+            | Op::Native(Native::SensitiveArrays(1 | 2)) => Self::Boolean,
             Op::Equals {
                 owner: MethodType::Aid,
                 ..
             } => Self::Boolean,
-            Op::Call([16, 0..=3 | 7] | [22, 4])
-            | Op::PinSuper(PinMethod::Remaining, _)
-            | Op::Pin(PinMethod::Remaining | PinMethod::Decrement | PinMethod::Limit, _)
-            | Op::BigNumber(
+            Op::Native(Native::Util(0..=3 | 7))
+            | Op::Native(Native::SensitiveArrays(4))
+            | Op::Native(Native::PinSuper(PinMethod::Remaining, _))
+            | Op::Native(Native::Pin(
+                PinMethod::Remaining | PinMethod::Decrement | PinMethod::Limit,
+                _,
+            ))
+            | Op::Native(Native::BigNumber(
                 _,
                 big_number::Method::CompareObject | big_number::Method::CompareBytes,
-            )
-            | Op::Security(
+            ))
+            | Op::Native(Native::Security(
                 SecurityMethod::FinalChecksum
                 | SecurityMethod::FinalDigest
                 | SecurityMethod::NextRandom
                 | SecurityMethod::RandomAlgorithm,
                 _,
                 _,
-            ) => Self::Number,
+            )) => Self::Number,
             _ => return None,
         })
     }
@@ -125,8 +147,8 @@ mod tests {
     fn precomputed_signature_operations_participate_in_sensitive_results() {
         // The interpreter uses the result kind even when the algorithm raises
         // CryptoException: an abnormal return must mark the result unassigned.
-        let sign = Op::Signature(15, SignatureMethod::SignHash, 9);
-        let verify = Op::Signature(15, SignatureMethod::VerifyHash, 10);
+        let sign = Op::Native(Native::Signature(15, SignatureMethod::SignHash, 9));
+        let verify = Op::Native(Native::Signature(15, SignatureMethod::VerifyHash, 10));
         assert!(matches!(Kind::returned_by(&sign), Some(Kind::Number)));
         assert!(matches!(Kind::returned_by(&verify), Some(Kind::Boolean)));
     }

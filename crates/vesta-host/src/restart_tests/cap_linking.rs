@@ -355,7 +355,7 @@ fn database_with_dynamic_packages(name: &str, packages: &[&[u8]]) -> std::path::
     }
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.add_profile(CardProfile {
-        image,
+        image: image.into(),
         details: Default::default(),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
         provider: Some(String::new()),

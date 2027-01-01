@@ -87,7 +87,7 @@ fn check(variant: &str) {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.add_profile(CardProfile {
         details: Default::default(),
-        image: restored,
+        image: restored.into(),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
         class: 2,
         name: Some("TS.48 v7.0".into()),

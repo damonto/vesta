@@ -1,5 +1,4 @@
 //! Durable assembly of GSM Cell Broadcast pages for Toolkit and remote file management.
-use crate::backend::map_storage_error;
 use crate::storage::access::messaging as message_records;
 use crate::storage::{fields, Store};
 use vesta_card::{Result, Sw};
@@ -44,7 +43,7 @@ pub(crate) fn secured(
             // A busy receiver asks the terminal to retry the same page. Keep
             // the previous counter and multipart group until delivery succeeds.
             let domain_aid = domain.aid.to_vec();
-            return map_storage_error(db.with_savepoint(
+            return db.card_result(db.with_savepoint(
                 || {
                     let status = crate::messaging::sms_pp::accept_command(
                         db,
@@ -117,21 +116,18 @@ pub(crate) fn receive(
     let header = &page[..5];
     let (seq, total) = (page[5] >> 4, page[5] & 15);
     let key = fields![iccid, aid, header];
-    map_storage_error(db.execute(message_records::REMOVE_CAT_CB_PARTS, fields![iccid, aid]))?;
+    db.card_result(db.execute(message_records::REMOVE_CAT_CB_PARTS, fields![iccid, aid]))?;
     let pages = db.request(message_records::READ_CAT_CB_PARTS);
-    let rows = map_storage_error(pages.query(key))?;
+    let rows = db.card_result(pages.query(key))?;
     // A page number occupies four bits. Keep just the received bodies.
     let mut parts: [Option<Vec<u8>>; 15] = Default::default();
     let mut count = 0;
     for row in rows {
-        let (n, t): (u8, u8) = (
-            map_storage_error(row.get(0))?,
-            map_storage_error(row.get(1))?,
-        );
+        let (n, t): (u8, u8) = (db.card_result(row.get(0))?, db.card_result(row.get(1))?);
         if t != total || !(1..=t).contains(&n) {
             return Err(Sw::DATA);
         }
-        parts[usize::from(n - 1)] = Some(map_storage_error(row.get(2))?);
+        parts[usize::from(n - 1)] = Some(db.card_result(row.get(2))?);
         count += 1;
     }
     let payload = &page[6..];
@@ -144,7 +140,7 @@ pub(crate) fn receive(
     }
     if count + 1 < total {
         if count == 0 {
-            let groups: usize = map_storage_error(db.query_row(
+            let groups: usize = db.card_result(db.query_row(
                 message_records::COUNT_CAT_CB_PARTS,
                 fields![iccid, aid],
                 |r| r.get(0),
@@ -153,7 +149,7 @@ pub(crate) fn receive(
                 return Err(Sw(0x6a84));
             }
         }
-        map_storage_error(db.execute(
+        db.card_result(db.execute(
             message_records::INSERT_CAT_CB_PARTS,
             fields![iccid, aid, header, seq, total, payload],
         ))?;
@@ -167,7 +163,7 @@ pub(crate) fn receive(
         message.extend(part);
     }
     deliver(&message)?;
-    map_storage_error(db.execute(
+    db.card_result(db.execute(
         message_records::REMOVE_CAT_CB_PARTS_BY_HEADER_ICCID_AID,
         key,
     ))?;

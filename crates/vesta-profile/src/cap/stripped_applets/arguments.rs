@@ -1,5 +1,5 @@
 //! Infer reference types at internal call sites from linked field declarations.
-use super::{signatures::operands, *};
+use super::*;
 
 #[derive(Clone, Copy)]
 enum Source {
@@ -96,20 +96,20 @@ pub(super) fn recover(
         let mut stack = Vec::new();
         while !rest.is_empty() {
             let pc = end - rest.len();
-            let op = bytes(&mut rest, 1)?[0];
-            let args = operands(op, &mut rest)?;
+            let instruction = Instruction::read(&mut rest)?;
+            let (op, args) = (instruction.opcode, instruction.args);
             if targets.contains(&pc) {
                 stack.clear();
             }
             if initial.len() != unchanged.len() {
                 reachable |= forward.remove(&pc);
                 if reachable {
-                    signatures::branch_targets(op, args, pc, |target| {
+                    instruction.branch_targets(pc, |target| {
                         if target > pc {
                             forward.insert(target);
                         }
                     })?;
-                    reachable = !matches!(op, 0x70..=0x7a | 0x93 | 0xa8);
+                    reachable = instruction.falls_through();
                 }
             }
             invalidate_local(op, args, &mut initial);
@@ -157,7 +157,7 @@ pub(super) fn recover(
                     stack.push(Source::Unknown);
                 }
                 0x7b..=0x7d => {
-                    let cp = usize::from(u16::from_be_bytes([args[0], args[1]]));
+                    let cp = instruction.pool_index()?;
                     let ty = pool.get(cp).and_then(|entry| {
                         let &[5, 0, hi, lo] = entry else { return None };
                         let at = usize::from(u16::from_be_bytes([hi, lo]));
@@ -186,11 +186,7 @@ pub(super) fn recover(
                     } else {
                         stack.pop()
                     };
-                    let cp = match args {
-                        [lo] => usize::from(*lo),
-                        [hi, lo] => usize::from(u16::from_be_bytes([*hi, *lo])),
-                        _ => return Err(Error::Encoding),
-                    };
+                    let cp = instruction.pool_index()?;
                     if let Some(&[2, hi, lo, _]) = pool.get(cp) {
                         let class = u16::from_be_bytes([hi, lo]);
                         if hi < 0x80 {
@@ -234,7 +230,7 @@ pub(super) fn recover(
                 // nargs counts VM words. Only one-word producers are tracked.
                 0x8e => {
                     let n = usize::from(args[0]);
-                    let cp = usize::from(u16::from_be_bytes([args[1], args[2]]));
+                    let cp = instruction.pool_index()?;
                     if let Some(&[1, hi, lo, 0]) = pool.get(cp) {
                         let parameters = if Some(hi) == imports.toolkit {
                             crate::jcvm::handler::interface_arguments(hi, lo, args[3]).ok()
@@ -263,8 +259,8 @@ pub(super) fn recover(
                     stack.clear();
                 }
                 0x8b..=0x8d => {
-                    let cp = u16::from_be_bytes([args[0], args[1]]);
-                    if let Some(&[6, p, 16, token]) = pool.get(usize::from(cp)) {
+                    let cp = instruction.pool_index()?;
+                    if let Some(&[6, p, 16, token]) = pool.get(cp) {
                         if p == imports.framework && op == 0x8d {
                             if let Some((_, params)) =
                                 framework_api::util_descriptor(token).and_then(|d| d.split_last())
@@ -280,7 +276,7 @@ pub(super) fn recover(
                             }
                         }
                     }
-                    let target = match pool.get(usize::from(cp)) {
+                    let target = match pool.get(cp) {
                         Some(&[6, 0, hi, lo]) if op != 0x8b => {
                             let address = usize::from(u16::from_be_bytes([hi, lo]));
                             starts.binary_search_by_key(&address, |m| m.0).ok()

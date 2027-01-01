@@ -1,30 +1,28 @@
 //! Read the installed directory, validating each UPP before applying its durable changes.
+mod image;
 use super::{applets, files, layout, packages::StoredPackage, records::Record, registry, schema};
 use crate::rsp;
 use crate::storage::access::profiles as profile_records;
 use crate::storage::access::registry as registry_records;
 use crate::storage::fields;
 use crate::storage::{OptionalRecord, Store};
-use crate::{
-    aka, ara, enterprise,
-    runtime::{platform_entropy, wire_iccid},
-    Error,
-};
+use crate::{aka, ara, enterprise, runtime::wire_iccid, Error};
 use vesta_card::{ApduTransport, Card, CardProfile, ProfilePolicyRules};
 
 pub(crate) fn load(db: &Store, card: &mut Card) -> Result<(), Error> {
     let mut profiles = db.matching(&layout::PROFILES, &[])?;
     profiles.sort_by(|left, right| left["rowid"].cmp(&right["rowid"]));
     let allocations = registry::key_allocations(db)?;
+    let mut pool = image::PackagePool::default();
     for record in profiles {
         let iccid = record.get("iccid")?;
         let key_bytes = allocations.get(&iccid).copied().unwrap_or(0).try_into()?;
-        let profile = read_profile(db, card, &record, iccid, key_bytes)?;
+        let (profile, reload) = read_profile(db, card, &record, iccid, key_bytes, &mut pool)?;
         let pins: zeroize::Zeroizing<Vec<u8>> = zeroize::Zeroizing::new(
             db.request(profile_records::PIN_STATE_STATE)
                 .query_one([iccid], |row| row.get(0))?,
         );
-        card.add_profile_with_pin_state(profile, &pins)
+        card.restore_profile(profile, &pins, reload)
             .map_err(|_| "inconsistent profile directory")?;
     }
     Ok(())
@@ -36,7 +34,8 @@ fn read_profile(
     record: &Record,
     iccid: [u8; 10],
     key_bytes: usize,
-) -> Result<CardProfile, Error> {
+    pool: &mut image::PackagePool,
+) -> Result<(CardProfile, Option<vesta_profile::ReloadProfile>), Error> {
     let package_size = record.get("package_length")?;
     let mut upp = StoredPackage::open(db, iccid, package_size)?;
     let transport = db
@@ -50,15 +49,14 @@ fn read_profile(
         })
         .optional()?
         .unwrap_or_default();
-    let mut image = vesta_profile::relink_profile_stream(
-        &mut upp,
-        vesta_profile::AppletSession {
-            clock: card.clock(),
-            ..transport.into()
-        },
-        platform_entropy,
-    )
-    .map_err(|e| format!("invalid stored profile: {e:?}"))?;
+    let port: Option<u8> = record.get("esim_port")?;
+    let clock = card.clock();
+    let mut package = port.is_none().then(|| pool.capture(&mut upp)).transpose()?;
+    let source: &mut dyn vesta_profile::ProfileSource = match &mut package {
+        Some(package) => package,
+        None => &mut upp,
+    };
+    let image = image::link(source, transport, clock)?;
     let class = record.get("class")?;
     aka::validate_profile(&image, class)
         .map_err(|reason| format!("invalid stored AKA parameters ({reason:?})"))?;
@@ -85,22 +83,27 @@ fn read_profile(
     } else if policy.mask() != 0 {
         return Err("stored policy has no profile owner".into());
     }
-    files::restore_layout(db, &iccid, &mut image)?;
-    image
-        .defer_ara_memory_restore()
-        .map_err(|_| "invalid stored ARA-M grant")?;
-    let records = registry::load(db, &iccid)?;
-    image = applets::restore(db, &iccid, transport, image, &records)?;
-    files::restore_contents(db, &iccid, &mut image)?;
-    let allocations = db.request(registry_records::READ_DOMAIN_KEY_ALLOCATIONS);
-    let allocation_rows = allocations.query([iccid.as_slice()])?;
-    for row in allocation_rows {
-        let aid: Vec<u8> = row.get(0)?;
-        image
-            .restore_domain_key_allocation(&aid, row.get(1)?)
-            .map_err(|_| "invalid persisted security domain key allocation")?;
-    }
-    image.clear_modified();
+    let ara = ara::load(db, &iccid)?;
+    let overlays = image::Overlays::read(db, &iccid, ara.as_ref())?;
+    let journal = registry::load(db, &iccid)?;
+    let journal_bytes = journal.iter().map(Vec::len).sum::<usize>();
+    let (image, reload) = if let Some(package) = package {
+        let dormant = image::DormantImage {
+            package,
+            transport,
+            clock,
+            overlays,
+            journal,
+            snapshots: applets::Snapshots::read(db, &iccid)?,
+        };
+        let (image, reload) = dormant.validate(image)?;
+        (image, Some(reload))
+    } else {
+        let image = overlays.apply(image, |image| {
+            applets::restore(db, &iccid, transport, image, &journal)
+        })?;
+        (image, None)
+    };
     let (icon_type, icon) = db
         .request(profile_records::READ_PROFILE_ICONS)
         .query_row([iccid.as_slice()], |r| Ok((Some(r.get(0)?), r.get(1)?)))
@@ -169,16 +172,6 @@ fn read_profile(
         .collect::<crate::storage::Result<Vec<_>>>()?;
     let application_history = vesta_card::ApplicationHistory::restore(&image, history)
         .map_err(|_| "invalid stored application selection history")?;
-    let port: Option<u8> = record.get("esim_port")?;
-    let ara = ara::load(db, &iccid)?;
-    if image.ara.take().is_some() && !ara.as_ref().is_some_and(|rules| rules.has_master()) {
-        return Err("missing stored ARA-M policy".into());
-    }
-    if let Some(rules) = &ara {
-        image
-            .set_ara_master_size(rules.master().len())
-            .map_err(|_| "stored ARA-M exceeds its instance quota")?;
-    }
     let ara_client_registry = ara::load_registry(db, &iccid, ara.as_ref(), &image)?;
     let android_carrier_rules: Option<Vec<u8>> = db
         .request(profile_records::PROFILE_ANDROID_CARRIER_RULES_RECORDS)
@@ -192,64 +185,60 @@ fn read_profile(
     if vesta_card::isdp_aid_slot(&isdp_aid).is_none() {
         return Err("invalid stored ISD-P AID".into());
     }
-    Ok(CardProfile {
-        details: vesta_card::ProfileDetails {
-            esim_port: port.unwrap_or(0),
-            ara,
-            ara_client_registry,
-            preloaded_test: db.query_one(
-                profile_records::HAS_FACTORY_TEST_PROFILES,
-                [iccid],
-                |row| row.get(0),
-            )?,
-            policy,
-            owner,
-            application_history,
-            rpm_configuration,
-            device_change,
-            lpr,
-            enterprise,
-            enterprise_modified: false,
-            operator_metadata_modified: false,
-            vendor_services,
-            android_carrier_rules,
-            dp_proprietary_data,
-            hri_server_address,
-            service_description,
-            size: (package_size
-                + metadata_bytes
-                + client_storage
-                + key_bytes
-                + image.file_tree().file_growth() as usize
-                + image.profile_memory_charge().nonvolatile as usize
-                + records.iter().map(Vec::len).sum::<usize>())
-            .try_into()?,
-            icon_type,
-            icon,
-            empty_notification_configuration: db
-                .request(profile_records::HAS_PROFILE_EMPTY_NOTIFICATION_CONFIG)
-                .query_row([iccid.as_slice()], |row| row.get(0))?,
-            subscriptions,
+    Ok((
+        CardProfile {
+            details: vesta_card::ProfileDetails {
+                esim_port: port.unwrap_or(0),
+                ara,
+                ara_client_registry,
+                preloaded_test: db.query_one(
+                    profile_records::HAS_FACTORY_TEST_PROFILES,
+                    [iccid],
+                    |row| row.get(0),
+                )?,
+                policy,
+                owner,
+                application_history,
+                rpm_configuration,
+                device_change,
+                lpr,
+                enterprise,
+                enterprise_modified: false,
+                operator_metadata_modified: false,
+                vendor_services,
+                android_carrier_rules,
+                dp_proprietary_data,
+                hri_server_address,
+                service_description,
+                size: (package_size
+                    + metadata_bytes
+                    + client_storage
+                    + key_bytes
+                    + image.file_tree().file_growth() as usize
+                    + image.profile_memory_charge().nonvolatile as usize
+                    + journal_bytes)
+                    .try_into()?,
+                icon_type,
+                icon,
+                empty_notification_configuration: db
+                    .request(profile_records::HAS_PROFILE_EMPTY_NOTIFICATION_CONFIG)
+                    .query_row([iccid.as_slice()], |row| row.get(0))?,
+                subscriptions,
+            },
+            image: image.into(),
+            isdp_aid,
+            provider: record.get("provider")?,
+            name: record.get("name")?,
+            class,
+            nickname: record.get("nickname")?,
+            enabled: port.is_some(),
         },
-        image,
-        isdp_aid,
-        provider: record.get("provider")?,
-        name: record.get("name")?,
-        class,
-        nickname: record.get("nickname")?,
-        enabled: port.is_some(),
-    })
+        reload,
+    ))
 }
 
-pub(super) fn save(db: &Store, p: &CardProfile) -> Result<(), Error> {
+fn save_profile(db: &Store, p: &CardProfile) -> Result<(), Error> {
     let iccid = p.wire_iccid();
-    for (aid, allocated) in p.image.changed_domain_key_allocations() {
-        schema::execute_one(
-            db,
-            registry_records::SAVE_DOMAIN_KEY_ALLOCATIONS,
-            fields![iccid, aid, allocated],
-        )?;
-    }
     ara::save_registry(
         db,
         &iccid,
@@ -269,7 +258,6 @@ pub(super) fn save(db: &Store, p: &CardProfile) -> Result<(), Error> {
             )?;
         }
     }
-    registry::save(db, p)?;
     if let Some(history) = p.details.application_history.modified() {
         db.execute(
             profile_records::REMOVE_APPLICATION_HISTORY,
@@ -282,8 +270,18 @@ pub(super) fn save(db: &Store, p: &CardProfile) -> Result<(), Error> {
                 .and_then(schema::expect_one)?;
         }
     }
-    applets::save_applet_fields(db, &iccid, &p.image)?;
-    files::save(db, p)?;
+    if let Some(image) = p.image.resident() {
+        for (aid, allocated) in image.changed_domain_key_allocations() {
+            schema::execute_one(
+                db,
+                registry_records::SAVE_DOMAIN_KEY_ALLOCATIONS,
+                fields![iccid, aid, allocated],
+            )?;
+        }
+        registry::save(db, p)?;
+        applets::save_applet_fields(db, &iccid, image)?;
+        files::save(db, p)?;
+    }
     let port = p.assigned_port();
     let fields = fields![p.nickname, port, iccid.as_slice()];
     let unchanged: bool = db
@@ -295,10 +293,11 @@ pub(super) fn save(db: &Store, p: &CardProfile) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn save_pins(db: &Store, card: &Card) -> Result<(), Error> {
+pub(super) fn save(db: &Store, card: &Card) -> Result<(), Error> {
     let matches_pin = db.request(profile_records::HAS_PIN_STATE);
     let save_pin = db.request(profile_records::SAVE_PIN_STATE);
     for profile in card.touched_profiles() {
+        save_profile(db, profile)?;
         let iccid = profile.wire_iccid();
         let bytes = card.pin_state(iccid).ok_or("missing Profile PIN state")?;
         let state = zeroize::Zeroizing::new(bytes);

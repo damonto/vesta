@@ -421,7 +421,7 @@ mod tests {
         upp.extend(end);
         let mut card = Card::new(vesta_card::Eid::EXAMPLE);
         card.add_profile(CardProfile {
-            image: vesta_profile::install(&upp).unwrap(),
+            image: vesta_profile::install(&upp).unwrap().into(),
             details: ProfileDetails {
                 ara: Some(vesta_card::AraRules::parse(&[], [0; 8]).unwrap()),
                 ..ProfileDetails::default()

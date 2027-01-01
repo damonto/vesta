@@ -43,8 +43,7 @@ pub(super) fn infer_signature(
         if code.is_empty() {
             return Err(Error::Unsupported);
         }
-        let opcode = bytes(&mut code, 1)?[0];
-        operands(opcode, &mut code)?;
+        let opcode = Instruction::read(&mut code)?.opcode;
         match opcode {
             0x77 => break Some(MethodType::Object),
             0x78 => break Some(MethodType::Short),
@@ -94,8 +93,7 @@ fn call_suffix(
         previous_call = call;
         let mut suffix = Vec::new();
         while !code.is_empty() {
-            let op = bytes(&mut code, 1)?[0];
-            operands(op, &mut code)?;
+            let op = Instruction::read(&mut code)?.opcode;
             let ty = match op {
                 0x01 | 0x15 | 0x18..=0x1b | 0xad => Some(MethodType::Object),
                 0x02..=0x08 | 0x10..=0x11 | 0x16 | 0x1c..=0x1f => Some(MethodType::Short),
@@ -167,19 +165,14 @@ fn arguments(
         };
         while remaining != 0 && seen.insert(pc) {
             let mut rest = code.get(pc..).ok_or(Error::Encoding)?;
-            let opcode = bytes(&mut rest, 1)?[0];
-            let args = operands(opcode, &mut rest)?;
+            let instruction = Instruction::read(&mut rest)?;
+            let (opcode, args) = (instruction.opcode, instruction.args);
             let start = pc;
             pc = code.len() - rest.len();
 
-            // A conditional branch constrains the incoming frame on both
-            // successors. Goto and switch have no fall-through.
-            if matches!(opcode, 0x60..=0x71 | 0x73..=0x76 | 0x98..=0xa8) {
-                branch_targets(opcode, args, start, |target| edges.push(target))?;
-                if matches!(opcode, 0x70..=0x71 | 0x73..=0x76 | 0xa8) {
-                    break;
-                }
-                continue;
+            instruction.branch_targets(start, |target| edges.push(target))?;
+            if !instruction.falls_through() {
+                break;
             }
 
             let (index, ty) = match opcode {
@@ -206,7 +199,6 @@ fn arguments(
                     }
                     continue;
                 }
-                0x72 | 0x77..=0x7a | 0x93 => break,
                 _ => continue,
             };
             if index >= count || (index == 0 && receiver.is_some() && ty == MethodType::Object) {
@@ -231,41 +223,6 @@ fn arguments(
             (start == index).then_some(ty)
         })
         .collect())
-}
-
-// All displacements are relative to the opcode, including each switch case.
-pub(super) fn branch_targets(
-    opcode: u8,
-    args: &[u8],
-    start: usize,
-    mut edge: impl FnMut(usize),
-) -> Result<()> {
-    if !matches!(opcode, 0x60..=0x71 | 0x73..=0x76 | 0x98..=0xa8) {
-        return Ok(());
-    }
-    let delta = if opcode <= 0x70 {
-        isize::from(args[0] as i8)
-    } else {
-        isize::from(i16::from_be_bytes([args[0], args[1]]))
-    };
-    if matches!(opcode, 0x73..=0x76) {
-        let (header, width) = match opcode {
-            0x73 => (6, 2),
-            0x74 => (10, 2),
-            0x75 => (4, 4),
-            _ => (4, 6),
-        };
-        for entry in args[header..].chunks_exact(width) {
-            let target = i16::from_be_bytes([entry[width - 2], entry[width - 1]]);
-            edge(
-                start
-                    .checked_add_signed(isize::from(target))
-                    .ok_or(Error::Encoding)?,
-            );
-        }
-    }
-    edge(start.checked_add_signed(delta).ok_or(Error::Encoding)?);
-    Ok(())
 }
 
 // Applet.install receives a byte array in local zero. Track direct forwarding
@@ -307,15 +264,15 @@ pub(super) fn install_buffers(
         let mut overwritten = false;
         while !rest.is_empty() {
             let pc = end - rest.len();
-            let op = bytes(&mut rest, 1)?[0];
-            let args = operands(op, &mut rest)?;
+            let instruction = Instruction::read(&mut rest)?;
+            let (op, args) = (instruction.opcode, instruction.args);
             if matches!(op, 0x2b | 0x2f | 0x33)
                 || matches!(op, 0x28..=0x2a | 0x59..=0x5a | 0x96..=0x97) && args[0] == 0
             {
                 overwritten = true;
                 break;
             }
-            branch_targets(op, args, pc, |t| {
+            instruction.branch_targets(pc, |t| {
                 targets.insert(t);
             })?;
             if op == 0x71 {
@@ -329,8 +286,8 @@ pub(super) fn install_buffers(
         let mut rest = code;
         while !rest.is_empty() {
             let pc = end - rest.len();
-            let op = bytes(&mut rest, 1)?[0];
-            let args = operands(op, &mut rest)?;
+            let instruction = Instruction::read(&mut rest)?;
+            let (op, args) = (instruction.opcode, instruction.args);
             if targets.contains(&pc) {
                 depth = None;
             }
@@ -378,75 +335,6 @@ pub(super) fn install_buffers(
         }
     }
     Ok(())
-}
-
-// JCVM §7.5. Switch counts determine byte length without allocating a table.
-// Program::link resolves CP references, verifies targets, and checks operands.
-pub(super) fn operands<'a>(opcode: u8, code: &mut &'a [u8]) -> Result<&'a [u8]> {
-    let count = match opcode {
-        0..=0x0f
-        | 0x18..=0x27
-        | 0x2b..=0x3e
-        | 0x41..=0x58
-        | 0x5b..=0x5f
-        | 0x77..=0x7a
-        | 0x92..=0x93 => 0,
-        0x10
-        | 0x12
-        | 0x15..=0x17
-        | 0x28..=0x2a
-        | 0x3f..=0x40
-        | 0x60..=0x70
-        | 0x72
-        | 0x83..=0x8a
-        | 0x90
-        | 0xad..=0xb0
-        | 0xb5..=0xb8 => 1,
-        0x11
-        | 0x13
-        | 0x59..=0x5a
-        | 0x71
-        | 0x7b..=0x82
-        | 0x8b..=0x8d
-        | 0x8f
-        | 0x91
-        | 0x98..=0xac
-        | 0xb1..=0xb4 => 2,
-        0x94..=0x97 => 3,
-        0x14 | 0x8e => 4,
-        0x73..=0x76 => {
-            let mut table = *code;
-            word(&mut table)?; // default branch
-            let (entries, width) = match opcode {
-                0x73 | 0x74 => {
-                    let mut key = || -> Result<i64> {
-                        if opcode == 0x73 {
-                            Ok(i64::from(i16::from_be_bytes(fixed(&mut table)?)))
-                        } else {
-                            Ok(i64::from(i32::from_be_bytes(fixed(&mut table)?)))
-                        }
-                    };
-                    let low = key()?;
-                    let high = key()?;
-                    if high < low {
-                        return Err(Error::Encoding);
-                    }
-                    (
-                        usize::try_from(high - low + 1).map_err(|_| Error::Encoding)?,
-                        2,
-                    )
-                }
-                _ => (word(&mut table)?, if opcode == 0x75 { 4 } else { 6 }),
-            };
-            bytes(
-                &mut table,
-                entries.checked_mul(width).ok_or(Error::Encoding)?,
-            )?;
-            code.len() - table.len()
-        }
-        _ => return Err(Error::Unsupported),
-    };
-    bytes(code, count)
 }
 
 #[cfg(test)]
@@ -649,7 +537,17 @@ mod tests {
             let mut code = alloc::vec![2, 0x10, constant, opcode, 0, default];
             code.extend_from_slice(keys);
             code.extend_from_slice(&[0, default + 2, 0x03, 0x78, 0x1c, 0x78]);
-            assert!(infer_static(&code).unwrap().arguments.as_ref() == [MethodType::Short]);
+            let signature = infer_static(&code).unwrap();
+            assert!(signature.arguments.as_ref() == [MethodType::Short]);
+            let link = |method: &[u8]| {
+                Program::link(Entry::Method(signature.clone()), method, &[], 0x80, 0, 0)
+            };
+            assert!(link(&code).is_ok());
+            // Omit the final byte of the case offset. Both paths must reject
+            // the truncated table before inspecting any return instruction.
+            let truncated = &code[..code.len() - 5];
+            assert!(matches!(infer_static(truncated), Err(Error::Encoding)));
+            assert!(matches!(link(truncated), Err(Error::Encoding)));
         }
     }
 

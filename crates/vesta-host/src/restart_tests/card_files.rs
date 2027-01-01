@@ -246,6 +246,15 @@ fn reopen_checks_resize_metadata_before_accepting_changed_record_counts() {
     );
     drop(host);
     open_fixture()
+        .execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [None::<i64>])
+        .unwrap();
+    let host = Host::open(&path, None).unwrap();
+    let image = &host.card.profiles()[0].image;
+    assert!(!image.is_resident());
+    assert_eq!(image.content(&[], 0x2f00), Some(resized.as_slice()));
+    drop(host);
+    // A disabled Profile's EF overlays must still be validated at open.
+    open_fixture()
         .execute(profile_records::SET_PROFILE_FILE_SIZES_SIZE, [])
         .unwrap();
     assert!(Host::open(&path, None).is_err());

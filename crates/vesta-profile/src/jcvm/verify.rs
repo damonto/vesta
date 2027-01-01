@@ -1,7 +1,7 @@
 //! Verify entry-point stack and local types along reachable control flow.
 use super::{
-    file_view, registry, FieldType, InterfaceTable, Invocation, MethodSignature, MethodType, Op,
-    Program,
+    file_view, registry, FieldType, InterfaceTable, Invocation, MethodSignature, MethodType,
+    Native, Op, Program,
 };
 use super::{words, IntegerOp, WordSize};
 use crate::{Error, Result};
@@ -704,15 +704,18 @@ impl Program {
             let mut branch = None;
             let mut cases = &[][..];
             match self.ops[pc] {
-                Op::BuildOwnerPin => {
+                Op::Native(Native::BuildOwnerPin) => {
                     for _ in 0..3 {
                         frame.pop(Kind::Short)?;
                     }
                     frame.stack.push(Kind::Pin);
                 }
-                ref op @ (Op::New | Op::NewPin | Op::NewObject | Op::NewHelper { .. }) => {
+                ref op @ (Op::New
+                | Op::Native(Native::NewPin)
+                | Op::NewObject
+                | Op::NewHelper { .. }) => {
                     let fresh = match op {
-                        Op::NewPin => Kind::NewPin(pc),
+                        Op::Native(Native::NewPin) => Kind::NewPin(pc),
                         Op::NewObject => Kind::NewObject(pc),
                         Op::NewHelper { class, .. } => Kind::NewHelper(pc, *class),
                         _ => Kind::New(pc),
@@ -773,26 +776,26 @@ impl Program {
                     frame.pop(owner.into())?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::InvokeMulti { token, receiver } => {
+                Op::Native(Native::InvokeMulti { token, receiver }) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(receiver.into())?;
                     if token == 0 {
                         frame.stack.push(Kind::Short);
                     }
                 }
-                Op::AppletInstall => {
+                Op::Native(Native::AppletInstall) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Buffer)?;
                     fallthrough = false;
                 }
-                Op::AppletShareable { receiver, .. } => {
+                Op::Native(Native::AppletShareable { receiver, .. }) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Aid)?;
                     frame.pop(receiver.into())?;
                     frame.stack.push(Kind::Interface(self.interfaces.shareable));
                 }
-                Op::VirtualApplet { token, local } => {
+                Op::Native(Native::VirtualApplet { token, local }) => {
                     if token == 7 {
                         frame.pop(Kind::Apdu)?;
                     }
@@ -801,7 +804,7 @@ impl Program {
                         frame.stack.push(Kind::Short);
                     }
                 }
-                Op::Rmi(owner, method, _) => {
+                Op::Native(Native::Rmi(owner, method, _)) => {
                     use super::rmi::Method;
                     match method {
                         Method::SetInstruction => {
@@ -835,7 +838,7 @@ impl Program {
                         frame.initialize(receiver);
                     }
                 }
-                Op::BasicService(owner, method, _)
+                Op::Native(Native::BasicService(owner, method, _))
                     if method != super::basic_service::Method::Construct =>
                 {
                     if method.arity() == 2 {
@@ -849,7 +852,9 @@ impl Program {
                         frame.stack.push(Kind::Short);
                     }
                 }
-                Op::Dispatcher(owner, method) if method != super::dispatcher::Method::Construct => {
+                Op::Native(Native::Dispatcher(owner, method))
+                    if method != super::dispatcher::Method::Construct =>
+                {
                     use super::dispatcher::Method;
                     if method != Method::Process {
                         frame.pop(Kind::Short)?;
@@ -864,7 +869,7 @@ impl Program {
                         frame.stack.push(MethodType::Exception.into());
                     }
                 }
-                Op::BasicService(owner, _, _) => {
+                Op::Native(Native::BasicService(owner, _, _)) => {
                     let receiver = frame.stack.pop().ok_or(Error::Encoding)?;
                     match receiver {
                         Kind::NewHelper(_, c) if c == owner => (),
@@ -895,10 +900,10 @@ impl Program {
                     }
                     frame.initialize(receiver);
                 }
-                Op::Dispatcher(owner, _)
+                Op::Native(Native::Dispatcher(owner, _))
                 | Op::ConstructEmptyHelper(owner)
                 | Op::ConstructLibrary { owner, .. }
-                | Op::ConstructReasonException(owner) => {
+                | Op::Native(Native::ConstructReasonException(owner)) => {
                     if let Op::ConstructLibrary {
                         method: Some(ref method),
                         ..
@@ -910,7 +915,8 @@ impl Program {
                     }
                     if matches!(
                         self.ops[pc],
-                        Op::ConstructReasonException(_) | Op::Dispatcher(..)
+                        Op::Native(Native::ConstructReasonException(_))
+                            | Op::Native(Native::Dispatcher(..))
                     ) {
                         frame.pop(Kind::Short)?;
                     }
@@ -946,29 +952,31 @@ impl Program {
                                         && owner.to_be_bytes()[1] <= 1)
                                     || self.interfaces.io_exception_class == Some(owner)
                                     || self.interfaces.class_imports.contains_key(&owner))
-                                    || matches!(self.ops[pc], Op::ConstructReasonException(_))
-                                        && (self.interfaces.framework
-                                            == Some(owner.to_be_bytes()[0])
-                                            && super::ExceptionClass::framework(
-                                                owner.to_be_bytes()[1],
+                                    || matches!(
+                                        self.ops[pc],
+                                        Op::Native(Native::ConstructReasonException(_))
+                                    ) && (self.interfaces.framework
+                                        == Some(owner.to_be_bytes()[0])
+                                        && super::ExceptionClass::framework(
+                                            owner.to_be_bytes()[1],
+                                        )
+                                        .is_some()
+                                        || matches!(
+                                            self.interfaces.platform_exception_class(owner),
+                                            Some(
+                                                super::ExceptionClass::Toolkit
+                                                    | super::ExceptionClass::SimView
+                                                    | super::ExceptionClass::DateTime
+                                                    | super::ExceptionClass::UiccSystem
+                                                    | super::ExceptionClass::Suspend
+                                                    | super::ExceptionClass::UiccAdmin
+                                                    | super::ExceptionClass::Crypto
+                                                    | super::ExceptionClass::String
+                                                    | super::ExceptionClass::Util
+                                                    | super::ExceptionClass::Tlv
+                                                    | super::ExceptionClass::UiccAccess
                                             )
-                                            .is_some()
-                                            || matches!(
-                                                self.interfaces.platform_exception_class(owner),
-                                                Some(
-                                                    super::ExceptionClass::Toolkit
-                                                        | super::ExceptionClass::SimView
-                                                        | super::ExceptionClass::DateTime
-                                                        | super::ExceptionClass::UiccSystem
-                                                        | super::ExceptionClass::Suspend
-                                                        | super::ExceptionClass::UiccAdmin
-                                                        | super::ExceptionClass::Crypto
-                                                        | super::ExceptionClass::String
-                                                        | super::ExceptionClass::Util
-                                                        | super::ExceptionClass::Tlv
-                                                        | super::ExceptionClass::UiccAccess
-                                                )
-                                            )))
+                                        )))
                                 && self.interfaces.helper_parents.get(&actual) == Some(&owner) =>
                         {
                             frame.needs_super = false;
@@ -977,7 +985,7 @@ impl Program {
                     }
                     frame.initialize(receiver);
                 }
-                Op::TlvObject(owner, method, _) => {
+                Op::Native(Native::TlvObject(owner, method, _)) => {
                     for ty in method.arguments(owner).rev() {
                         frame.pop(ty.into())?;
                     }
@@ -994,7 +1002,7 @@ impl Program {
                     }
                     frame.stack.extend(method.result(owner).map(Kind::from));
                 }
-                Op::TagObject(call) => {
+                Op::Native(Native::TagObject(call)) => {
                     for ty in call.arguments().rev() {
                         frame.pop(ty.into())?;
                     }
@@ -1017,7 +1025,7 @@ impl Program {
                     }
                     frame.initialize(receiver);
                 }
-                Op::ConstructAid(class) => {
+                Op::Native(Native::ConstructAid(class)) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Buffer)?;
@@ -1029,7 +1037,7 @@ impl Program {
                     }
                     frame.initialize(receiver);
                 }
-                Op::ConstructPin => {
+                Op::Native(Native::ConstructPin) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     let receiver = frame.stack.pop().ok_or(Error::Encoding)?;
@@ -1048,7 +1056,8 @@ impl Program {
                     }
                     frame.initialize(receiver);
                 }
-                Op::Pin(method, receiver) | Op::PinSuper(method, receiver) => {
+                Op::Native(Native::Pin(method, receiver))
+                | Op::Native(Native::PinSuper(method, receiver)) => {
                     for ty in method.arguments().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
@@ -1104,15 +1113,15 @@ impl Program {
                     }
                     frame.initialize(receiver);
                 }
-                Op::Call([3, 0]) => {
+                Op::Native(Native::Applet(0)) => {
                     if !frame.needs_super || frame.stack.pop() != Some(Kind::UninitializedThis) {
                         return Err(Error::Encoding);
                     }
                     frame.needs_super = false;
                     frame.initialize(Kind::UninitializedThis);
                 }
-                Op::Call([3, 1 | 4]) => frame.pop(Kind::This)?,
-                Op::Call([3, 2]) => {
+                Op::Native(Native::Applet(1 | 4)) => frame.pop(Kind::This)?,
+                Op::Native(Native::Applet(2)) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Buffer)?;
@@ -1192,23 +1201,23 @@ impl Program {
                         .stack
                         .push(if cast { target.into() } else { Kind::Short });
                 }
-                Op::GetShareable(interface) => {
+                Op::Native(Native::GetShareable(interface)) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Aid)?;
                     frame.stack.push(Kind::Interface(interface));
                 }
-                Op::Call([8, 3 | 6]) => frame.stack.push(Kind::Aid),
-                Op::Call([8, 20]) => {
+                Op::Native(Native::System(3 | 6)) => frame.stack.push(Kind::Aid),
+                Op::Native(Native::System(20)) => {
                     frame.pop(Kind::Aid)?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::Call([8, 11]) => {
+                Op::Native(Native::System(11)) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Buffer)?;
                     frame.stack.push(Kind::Aid);
                 }
-                Op::Call([6, token]) => {
+                Op::Native(Native::Aid(token)) => {
                     use Kind::{Aid, Buffer, Short};
                     let params: &[Kind] = match token {
                         1 => &[Aid],
@@ -1223,11 +1232,11 @@ impl Program {
                     frame.pop(Aid)?;
                     frame.stack.push(Short);
                 }
-                Op::Call([8, 16]) => {
+                Op::Native(Native::System(16)) => {
                     frame.pop(Kind::Short)?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::Call([8, 10 | 24 | 25]) => {
+                Op::Native(Native::System(10 | 24 | 25)) => {
                     frame.pop(Kind::Reference)?;
                     frame.stack.push(Kind::Short);
                 }
@@ -1248,24 +1257,24 @@ impl Program {
                         super::ArrayKind::Reference => Kind::ObjectArray,
                     });
                 }
-                Op::Call([22, 0]) => frame.pop(Kind::Reference)?,
-                Op::Call([22, 1 | 4]) => {
+                Op::Native(Native::SensitiveArrays(0)) => frame.pop(Kind::Reference)?,
+                Op::Native(Native::SensitiveArrays(1 | 4)) => {
                     frame.pop(Kind::Reference)?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::Call([22, 2]) => frame.stack.push(Kind::Short),
-                Op::Call([22, 3]) => {
+                Op::Native(Native::SensitiveArrays(2)) => frame.stack.push(Kind::Short),
+                Op::Native(Native::SensitiveArrays(3)) => {
                     for _ in 0..3 {
                         frame.pop(Kind::Short)?;
                     }
                     frame.stack.push(Kind::Reference);
                 }
-                Op::Call([8, 21]) => {
+                Op::Native(Native::System(21)) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.stack.push(Kind::Reference);
                 }
-                Op::Call([8, 22]) => {
+                Op::Native(Native::System(22)) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::ShortArray)?;
@@ -1430,16 +1439,18 @@ impl Program {
                     }
                     branch = Some(target);
                 }
-                Op::Call([3, 3 | 6]) => {
+                Op::Native(Native::Applet(3 | 6)) => {
                     frame.pop(Kind::This)?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::SetCardContentState | Op::InspectCla(_) => {
+                Op::Native(Native::SetCardContentState) | Op::Native(Native::InspectCla(_)) => {
                     frame.pop(Kind::Short)?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::GpSecureChannel(class) => frame.stack.push(Kind::Interface(class)),
-                Op::GpSecure(method, class) => {
+                Op::Native(Native::GpSecureChannel(class)) => {
+                    frame.stack.push(Kind::Interface(class))
+                }
+                Op::Native(Native::GpSecure(method, class)) => {
                     for &ty in method.args().iter().rev() {
                         frame.pop(ty.into())?;
                     }
@@ -1448,11 +1459,11 @@ impl Program {
                         frame.stack.push(Kind::Short);
                     }
                 }
-                Op::LookupGpEntry(class) => {
+                Op::Native(Native::LookupGpEntry(class)) => {
                     frame.pop(Kind::Aid)?;
                     frame.stack.push(Kind::Interface(class));
                 }
-                Op::GpRegistry(class, method) => {
+                Op::Native(Native::GpRegistry(class, method)) => {
                     for &t in method.args().iter().rev() {
                         frame.pop(t.into())?;
                     }
@@ -1461,40 +1472,41 @@ impl Program {
                         frame.stack.push(t.into());
                     }
                 }
-                Op::LookupCvm(class) | Op::LookupGlobalService(class) => {
+                Op::Native(Native::LookupCvm(class))
+                | Op::Native(Native::LookupGlobalService(class)) => {
                     frame.pop(Kind::Short)?;
-                    if matches!(self.ops[pc], Op::LookupGlobalService(_)) {
+                    if matches!(self.ops[pc], Op::Native(Native::LookupGlobalService(_))) {
                         frame.pop(Kind::Aid)?;
                     }
                     frame.stack.push(Kind::Interface(class));
                 }
-                Op::SetAtrHistBytes => {
+                Op::Native(Native::SetAtrHistBytes) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Buffer)?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::DenyCardLifecycleChange
-                | Op::CardState
-                | Op::CardContentState
-                | Op::ReselectingApplet
-                | Op::InBlockSize
-                | Op::OutBlockSize
-                | Op::Protocol
-                | Op::ClaChannel => frame.stack.push(Kind::Short),
-                Op::Resource(method) => {
+                Op::Native(Native::DenyCardLifecycleChange)
+                | Op::Native(Native::CardState)
+                | Op::Native(Native::CardContentState)
+                | Op::Native(Native::ReselectingApplet)
+                | Op::Native(Native::InBlockSize)
+                | Op::Native(Native::OutBlockSize)
+                | Op::Native(Native::Protocol)
+                | Op::Native(Native::ClaChannel) => frame.stack.push(Kind::Short),
+                Op::Native(Native::Resource(method)) => {
                     for ty in method.arguments().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
                     frame.stack.push(method.result().into());
                 }
-                Op::BerTag(method) => {
+                Op::Native(Native::BerTag(method)) => {
                     for ty in method.arguments().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
                     frame.stack.push(Kind::Short);
                 }
-                Op::String(method) => {
+                Op::Native(Native::String(method)) => {
                     let (_, args) = method.signature().split_last().ok_or(Error::Encoding)?;
                     for ty in args.iter().rev() {
                         frame.pop(match ty {
@@ -1505,15 +1517,15 @@ impl Program {
                     }
                     frame.stack.push(Kind::Short);
                 }
-                Op::SuciRegistry {
+                Op::Native(Native::SuciRegistry {
                     package, explicit, ..
-                } => {
+                }) => {
                     frame.pop(Kind::Interface(u16::from_be_bytes([package, 0])))?;
                     if explicit {
                         frame.pop(Kind::Aid)?;
                     }
                 }
-                Op::Geo(call) => {
+                Op::Native(Native::Geo(call)) => {
                     for i in (0..call.arity()).rev() {
                         frame.pop(call.argument(i).into())?;
                     }
@@ -1524,7 +1536,7 @@ impl Program {
                         frame.stack.push(ty.into());
                     }
                 }
-                Op::FileView(class, method) => {
+                Op::Native(Native::FileView(class, method)) => {
                     if matches!(
                         method,
                         file_view::Method::Resize | file_view::Method::Create
@@ -1561,7 +1573,7 @@ impl Program {
                         }
                     }
                 }
-                Op::Registry(class, method) => {
+                Op::Native(Native::Registry(class, method)) => {
                     if matches!(
                         method,
                         registry::Method::RegisterView | registry::Method::DeregisterView
@@ -1593,7 +1605,7 @@ impl Program {
                         }
                     }
                 }
-                Op::Handler(call) => {
+                Op::Native(Native::Handler(call)) => {
                     for &ty in call.args().iter().rev() {
                         frame.pop(ty.into())?;
                     }
@@ -1604,46 +1616,46 @@ impl Program {
                         frame.stack.push(ty.into());
                     }
                 }
-                Op::SuspendUtil(method) => {
+                Op::Native(Native::SuspendUtil(method)) => {
                     for ty in method.arguments().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
                     frame.stack.push(Kind::Short);
                 }
-                Op::TerminalProfile(method) => {
+                Op::Native(Native::TerminalProfile(method)) => {
                     for ty in method.arguments().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
                     frame.stack.push(Kind::Short);
                 }
-                Op::Intx(method) => {
+                Op::Native(Native::Intx(method)) => {
                     for ty in method.arguments().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
                     frame.stack.push(method.result().into());
                 }
-                Op::ArrayLogic(method) => {
+                Op::Native(Native::ArrayLogic(method)) => {
                     for ty in method.arguments().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
                     frame.stack.push(Kind::Short);
                 }
-                Op::Uptime(owner) => {
+                Op::Native(Native::Uptime(owner)) => {
                     frame.pop(Kind::Helper(owner))?;
                 }
-                Op::Duration(owner, method) => {
+                Op::Native(Native::Duration(owner, method)) => {
                     for ty in method.arguments(owner).rev() {
                         frame.pop(ty.into())?;
                     }
                     frame.stack.push(method.result(owner).into());
                 }
-                Op::Counter(owner, method) => {
+                Op::Native(Native::Counter(owner, method)) => {
                     for ty in method.arguments(owner).rev() {
                         frame.pop(ty.into())?;
                     }
                     frame.stack.push(method.result(owner).into());
                 }
-                Op::Signature(owner, method, _) => {
+                Op::Native(Native::Signature(owner, method, _)) => {
                     for ty in method.arguments(owner).rev() {
                         frame.pop(ty.into())?;
                     }
@@ -1651,7 +1663,7 @@ impl Program {
                         frame.stack.push(ty.into());
                     }
                 }
-                Op::Cipher(call) => {
+                Op::Native(Native::Cipher(call)) => {
                     for ty in call.arguments().rev() {
                         frame.pop(ty.into())?;
                     }
@@ -1662,7 +1674,7 @@ impl Program {
                         frame.stack.push(ty.into());
                     }
                 }
-                Op::SecretKey(owner, method, _) => {
+                Op::Native(Native::SecretKey(owner, method, _)) => {
                     for ty in method.args().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
@@ -1673,7 +1685,7 @@ impl Program {
                         frame.stack.push(ty.into());
                     }
                 }
-                Op::BigNumber(owner, method) => {
+                Op::Native(Native::BigNumber(owner, method)) => {
                     for ty in method.arguments(owner).rev() {
                         frame.pop(ty.into())?;
                     }
@@ -1692,12 +1704,12 @@ impl Program {
                         frame.stack.push(Kind::Short);
                     }
                 }
-                Op::AssertResult(method) => {
+                Op::Native(Native::AssertResult(method)) => {
                     if let Some(ty) = method.argument() {
                         frame.pop(ty.into())?;
                     }
                 }
-                Op::Math(method) => {
+                Op::Native(Native::Math(method)) => {
                     for ty in method.arguments().iter().rev() {
                         frame.pop((*ty).into())?;
                     }
@@ -1705,7 +1717,7 @@ impl Program {
                         frame.stack.push(Kind::Short);
                     }
                 }
-                Op::Security(method, receiver, _) => {
+                Op::Native(Native::Security(method, receiver, _)) => {
                     for (index, ty) in method.arguments().iter().enumerate().rev() {
                         let ty = if index == 0 && !method.is_static() {
                             receiver.unwrap_or(*ty)
@@ -1718,28 +1730,30 @@ impl Program {
                         frame.stack.push(ty.into());
                     }
                 }
-                Op::WaitExtension => (),
-                Op::CurrentApdu => frame.stack.push(Kind::Apdu),
-                Op::PrioritizedHandlerAvailable => frame.stack.push(Kind::Short),
-                Op::CurrentBuffer | Op::UiccVolatileArray => frame.stack.push(Kind::Buffer),
-                Op::Call([10, 1]) => {
+                Op::Native(Native::WaitExtension) => (),
+                Op::Native(Native::CurrentApdu) => frame.stack.push(Kind::Apdu),
+                Op::Native(Native::PrioritizedHandlerAvailable) => frame.stack.push(Kind::Short),
+                Op::Native(Native::CurrentBuffer) | Op::Native(Native::UiccVolatileArray) => {
+                    frame.stack.push(Kind::Buffer)
+                }
+                Op::Native(Native::Apdu(1)) => {
                     frame.pop(Kind::Apdu)?;
                     frame.stack.push(Kind::Buffer);
                 }
-                Op::Call([10, 3]) => {
+                Op::Native(Native::Apdu(3)) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Apdu)?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::Call([10, 2 | 6 | 7 | 10..=17]) => {
+                Op::Native(Native::Apdu(2 | 6 | 7 | 10..=17)) => {
                     frame.pop(Kind::Apdu)?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::Call([10, 9]) => {
+                Op::Native(Native::Apdu(9)) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Apdu)?;
                 }
-                Op::Call([10, token @ (4 | 5 | 8)]) => {
+                Op::Native(Native::Apdu(token @ (4 | 5 | 8))) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     if token == 5 {
@@ -1747,7 +1761,7 @@ impl Program {
                     }
                     frame.pop(Kind::Apdu)?;
                 }
-                Op::Call([16, token]) => {
+                Op::Native(Native::Util(token)) => {
                     use Kind::{Buffer, Short};
                     let args: &[Kind] = match token {
                         0..=2 => &[Buffer, Short, Buffer, Short, Short],
@@ -1762,39 +1776,39 @@ impl Program {
                     }
                     frame.stack.push(Short);
                 }
-                Op::Call([8, 0..=2 | 18]) => (),
-                Op::Call([8, 5 | 7..=9 | 17 | 19]) => frame.stack.push(Kind::Short),
+                Op::Native(Native::System(0..=2 | 18)) => (),
+                Op::Native(Native::System(5 | 7..=9 | 17 | 19)) => frame.stack.push(Kind::Short),
                 Op::Throw => {
                     frame.pop(Kind::Exception(MethodType::Throwable))?;
                     fallthrough = false;
                 }
-                Op::FrameworkReason {
+                Op::Native(Native::FrameworkReason {
                     owner, write: true, ..
-                } => {
+                }) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(owner.into())?;
                 }
-                Op::FrameworkReason {
+                Op::Native(Native::FrameworkReason {
                     owner,
                     write: false,
                     ..
-                } => {
+                }) => {
                     frame.pop(owner.into())?;
                     frame.stack.push(Kind::Short);
                 }
-                Op::UnavailableSharedDomainKey(key) => {
+                Op::Native(Native::UnavailableSharedDomainKey(key)) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Interface(key))?;
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.stack.push(Kind::Interface(key));
                 }
-                Op::UnavailableCryptoFactory { result } => {
+                Op::Native(Native::UnavailableCryptoFactory { result }) => {
                     frame.pop(Kind::Short)?;
                     frame.pop(Kind::Short)?;
                     frame.stack.push(Kind::Helper(result));
                 }
-                Op::UnavailableKeyPairConstructor { class, from_keys } => {
+                Op::Native(Native::UnavailableKeyPairConstructor { class, from_keys }) => {
                     if from_keys {
                         let [package, _] = class.to_be_bytes();
                         for key in [2, 3] {
@@ -1812,7 +1826,7 @@ impl Program {
                     }
                     frame.initialize(receiver);
                 }
-                Op::Raise(_) => {
+                Op::Native(Native::Raise(_)) => {
                     frame.pop(Kind::Short)?;
                     fallthrough = false;
                 }
@@ -2163,7 +2177,10 @@ mod tests {
                 Op::Load(0, true),
                 Op::Jump(5),
                 Op::Load(1, true),
-                Op::Pin(super::super::PinMethod::Remaining, MethodType::Pin),
+                Op::Native(Native::Pin(
+                    super::super::PinMethod::Remaining,
+                    MethodType::Pin,
+                )),
                 Op::Return(Some(MethodType::Short)),
             ],
             2,
@@ -2405,7 +2422,7 @@ mod tests {
             (Op::Null, true),
             (Op::Load(0, true), true),
             (Op::Load(1, true), true),
-            (Op::NewPin, false),
+            (Op::Native(Native::NewPin), false),
             (Op::Push(0), false),
         ] {
             let method = program(vec![operand, field(true), Op::Return(None)], 2);
@@ -2445,7 +2462,7 @@ mod tests {
             (Op::New, Op::Push(7), true),
             (Op::New, Op::Null, false),
             (Op::Null, Op::Push(7), false),
-            (Op::NewPin, Op::Push(7), false),
+            (Op::Native(Native::NewPin), Op::Push(7), false),
         ] {
             let installer = program(vec![receiver, argument, call(false), Op::Return(None)], 3);
             assert_eq!(installer.verify_described_install().is_ok(), valid);
@@ -2464,7 +2481,7 @@ mod tests {
                 Op::Push(7),
                 call(true),
                 Op::Load(1, true),
-                Op::Call([3, 1]),
+                Op::Native(Native::Applet(1)),
                 Op::Return(None),
                 Op::Throw,
             ],
@@ -2497,7 +2514,7 @@ mod tests {
             ],
             vec![
                 Op::Load(0, true),
-                Op::Call([3, 0]),
+                Op::Native(Native::Applet(0)),
                 Op::Load(0, true),
                 Op::Push(7),
                 call(true),

@@ -1,7 +1,7 @@
 //! Java Card 3.1 RMI service, JCRE chapter 8.
 use super::{
     pack_object, ArrayKind, ExceptionClass, Exec, Execution, FieldType, InterfaceTable, Lifetime,
-    MethodType, Op, Outgoing, Program, Shared, Value, FAULT,
+    MethodType, Native, Op, Outgoing, Program, Shared, Value, FAULT,
 };
 use crate::cap::DescriptorType;
 use alloc::{collections::BTreeMap, vec, vec::Vec};
@@ -176,7 +176,7 @@ impl Program {
         program.ops = vec![
             Op::Load(0, true),
             Op::Load(1, true),
-            Op::Rmi(0, Method::Process, None),
+            Op::Native(Native::Rmi(0, Method::Process, None)),
             Op::Return(Some(MethodType::Short)),
         ];
         program.stack = 2;

@@ -1,5 +1,4 @@
 //! ETSI TS 102 225 §5.1.4 and Annex A. One incoming counter per SD and KVN.
-use crate::backend::map_storage_error;
 use crate::storage::access::registry as registry_records;
 use crate::storage::{fields, OptionalRecord, Store};
 use vesta_card::{Result, Sw};
@@ -22,10 +21,13 @@ pub(super) fn accept(
     mode: CounterMode,
 ) -> Result<u8> {
     const MAX: u64 = (1 << 40) - 1;
-    if db.is_autocommit() || !(1..=15).contains(&version) || initial > MAX || received > MAX {
+    if db.is_autocommit() {
+        return Err(db.card_error("SCP80 counter update outside a card transaction"));
+    }
+    if !(1..=15).contains(&version) || initial > MAX || received > MAX {
         return Err(Sw(0x6581));
     }
-    let previous: Option<u64> = map_storage_error(
+    let previous: Option<u64> = db.card_result(
         db.query_row(
             registry_records::SCP80_COUNTERS_VALUE,
             fields![iccid, domain, version],
@@ -43,7 +45,7 @@ pub(super) fn accept(
     if matches!(mode, CounterMode::Next) && received != previous + 1 {
         return Ok(3);
     }
-    map_storage_error(db.execute(
+    db.card_result(db.execute(
         registry_records::SAVE_SCP80_COUNTERS_BY_ALL,
         fields![iccid, domain, version, received],
     ))?;

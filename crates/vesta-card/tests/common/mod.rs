@@ -41,7 +41,7 @@ pub fn card_with_image(image: vesta_profile::InstalledProfile) -> Card {
             size: image.file_tree().file_growth(),
             ..Default::default()
         },
-        image,
+        image: image.into(),
         enabled: true,
         class: 2,
         name: Some(String::new()),

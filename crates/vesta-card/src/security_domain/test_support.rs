@@ -94,7 +94,7 @@ pub(super) fn final_domain(parent: Option<u8>, life_cycle: u8) -> CardProfile {
 
 pub(super) fn card_profile(image: vesta_profile::InstalledProfile) -> CardProfile {
     CardProfile {
-        image,
+        image: image.into(),
         details: Default::default(),
         isdp_aid: crate::FIRST_ISDP_AID.to_vec(),
         enabled: true,

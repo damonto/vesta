@@ -1,5 +1,4 @@
 //! TS 31.115 §6 and Annex A. Assemble protected USSD application-mode strings.
-use crate::backend::map_storage_error;
 use crate::storage::access::messaging as message_records;
 use crate::storage::{fields, Store};
 use vesta_card::{Card, Result, Sw};
@@ -49,12 +48,12 @@ pub(crate) fn receive(
         }
     }
     let key = fields![iccid, aid, reference];
-    map_storage_error(db.execute(
+    db.card_result(db.execute(
         message_records::REMOVE_SCP80_USSD_PARTS,
         fields![iccid, aid],
     ))?;
     let (stored_total, count, previous): (Option<u8>, u8, Option<Vec<u8>>) =
-        map_storage_error(db.query_row(
+        db.card_result(db.query_row(
             message_records::READ_SCP80_USSD_PARTS,
             fields![iccid, aid, reference, seq],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -67,7 +66,7 @@ pub(crate) fn receive(
     }
     if count < total - 1 {
         if count == 0 {
-            let groups: usize = map_storage_error(db.query_row(
+            let groups: usize = db.card_result(db.query_row(
                 message_records::COUNT_SCP80_USSD_PARTS,
                 fields![iccid, aid],
                 |row| row.get(0),
@@ -76,22 +75,22 @@ pub(crate) fn receive(
                 return Err(Sw(0x6a84));
             }
         }
-        let stored = map_storage_error(db.execute(
+        let stored = db.card_result(db.execute(
             message_records::INSERT_SCP80_USSD_PARTS,
             fields![iccid, aid, reference, total, seq, part],
         ))?;
         if stored != 1 {
-            return Err(Sw(0x6581));
+            return Err(db.card_error("inconsistent message records"));
         }
         return Ok(Vec::new());
     }
 
     // Leave the final fragment unstaged so a transient failure can retry it.
     let select = db.request(message_records::READ_SCP80_USSD_PARTS_BY_ALL);
-    let rows = map_storage_error(select.query(fields![iccid, aid, reference, part, seq]))?;
+    let rows = db.card_result(select.query(fields![iccid, aid, reference, part, seq]))?;
     let mut bytes = Vec::new();
     for row in rows {
-        bytes.extend(map_storage_error(row.get::<_, Vec<u8>>(0))?);
+        bytes.extend(db.card_result(row.get::<_, Vec<u8>>(0))?);
     }
 
     let result = deliver(
@@ -109,12 +108,12 @@ pub(crate) fn receive(
             Err(Sw::DATA | Sw::LENGTH | Sw::NOT_FOUND | Sw(0x6982) | Sw(0x6a81))
         )
     {
-        let retired = map_storage_error(db.execute(
+        let retired = db.card_result(db.execute(
             message_records::REMOVE_SCP80_USSD_PARTS_BY_REF_ICCID_AID,
             key,
         ))?;
         if retired != usize::from(count) {
-            return Err(Sw(0x6581));
+            return Err(db.card_error("inconsistent message records"));
         }
     }
     result
@@ -176,7 +175,7 @@ fn deliver(
         }
         Ok(reply)
     };
-    map_storage_error(db.with_savepoint(deliver, Result::is_ok))?
+    db.card_result(db.with_savepoint(deliver, Result::is_ok))?
 }
 
 /// TS 31.115 §6: the FACILITY return result carries a single USSD string.

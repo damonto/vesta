@@ -53,6 +53,22 @@ fn entropy(bytes: &mut [u8]) -> Result<(), EntropyUnavailable> {
 }
 
 #[test]
+fn replacing_a_parked_loader_preserves_metadata_until_first_access() {
+    let relink = || vesta_profile::relink_profile(V3, ApduTransport::T0.into(), entropy).unwrap();
+    let mut image = vesta_profile::ProfileImage::from(relink());
+    let id = image.iccid();
+    let charge = image.profile_memory_charge();
+    image.park(Box::new(|| panic!("superseded loader ran")));
+    image.park(Box::new(move || Box::new(relink())));
+    assert_eq!(image.iccid(), id);
+    assert_eq!(image.profile_memory_charge(), charge);
+    assert!(image.resident().is_none());
+    let loaded = image.materialize();
+    assert_eq!(loaded.iccid, id);
+    assert!(std::ptr::eq(loaded, image.resident().unwrap()));
+}
+
+#[test]
 fn one_element_buffer_supports_live_install_and_relink() {
     for package in [V2, V3] {
         let mut expected = Vec::new();

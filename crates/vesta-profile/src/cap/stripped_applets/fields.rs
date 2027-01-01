@@ -1,5 +1,5 @@
 //! Recover local reference field types from the instructions that assign them.
-use super::{signatures::operands, *};
+use super::*;
 
 pub(super) fn recover(
     methods: &[u8],
@@ -49,19 +49,18 @@ pub(super) fn recover(
         let mut rest = code;
         while !rest.is_empty() {
             let pc = end - rest.len();
-            let op = bytes(&mut rest, 1)?[0];
-            let args = operands(op, &mut rest)?;
+            let instruction = Instruction::read(&mut rest)?;
+            let (op, args) = (instruction.opcode, instruction.args);
             if targets.contains(&pc) {
                 value = None;
                 allocation = None;
                 constructor_args = None;
                 prev = None;
             }
-            let entry = match args {
-                [lo] => pool.get(usize::from(*lo)),
-                [hi, lo] => pool.get(usize::from(u16::from_be_bytes([*hi, *lo]))),
-                _ => None,
-            };
+            let entry = instruction
+                .pool_index()
+                .ok()
+                .and_then(|index| pool.get(index));
             if let (0x87 | 0xb1 | 0xb5, Some(&[2, hi, lo, token])) = (op, entry) {
                 if hi < 0x80 && prev != Some(0x01) {
                     writes
@@ -150,7 +149,7 @@ pub(super) fn recover(
                     })
                 }
                 (0x94, _) => match args {
-                    [0, hi, lo] => match pool.get(usize::from(u16::from_be_bytes([*hi, *lo]))) {
+                    [0, ..] => match entry {
                         Some(&[1, hi, lo, 0]) => {
                             let class = u16::from_be_bytes([hi, lo]);
                             match imports.reference_type(class, applet) {

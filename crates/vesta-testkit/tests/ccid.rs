@@ -134,7 +134,7 @@ fn usim_status_after_ccid_speed_negotiation() {
         let mut card = Card::new(vesta_card::Eid::EXAMPLE);
         card.add_profile(vesta_card::CardProfile {
             details: Default::default(),
-            image,
+            image: image.into(),
             isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
             class: 0,
             name: Some("IoT".into()),

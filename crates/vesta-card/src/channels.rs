@@ -31,14 +31,7 @@ pub(super) struct Channel {
     pub(super) binary_offset: u16,
     pub(super) record: Option<usize>,
     pub(super) object: Option<objects::Transfer>,
-    pub(super) pending: VecDeque<u8>,
-    pub(super) pending_status: u16,
-    pub(super) pending_authenticated: bool,
-    pub(super) pending_cla: u8,
-    pub(super) t0_waiting: Option<usize>,
-    pub(super) t0_reissue: Option<u8>,
-    pub(super) t0_empty_status: Option<u16>,
-    pub(super) response_lost: bool,
+    pub(super) response: dispatch::Continuation,
     pub(super) segment: Vec<u8>,
     pub(super) next_block: u8,
 }
@@ -51,13 +44,6 @@ impl Channel {
         self.next_block = 0;
     }
 
-    /// Return one chunk while keeping the unread suffix in the original allocation.
-    pub(super) fn partial_response(&mut self, length: usize) -> (Vec<u8>, u16) {
-        let data = self.pending.drain(..length).collect();
-        let remaining = self.pending.len().min(256);
-        (data, 0x6100 | u16::from(remaining as u8))
-    }
-
     pub(super) fn is_file_channel(&self) -> bool {
         self.platform.is_none()
             && self.ara.is_none()
@@ -67,13 +53,6 @@ impl Channel {
 
     pub(super) fn gsm_application_selected(&self) -> bool {
         self.applet.is_some() && vesta_profile::is_gsm_application(&self.aid)
-    }
-
-    /// CCID may echo the original CLA when fetching the result of a T=0 TPDU.
-    pub(super) fn pending_response_for(&self, c: &Command) -> bool {
-        (!self.pending.is_empty() || self.t0_waiting.is_some() || self.t0_empty_status.is_some())
-            && c.is_get_response()
-            && (c.channel().is_ok() || self.pending_cla == c.cla)
     }
 }
 

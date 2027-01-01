@@ -427,7 +427,7 @@ impl crate::Card {
                 )?;
                 Ok((reply.data, reply.completion.err().unwrap_or(0x9000)))
             } else {
-                self.route_command(cmd, &decoded, rsp, false, None, true)
+                self.route_command(cmd, &decoded, rsp, crate::dispatch::Origin::Gba, None)
             }
         });
         let (data, status) = result.unwrap_or_else(|sw| (Vec::new(), sw.0));

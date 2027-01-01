@@ -564,11 +564,8 @@ fn service_metadata_install_query_and_reopen() {
         identity: Some(id),
         eid,
         info2: host.card.info2(),
-        db: &tx,
-        installed: None,
-        transaction: None,
-        storage_failed: false,
-        report_storage_changed: false,
+        tx,
+        effects: Default::default(),
         free_nvm_bytes: host.card.free_nvm_bytes,
         free_ram_bytes: host.card.free_ram_bytes,
     };
@@ -584,11 +581,11 @@ fn service_metadata_install_query_and_reopen() {
             },
         )
         .unwrap();
-    let (profile, pins) = handler.installed.take().unwrap();
+    let (profile, pins) = handler.effects.installed.take().unwrap();
     host.card
         .add_profile_with_pin_state(profile, &pins)
         .unwrap();
-    drop(handler);
+    let (tx, _) = handler.into_parts();
     crate::storage::sync(&host.card, &tx, &[], Some(id)).unwrap();
     tx.commit().unwrap();
     // The same transaction must persist even an instance never selected by a client.
@@ -1048,11 +1045,8 @@ fn interpreter_warning_and_fatal_id_survive_signing_and_storage() {
         identity: Some(id),
         eid,
         info2: host.card.info2(),
-        db: &host.db,
-        installed: None,
-        transaction: None,
-        storage_failed: false,
-        report_storage_changed: false,
+        tx: host.db.transaction().unwrap(),
+        effects: Default::default(),
         free_nvm_bytes: host.card.free_nvm_bytes,
         free_ram_bytes: host.card.free_ram_bytes,
     };
@@ -1065,8 +1059,8 @@ fn interpreter_warning_and_fatal_id_survive_signing_and_storage() {
             DownloadTerminal::default(),
         )
         .unwrap();
-    assert!(handler.installed.is_none());
-    drop(handler);
+    assert!(handler.effects.installed.is_none());
+    handler.into_parts().0.commit().unwrap();
     let stored: Vec<u8> = host
         .db
         .query_row(
@@ -1157,7 +1151,6 @@ fn installed_profile_retains_its_notification_signer_across_reopen() {
                 DownloadTerminal::default(),
             );
             assert_eq!(result, Err(Sw(0x6581)));
-            h.storage_result(result)
         })
         .is_err());
     for table in ["profiles", "notifications", "profile_signers"] {

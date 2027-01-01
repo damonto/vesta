@@ -159,7 +159,11 @@ pub(crate) fn available_isdp_aid(
     Ok(None)
 }
 
-fn install_factory_tests(db: &Store, card: &mut Card, profiles: &[PathBuf]) -> Result<(), Error> {
+fn install_factory_tests(
+    db: &crate::storage::Transaction<'_>,
+    card: &mut Card,
+    profiles: &[PathBuf],
+) -> Result<(), Error> {
     if profiles.is_empty() {
         return Ok(());
     }
@@ -245,7 +249,7 @@ fn install_factory_tests(db: &Store, card: &mut Card, profiles: &[PathBuf]) -> R
                 size,
                 ..Default::default()
             },
-            image,
+            image: image.into(),
             isdp_aid: aid.to_vec(),
             provider: Some(String::new()),
             name: Some(name),
@@ -260,7 +264,7 @@ fn install_factory_tests(db: &Store, card: &mut Card, profiles: &[PathBuf]) -> R
 
 fn publish(
     target: &Path,
-    initialise: impl FnOnce(&Store) -> Result<(), Error>,
+    initialise: impl FnOnce(&crate::storage::Transaction<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let parent = target
         .parent()

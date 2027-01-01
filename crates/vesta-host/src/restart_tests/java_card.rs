@@ -4,6 +4,57 @@ use crate::storage::access::registry as registry_records;
 #[cfg(test)]
 use crate::storage::testing::{Fault, Write};
 
+fn assert_corrupt_snapshot_rejected(path: &Path) {
+    for port in [Some(0u8), None] {
+        Store::open(path)
+            .unwrap()
+            .execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [port])
+            .unwrap();
+        assert!(
+            matches!(Host::open(path, None), Err(e) if e.to_string() == "invalid stored applet state: Encoding"),
+            "accepted a corrupt snapshot or returned the wrong error for port {port:?}"
+        );
+    }
+}
+
+#[test]
+fn an_applet_status_of_6581_commits_its_selection_fields() {
+    let base = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.6.5-v3.der");
+    let (prefix, end) = base.split_at(base.len() - 10);
+    let mut multi = include_bytes!("../../../vesta-testkit/fixtures/javacard/multi.der").to_vec();
+    // Multi records its selection before throwing 6281. Give that ISOException
+    // the same reason as a host write failure, keeping the rest of the CAP intact.
+    let reason = multi
+        .windows(4)
+        .position(|ins| ins == [0x11, 0x62, 0x81, 0x8d])
+        .unwrap();
+    multi[reason + 1..reason + 3].copy_from_slice(&0x6581u16.to_be_bytes());
+    let path = database_with_upp("applet-status", &[prefix, &multi, end].concat(), None);
+    let mut host = open_ota_terminal(&path, None);
+    let iccid = host.card.active_profile().unwrap().wire_iccid();
+    let aid = hex("f0564553540101");
+    let fields = |host: &Host| -> Vec<u8> {
+        host.db
+            .query_one(
+                registry_records::APPLET_FIELDS_FIELDS,
+                fields![iccid, aid],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let before = fields(&host);
+    assert_eq!(
+        host.command(&hex("01a4040007f0564553540101")).unwrap(),
+        [0x65, 0x81]
+    );
+    assert!(host.check_ready().is_ok());
+    drop(host);
+    let reopened = Host::open(&path, None).unwrap();
+    assert_ne!(fields(&reopened), before);
+    drop(reopened);
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn disabled_applet_lock_survives_reopen_after_shared_access() {
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.7.11-v3.der");
@@ -13,13 +64,17 @@ fn disabled_applet_lock_survives_reopen_after_shared_access() {
         .execute(profile_records::ASSIGN_ALL_PROFILES_TO_PORT, [None::<i64>])
         .unwrap();
     let mut host = Host::open(&path, None).unwrap();
+    assert!(!host.card.profiles()[0].image.is_resident());
     assert_eq!(host.power_on(), vesta_card::ATR);
+    assert!(!host.card.profiles()[0].image.is_resident());
     assert!(host.card.touched_profiles().next().is_none());
     assert!(host.card.profiles()[0].image.applets[0].set_locked(true));
+    assert!(host.card.profiles()[0].image.is_resident());
     assert_eq!(host.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
     assert!(host.card.touched_profiles().next().is_none());
     drop(host);
     let host = Host::open(&path, None).unwrap();
+    assert!(!host.card.profiles()[0].image.is_resident());
     assert!(host.card.profiles()[0].image.applets[0].is_locked());
     drop(host);
     std::fs::remove_file(path).unwrap();
@@ -431,9 +486,7 @@ fn java_card_instances_are_scoped_and_recover_independent_fields() {
         1
     );
     drop(db);
-    assert!(
-        matches!(Host::open(&path, None), Err(e) if e.to_string() == "invalid stored applet state: Encoding")
-    );
+    assert_corrupt_snapshot_rejected(&path);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -486,9 +539,7 @@ fn package_static_image_commits_once_and_recovers_after_failed_write() {
         .execute(registry_records::SET_PACKAGE_STATIC_FIELDS_FIELDS, [])
         .unwrap();
     drop(host);
-    assert!(
-        matches!(Host::open(&path, None), Err(e) if e.to_string() == "invalid stored applet state: Encoding")
-    );
+    assert_corrupt_snapshot_rejected(&path);
     std::fs::remove_file(path).unwrap();
 }
 

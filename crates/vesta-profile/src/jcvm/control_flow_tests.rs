@@ -2963,11 +2963,13 @@ fn imported_method_allocates_and_initializes_plain_objects() {
 fn volatile_array_getter_checks_selected_and_triggered_contexts() {
     let mut program = process(&[0x7a]).unwrap();
     program.ops = vec![
-        Op::UiccVolatileArray,
+        Op::Native(Native::UiccVolatileArray),
         Op::ArrayLength,
         Op::Return(Some(MethodType::Short)),
     ];
-    assert!(shareable::peer_instruction(&Op::UiccVolatileArray));
+    assert!(shareable::peer_instruction(&Op::Native(
+        Native::UiccVolatileArray
+    )));
     for (current, allowed) in [(0, true), (1, true), (2, false), (64, false)] {
         let mut arrays = Vec::new();
         let mut engines = Vec::new();

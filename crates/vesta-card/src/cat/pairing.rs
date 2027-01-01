@@ -107,7 +107,7 @@ mod tests {
         .unwrap();
         let mut card = Card::new(crate::Eid::EXAMPLE);
         card.add_profile(crate::CardProfile {
-            image,
+            image: image.into(),
             details: Default::default(),
             isdp_aid: crate::FIRST_ISDP_AID.to_vec(),
             enabled: true,
@@ -147,7 +147,7 @@ mod tests {
         for already_fetched in [false, true] {
             let mut card = Card::new(crate::Eid::EXAMPLE);
             card.add_profile(crate::CardProfile {
-                image: vesta_profile::install(order).unwrap(),
+                image: vesta_profile::install(order).unwrap().into(),
                 details: Default::default(),
                 enabled: true,
                 class: 0,

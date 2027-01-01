@@ -38,7 +38,7 @@ fn profile_card(upp: &[u8]) -> Card {
 fn installed_profile(image: vesta_profile::InstalledProfile) -> CardProfile {
     let size = image.file_tree().file_growth();
     CardProfile {
-        image,
+        image: image.into(),
         details: ProfileDetails {
             size,
             ..ProfileDetails::default()
@@ -1724,6 +1724,33 @@ fn interrupted_send_throws_in_the_original_process_call() {
     let envelope = [0, 0xc2, 0, 0, 10, 0x80, 0x40, 0, 0, 0, 0, 1, 0x7a, 0, 3];
     assert_eq!(card.transmit(&envelope), [0x61, 3]);
     assert_eq!(card.transmit(&read), [0, 0xaa, 0x90, 0]);
+}
+
+#[test]
+fn corrected_get_response_resumes_the_applet_only_with_the_same_cla() {
+    let mut card = applet_card(include_bytes!(
+        "../../vesta-testkit/fixtures/javacard/transmission.der"
+    ));
+    let mut aid = APP.to_vec();
+    aid.push(1);
+    assert_eq!(select(&mut card, 0, &aid), [0x90, 0]);
+    let send = [0x80, 0x40, 0, 0, 4];
+    let oversized = [0x80, 0xc0, 0, 0, 4];
+    assert_eq!(card.transmit(&send), [0x61, 3]);
+    assert_eq!(card.transmit(&oversized), [0x6c, 3]);
+    assert!(card.basic_t0_response_pending());
+    assert_eq!(
+        card.transmit(&[0x80, 0xc0, 0, 0, 3]),
+        [0x80, 0x40, 0, 0x90, 0]
+    );
+    assert!(!card.basic_t0_response_pending());
+
+    assert_eq!(card.transmit(&send), [0x61, 3]);
+    assert_eq!(card.transmit(&oversized), [0x6c, 3]);
+    assert_eq!(card.transmit(&[0, 0xc0, 0, 0, 3]), [0x6f, 0]);
+    assert!(!card.basic_t0_response_pending());
+    // The applet saw APDUException.NO_T0_REISSUE in the original invocation.
+    assert_eq!(card.transmit(&[0x80, 0x41, 0, 0, 2]), [0, 0xac, 0x90, 0]);
 }
 
 #[test]

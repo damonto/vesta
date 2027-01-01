@@ -29,7 +29,7 @@ pub(crate) fn available_profile_space(db: &Store, card: &Card) -> Result<u32, Er
                     .as_ref()
                     .map_or(0, Vec::len);
             remaining
-                .checked_sub(profile.image.file_tree().file_growth())
+                .checked_sub(profile.image.file_growth())
                 .and_then(|n| n.checked_sub(profile.image.profile_memory_charge().nonvolatile))
                 .and_then(|n| n.checked_sub(u32::try_from(metadata_bytes).ok()?))
                 .ok_or_else(|| "profile allocations exceed available NVM".into())

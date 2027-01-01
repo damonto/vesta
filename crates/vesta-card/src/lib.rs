@@ -19,6 +19,7 @@ mod channels;
 pub mod der;
 mod device_change;
 mod directory;
+pub use directory::Profiles;
 mod dispatch;
 mod enterprise;
 mod envelope;
@@ -105,7 +106,7 @@ pub use vesta_profile::ara::{CardPolicy as CardAraPolicy, RuleSet as AraRules};
 pub use vesta_profile::ApduTransport;
 pub use wire::{put_der_uint, skip_der_object, validate_oid};
 
-use alloc::{collections::VecDeque, string::String, vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use backend::Unsupported;
 use channels::{Channel, ChannelSlot};
 use files::FileQuota;
@@ -373,6 +374,9 @@ impl Card {
             profile.details.operator_metadata_modified = false;
             profile.details.application_history.modified = false;
             profile.details.ara_client_registry.clear_changes();
+            if !profile.image.is_resident() {
+                return;
+            }
             profile.image.clear_modified();
             profile.image.clear_modified_package_fields();
             for app in &profile.image.applets {

@@ -805,7 +805,11 @@ fn ram_metadata_and_counter_commit_or_roll_back_together() {
     let original = host.card.profiles()[0].name.clone();
     host.db
         .fail_write(Fault::new(Write::Update, "profiles").changed("name"));
-    assert_eq!(host.transmit(&envelope), hex("6581"));
+    let (wire_status, error) = host.command(&envelope).unwrap_err();
+    assert_eq!(wire_status.0, 0x6581);
+    assert!(matches!(error, HostError::Runtime(cause)
+        if cause.to_string() == "injected Update failure in profiles"));
+    assert!(matches!(host.check_ready(), Err(HostError::RequiresReopen)));
     drop(host);
     let mut host = Host::open(&path, None).unwrap();
     host.power_on();

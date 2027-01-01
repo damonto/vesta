@@ -1,5 +1,6 @@
 //! Link independent applet classes when only the on-card CAP components are present.
 use super::*;
+use crate::jcvm::bytecode::Instruction;
 
 mod arguments;
 mod fields;
@@ -187,9 +188,9 @@ fn scan_locals<T>(
     let mut rest = code;
     while !rest.is_empty() {
         let pc = end - rest.len();
-        let op = bytes(&mut rest, 1)?[0];
-        let args = signatures::operands(op, &mut rest)?;
-        signatures::branch_targets(op, args, pc, |at| {
+        let instruction = Instruction::read(&mut rest)?;
+        let (op, args) = (instruction.opcode, instruction.args);
+        instruction.branch_targets(pc, |at| {
             targets.insert(at);
         })?;
         if op == 0x71 {
@@ -231,9 +232,9 @@ fn unreferenced(
             .unwrap_or(start);
         while !code.is_empty() {
             let pc = end - code.len();
-            let op = bytes(&mut code, 1)?[0];
-            let args = signatures::operands(op, &mut code)?;
-            signatures::branch_targets(op, args, pc, |target| last = last.max(target))?;
+            let instruction = Instruction::read(&mut code)?;
+            let op = instruction.opcode;
+            instruction.branch_targets(pc, |target| last = last.max(target))?;
             if !matches!(op, 0x77..=0x7a) || last > pc || !matches!(code, [1..=15, _, _, ..]) {
                 continue;
             }
@@ -298,8 +299,8 @@ fn initial_receiver_store(mut code: &[u8], pool: &[[u8; 4]]) -> Result<u16> {
     let mut top_is_this = false;
     let mut below_is_this = false;
     while !code.is_empty() {
-        let op = bytes(&mut code, 1)?[0];
-        let args = signatures::operands(op, &mut code)?;
+        let instruction = Instruction::read(&mut code)?;
+        let (op, args) = (instruction.opcode, instruction.args);
         match op {
             0x01..=0x08 | 0x10..=0x11 | 0x15..=0x16 | 0x18..=0x1f | 0x7b..=0x7d | 0xad..=0xaf => {
                 below_is_this = top_is_this;
@@ -308,11 +309,7 @@ fn initial_receiver_store(mut code: &[u8], pool: &[[u8; 4]]) -> Result<u16> {
             // newarray, anewarray, arraylength and s2b replace the top word.
             0x90..=0x92 | 0x5b => top_is_this = false,
             0x87..=0x89 | 0xb1..=0xb3 | 0xb5..=0xb8 if below_is_this || op >= 0xb5 => {
-                let cp = match args {
-                    [lo] => usize::from(*lo),
-                    [hi, lo] => usize::from(u16::from_be_bytes([*hi, *lo])),
-                    _ => return Err(Error::Encoding),
-                };
+                let cp = instruction.pool_index()?;
                 return match pool.get(cp) {
                     Some(&[2, hi, lo, _]) if hi < 0x80 => Ok(u16::from_be_bytes([hi, lo])),
                     _ => Err(Error::Encoding),

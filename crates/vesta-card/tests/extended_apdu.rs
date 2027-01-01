@@ -26,7 +26,7 @@ fn card_with_applet(pe: &[u8], setup: impl FnOnce(&mut vesta_profile::InstalledP
     setup(&mut image);
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.add_profile(CardProfile {
-        image,
+        image: image.into(),
         details: ProfileDetails::default(),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
         name: Some(String::new()),
@@ -1443,7 +1443,7 @@ fn rmi_ids_are_unique_across_installed_profiles() {
             .unwrap();
         assert_eq!(app.process(&select, true).unwrap()[10..12], [0, 1]);
         CardProfile {
-            image,
+            image: image.into(),
             details: ProfileDetails::default(),
             isdp_aid: vesta_card::isdp_aid(0x10 + u16::from(number))
                 .unwrap()

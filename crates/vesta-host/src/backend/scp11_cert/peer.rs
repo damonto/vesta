@@ -2,19 +2,20 @@
 //! outstanding PSO in this SD, including on another logical channel.
 use super::{Certificate, Result, Scp11Domain, Sw};
 use crate::storage::access::registry as registry_records;
+use crate::storage::schema::execute_one;
 use crate::storage::{fields, OptionalRecord, Store};
-use crate::{backend::map_storage_error, storage::schema::execute_one};
 
 fn generation(db: &Store, domain: &Scp11Domain<'_>) -> Result<i64> {
-    Ok(map_storage_error(
-        db.query_row(
-            registry_records::SCP11_PEERS_GENERATION,
-            fields![domain.iccid, domain.sd.aid],
-            |row| row.get(0),
-        )
-        .optional(),
-    )?
-    .unwrap_or(0))
+    Ok(db
+        .card_result(
+            db.query_row(
+                registry_records::SCP11_PEERS_GENERATION,
+                fields![domain.iccid, domain.sd.aid],
+                |row| row.get(0),
+            )
+            .optional(),
+        )?
+        .unwrap_or(0))
 }
 
 fn context(generation: i64, certificate: &[u8]) -> Vec<u8> {
@@ -28,7 +29,7 @@ pub(super) fn present(
     persist: bool,
 ) -> Result<Vec<u8>> {
     if persist {
-        map_storage_error(execute_one(
+        db.card_result(execute_one(
             db,
             registry_records::SAVE_SCP11_PEERS,
             fields![domain.iccid, domain.sd.aid, raw],
@@ -55,7 +56,7 @@ pub(in crate::backend) fn persistent_peer(
     db: &Store,
     domain: &Scp11Domain<'_>,
 ) -> Result<Option<Vec<u8>>> {
-    map_storage_error(
+    db.card_result(
         db.query_row(
             registry_records::READ_SCP11_PEERS,
             fields![domain.iccid, domain.sd.aid],
@@ -66,7 +67,7 @@ pub(in crate::backend) fn persistent_peer(
 }
 
 pub(in crate::backend) fn invalidate(db: &Store, iccid: &[u8; 10], aid: &[u8]) -> Result<()> {
-    map_storage_error(execute_one(
+    db.card_result(execute_one(
         db,
         registry_records::SAVE_SCP11_PEERS_BY_ICCID_AID_GENERATION,
         fields![iccid, aid],

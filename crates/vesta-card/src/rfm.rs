@@ -78,6 +78,9 @@ impl From<[u8; 3]> for OtaOrigin {
 struct Session {
     instance: Vec<u8>,
     channel: Channel,
+    // A compact RFM script consumes the whole response even on a length
+    // error. A contact channel can instead retry and paginate GET RESPONSE.
+    pending: Option<(u16, Vec<u8>)>,
     adf: Vec<u8>,
     mf_rights: [FileAccessDomain; 2],
     adf_rights: [FileAccessDomain; 2],
@@ -362,6 +365,7 @@ impl Session {
         };
         Ok(Self {
             instance: instance.aid.into(),
+            pending: None,
             channel: Channel {
                 aid,
                 directory: adf.clone(),
@@ -434,31 +438,30 @@ impl Session {
             Some(fid) => image.entry(&path, fid).map(|f| f.life_cycle),
             None => image.directory(&path).map(|d| d.life_cycle),
         };
-        self.channel.pending_status = match life_cycle {
+        let status = match life_cycle {
             Some(4 | 6) => 0x6283,
             Some(0x0c..=0x0f) => 0x6285,
             _ => 0x9000,
         };
-        self.channel.pending = if cmd.p2 != 12 {
-            card.fcp(image.file_tree(), &path, fid)
-                .ok_or(Sw::DATA)?
-                .into()
+        let data = if cmd.p2 != 12 {
+            card.fcp(image.file_tree(), &path, fid).ok_or(Sw::DATA)?
         } else {
-            Default::default()
+            Vec::new()
         };
         self.channel.object = None;
         self.channel.directory = path;
         self.channel.fid = fid;
         self.channel.record = None;
-        Ok(self.pending_reply())
+        Ok(self.pending_reply(status, data))
     }
 
     // A compact case-4 command leaves data for the following GET RESPONSE.
-    fn pending_reply(&self) -> (u16, Vec<u8>) {
-        let len = self.channel.pending.len();
+    fn pending_reply(&mut self, status: u16, data: Vec<u8>) -> (u16, Vec<u8>) {
+        let len = data.len();
+        self.pending = Some((status, data));
         (
             if len == 0 {
-                self.channel.pending_status
+                status
             } else {
                 0x6100 | u16::from(len.min(256) as u8)
             },
@@ -544,9 +547,7 @@ impl Session {
         if let Some(length) = updated {
             self.record_update(image, fid, 1, usize::from(length));
         }
-        self.channel.pending = data.into();
-        self.channel.pending_status = 0x9000;
-        Ok(self.pending_reply())
+        Ok(self.pending_reply(0x9000, data))
     }
 
     fn object_command(
@@ -631,7 +632,7 @@ impl Session {
             if cmd.p1 != 0 || cmd.p2 != 0 {
                 return Err(Sw::PARAM);
             }
-            let mut pending = Vec::from(core::mem::take(&mut self.channel.pending));
+            let (status, mut pending) = self.pending.take().ok_or(Sw::CONDITIONS)?;
             if pending.is_empty() {
                 return Err(Sw::CONDITIONS);
             }
@@ -644,16 +645,14 @@ impl Session {
                     return Ok((0x62f1, pending));
                 }
             }
-            return Ok((self.channel.pending_status, pending));
+            return Ok((status, pending));
         }
-        self.channel.pending.clear();
+        self.pending = None;
         if matches!(cmd.ins, 0xcb | 0xdb) {
             let (sw, data) = self.object_command(card, index, cmd)?;
             if cmd.ins == 0xcb && cmd.p2 & 0x80 != 0 {
                 // The compact T=0 first block is case 4. GET RESPONSE collects the object.
-                self.channel.pending = data.into();
-                self.channel.pending_status = sw;
-                return Ok(self.pending_reply());
+                return Ok(self.pending_reply(sw, data));
             }
             return Ok((sw, data));
         }

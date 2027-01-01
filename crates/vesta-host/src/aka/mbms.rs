@@ -3,7 +3,7 @@ use crate::storage::access::credentials as credential_records;
 mod mikey;
 mod records;
 
-use super::{gba, STORE};
+use super::gba;
 use crate::der::{next, single, wrap, Result};
 use crate::storage::{fields, OptionalRecord, Store};
 use mikey::{Delivery, Ids, Message, ServiceKey};
@@ -85,17 +85,17 @@ fn newer(stamp: u32, previous: u32) -> Result<()> {
     }
 }
 
-fn written(count: crate::storage::Result<usize>) -> Result<()> {
-    if count.map_err(|_| STORE)? == 1 {
-        Ok(())
-    } else {
-        Err(STORE)
-    }
+fn written(db: &Store, count: crate::storage::Result<usize>) -> Result<()> {
+    db.card_result(count.and_then(crate::storage::schema::expect_one))
 }
 
 impl App<'_> {
     fn records(&self, fid: u16) -> Result<Records<'_>> {
         Records::read(self.profile, &self.path, fid)
+    }
+
+    fn apply(&mut self, edit: RecordEdit) -> Result<()> {
+        self.db.card_result(edit.apply(self.profile, &self.path))
     }
 
     fn stored_service(&self, message: &Message<'_>, index: usize) -> Result<Option<StoredService>> {
@@ -121,7 +121,7 @@ impl App<'_> {
                 },
             )
             .optional()
-            .map_err(|_| STORE)
+            .map_err(|e| self.db.card_error(e))
     }
 
     fn generated_muk(&self, naf: &[u8]) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>)> {
@@ -139,11 +139,11 @@ impl App<'_> {
                 },
             )
             .optional()
-            .map_err(|_| STORE)?
+            .map_err(|e| self.db.card_error(e))?
             .ok_or(Sw::CONDITIONS)?;
         let mut visible = self
             .records(NAF)?
-            .record(record.checked_sub(1).ok_or(STORE)?)?;
+            .record(gba::naf_record_index(self.db, record)?)?;
         if next(&mut visible, 0x80)?.value != naf || next(&mut visible, 0x81)?.value != btid {
             return Err(Sw::CONDITIONS);
         }
@@ -180,7 +180,7 @@ impl App<'_> {
                 },
             )
             .optional()
-            .map_err(|_| STORE)?;
+            .map_err(|e| self.db.card_error(e))?;
         let mut public_counter = None;
         if let Some((_, _, stamp)) = current.filter(|(_, seen, _)| seen.responder == btid) {
             public_counter = Some(stamp);
@@ -191,9 +191,8 @@ impl App<'_> {
                 initiator: ids.initiator,
                 responder: &btid,
             };
-            users
-                .edit(index, &records::user_record(generated, 0))?
-                .apply(self.profile, &self.path)?;
+            let edit = users.edit(index, &records::user_record(generated, 0))?;
+            self.apply(edit)?;
         }
         if ids.responder != btid {
             let (_, previous, _) = last
@@ -230,24 +229,30 @@ impl App<'_> {
                 credential_records::REMOVE_MBMS_USER,
                 fields![self.iccid, self.aid, index, ids.initiator],
             )
-            .map_err(|_| STORE)?;
-        written(self.db.execute(
-            credential_records::SAVE_MBMS_USER,
-            fields![
-                self.iccid,
-                self.aid,
-                ids.initiator,
-                ids.responder,
-                index,
-                key.as_slice(),
-                message.timestamp
-            ],
-        ))?;
-        written(self.db.execute(
-            credential_records::SET_GBA_NAF_LAST_USE_BY_NAF_ICCID_AID,
-            fields![self.iccid, self.aid, naf],
-        ))?;
-        user_edit.apply(self.profile, &self.path)?;
+            .map_err(|e| self.db.card_error(e))?;
+        written(
+            self.db,
+            self.db.execute(
+                credential_records::SAVE_MBMS_USER,
+                fields![
+                    self.iccid,
+                    self.aid,
+                    ids.initiator,
+                    ids.responder,
+                    index,
+                    key.as_slice(),
+                    message.timestamp
+                ],
+            ),
+        )?;
+        written(
+            self.db,
+            self.db.execute(
+                credential_records::SET_GBA_NAF_LAST_USE_BY_NAF_ICCID_AID,
+                fields![self.iccid, self.aid, naf],
+            ),
+        )?;
+        self.apply(user_edit)?;
         Ok(receipt)
     }
 
@@ -300,24 +305,27 @@ impl App<'_> {
                     slots.get(1).map(|s| s.id)
                 ],
             )
-            .map_err(|_| STORE)?;
-        written(self.db.execute(
-            credential_records::SAVE_MBMS_SERVICE,
-            fields![
-                self.iccid,
-                self.aid,
-                message.domain,
-                message.service_id,
-                index,
-                key,
-                random,
-                received.lower,
-                received.upper,
-                streaming,
-                stamp
-            ],
-        ))?;
-        edit.apply(self.profile, &self.path)
+            .map_err(|e| self.db.card_error(e))?;
+        written(
+            self.db,
+            self.db.execute(
+                credential_records::SAVE_MBMS_SERVICE,
+                fields![
+                    self.iccid,
+                    self.aid,
+                    message.domain,
+                    message.service_id,
+                    index,
+                    key,
+                    random,
+                    received.lower,
+                    received.upper,
+                    streaming,
+                    stamp
+                ],
+            ),
+        )?;
+        self.apply(edit)
     }
 
     fn traffic(&mut self, message: &Message<'_>, sequence: u16) -> Result<Vec<u8>> {
@@ -347,18 +355,21 @@ impl App<'_> {
         let result = mikey::traffic_key(&plain, stored.streaming)?;
         slot.timestamp = message.timestamp;
         let edit = file.edit(index, &records::service_record(&message.domain, &slots))?;
-        written(self.db.execute(
-            credential_records::SET_MBMS_SERVICE_LOWER_SEQ,
-            fields![
-                sequence,
-                message.timestamp,
-                self.iccid,
-                self.aid,
-                message.domain,
-                message.service_id
-            ],
-        ))?;
-        edit.apply(self.profile, &self.path)?;
+        written(
+            self.db,
+            self.db.execute(
+                credential_records::SET_MBMS_SERVICE_LOWER_SEQ,
+                fields![
+                    sequence,
+                    message.timestamp,
+                    self.iccid,
+                    self.aid,
+                    message.domain,
+                    message.service_id
+                ],
+            ),
+        )?;
+        self.apply(edit)?;
         Ok(result)
     }
 
@@ -371,8 +382,8 @@ impl App<'_> {
                 credential_records::REMOVE_MBMS_SERVICE_BY_DOMAIN_ID_ICCID_AID,
                 fields![self.iccid, self.aid, domain, group],
             )
-            .map_err(|_| STORE)?;
-        edit.apply(self.profile, &self.path)
+            .map_err(|e| self.db.card_error(e))?;
+        self.apply(edit)
     }
 
     fn delete_user(&mut self, ids: Ids<'_>) -> Result<()> {
@@ -391,10 +402,10 @@ impl App<'_> {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| STORE)?;
+            .map_err(|e| self.db.card_error(e))?;
         if let Some(number) = naf_record {
             let file = self.records(NAF)?;
-            let slot = number.checked_sub(1).ok_or(STORE)?;
+            let slot = gba::naf_record_index(self.db, number)?;
             let mut public = file.record(slot)?;
             if next(&mut public, 0x80).is_ok_and(|field| field.value == naf) {
                 edits.push(file.edit(slot, &[])?);
@@ -408,7 +419,7 @@ impl App<'_> {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| STORE)?;
+            .map_err(|e| self.db.card_error(e))?;
         let remove_bootstrap = rand.is_some_and(|rand| {
             self.profile
                 .image
@@ -423,26 +434,35 @@ impl App<'_> {
                 credential_records::REMOVE_MBMS_USER_BY_IDI_ICCID_AID,
                 fields![self.iccid, self.aid, ids.initiator],
             )
-            .map_err(|_| STORE)?;
+            .map_err(|e| self.db.card_error(e))?;
         if naf_record.is_some() {
-            written(self.db.execute(
-                credential_records::REMOVE_GBA_NAF_BY_NAF_ICCID_AID,
-                fields![self.iccid, self.aid, naf],
-            ))?;
+            written(
+                self.db,
+                self.db.execute(
+                    credential_records::REMOVE_GBA_NAF_BY_NAF_ICCID_AID,
+                    fields![self.iccid, self.aid, naf],
+                ),
+            )?;
         }
         if remove_bootstrap {
-            written(self.db.execute(
-                credential_records::REMOVE_GBA_BOOTSTRAP,
-                fields![self.iccid, self.aid],
-            ))?;
+            written(
+                self.db,
+                self.db.execute(
+                    credential_records::REMOVE_GBA_BOOTSTRAP,
+                    fields![self.iccid, self.aid],
+                ),
+            )?;
             self.profile
                 .image
                 .contents_mut(&self.path, GBABP)
-                .ok_or(STORE)?
+                .ok_or_else(|| {
+                    self.db
+                        .card_error("cannot clear the selected GBA bootstrap file")
+                })?
                 .fill(0xff);
         }
         for edit in edits {
-            edit.apply(self.profile, &self.path)?;
+            self.apply(edit)?;
         }
         Ok(())
     }

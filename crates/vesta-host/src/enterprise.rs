@@ -2,11 +2,10 @@
 use crate::storage::access::profiles as profile_records;
 use crate::storage::{fields, OptionalRecord, Store};
 use crate::{
-    backend::map_storage_error,
     download::{Metadata, Reason},
     Error,
 };
-use vesta_card::{EnterpriseConfiguration, ProfilePolicyRules, Sw};
+use vesta_card::{EnterpriseConfiguration, ProfilePolicyRules};
 
 pub(super) fn load(db: &Store, iccid: &[u8; 10]) -> Result<Option<EnterpriseConfiguration>, Error> {
     db.query_row(
@@ -38,14 +37,14 @@ pub(super) struct Directory<'a>(pub(super) &'a Store);
 
 impl vesta_rsp::policy::Directory for Directory<'_> {
     fn contains(&self, iccid: &[u8; 10]) -> vesta_card::Result<bool> {
-        map_storage_error(self.0.query_row(
+        self.0.card_result(self.0.query_row(
             profile_records::HAS_PROFILES,
             [iccid.as_slice()],
             |r| r.get(0),
         ))
     }
     fn isdp_in_use(&self, aid: &[u8; 16]) -> vesta_card::Result<bool> {
-        map_storage_error(self.0.query_row(
+        self.0.card_result(self.0.query_row(
             profile_records::HAS_PROFILES_BY_ALL,
             [aid.as_slice()],
             |r| r.get(0),
@@ -54,17 +53,17 @@ impl vesta_rsp::policy::Directory for Directory<'_> {
     fn rat(&self) -> vesta_card::Result<std::borrow::Cow<'_, vesta_card::RulesAuthorisationTable>> {
         crate::runtime::configuration::factory_rat(self.0)
             .map(std::borrow::Cow::Owned)
-            .map_err(|_| Sw(0x6581))
+            .map_err(|e| self.0.card_error(e))
     }
     fn has_operational(&self) -> vesta_card::Result<bool> {
-        map_storage_error(self.0.query_row(
+        self.0.card_result(self.0.query_row(
             profile_records::HAS_PROFILES_BY_ALL_HAS_OPERATIONAL,
             [],
             |r| r.get(0),
         ))
     }
     fn has_ppr1(&self) -> vesta_card::Result<bool> {
-        map_storage_error(self.0.query_row(
+        self.0.card_result(self.0.query_row(
             profile_records::HAS_PROFILES_BY_ALL_HAS_PPR1,
             [ProfilePolicyRules::PPR1],
             |r| r.get(0),
@@ -77,10 +76,11 @@ impl vesta_rsp::policy::Directory for Directory<'_> {
         let db = self.0;
         let stmt =
             db.request(profile_records::PROFILE_ENTERPRISE_CONFIGURATION_CONFIGURATION_BY_ALL);
-        let rows = map_storage_error(stmt.query([]))?;
+        let rows = self.0.card_result(stmt.query([]))?;
         for row in rows {
-            let bytes: Vec<u8> = map_storage_error(row.get(0))?;
-            let current = EnterpriseConfiguration::parse(&bytes).map_err(|_| Sw(0x6581))?;
+            let bytes: Vec<u8> = self.0.card_result(row.get(0))?;
+            let current = EnterpriseConfiguration::parse(&bytes)
+                .map_err(|_| db.card_error("invalid stored enterprise configuration"))?;
 
             if let Some(reason) = check(&current) {
                 return Ok(Some(reason));

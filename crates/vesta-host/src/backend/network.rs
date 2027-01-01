@@ -1,6 +1,5 @@
-use super::{map_storage_error, Backend};
-use crate::storage::access::credentials as credential_records;
-use crate::storage::schema::expect_one;
+use super::Backend;
+use crate::storage::access::credentials::EapSimBinding;
 use vesta_card::{CardProfile, GsmDiallingNumber, Result, Sw};
 
 impl vesta_card::NetworkBackend for Backend<'_> {
@@ -52,7 +51,7 @@ impl vesta_card::NetworkBackend for Backend<'_> {
     }
 
     fn classic_sim_aka_aid(&mut self, iccid: &[u8; 10]) -> Result<Option<Vec<u8>>> {
-        self.storage_result(crate::aka::classic_sim::binding(self.db, iccid))
+        crate::aka::classic_sim::binding(&self.tx, iccid)
     }
 
     fn eap_sim_identity(
@@ -77,31 +76,15 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         df: u16,
         key_reference: u8,
     ) -> Result<vesta_card::EapSimState> {
-        use crate::storage::{fields, OptionalRecord};
-        use vesta_card::{EapSimReauth, EapSimState};
         let permanent = self.eap_sim_identity(profile, aid, df, key_reference)?;
-        let saved = self
-            .db
-            .query_row(
-                credential_records::READ_EAP_SIM_STATE,
-                fields![profile.wire_iccid(), aid, df, key_reference, permanent],
-                |r| {
-                    Ok(EapSimState {
-                        pseudonym: r.get(0)?,
-                        reauth: match r.get(1)? {
-                            Some(identity) => Some(EapSimReauth {
-                                identity,
-                                mk: r.get(2)?,
-                                counter: r.get(3)?,
-                            }),
-                            None => None,
-                        },
-                    })
-                },
-            )
-            .optional();
-        self.storage_result(map_storage_error(saved))
-            .map(Option::unwrap_or_default)
+        let binding = EapSimBinding {
+            iccid: profile.wire_iccid(),
+            aid,
+            df,
+            key_reference,
+            permanent: &permanent,
+        };
+        self.storage(self.tx.eap_sim_state(binding))
     }
 
     fn save_eap_sim_state(
@@ -113,22 +96,14 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         state: &vesta_card::EapSimState,
     ) -> Result<()> {
         let permanent = self.eap_sim_identity(profile, aid, df, key_reference)?;
-        let reauth = state.reauth.as_ref();
-        let write = self.db.execute(
-            credential_records::SAVE_EAP_SIM_STATE,
-            crate::storage::fields![
-                profile.wire_iccid(),
-                aid,
-                df,
-                key_reference,
-                permanent,
-                state.pseudonym,
-                reauth.map(|v| &v.identity),
-                reauth.map(|v| &v.mk),
-                reauth.map(|v| v.counter)
-            ],
-        );
-        self.storage_result(map_storage_error(write.and_then(expect_one)))
+        let binding = EapSimBinding {
+            iccid: profile.wire_iccid(),
+            aid,
+            df,
+            key_reference,
+            permanent: &permanent,
+        };
+        self.storage(self.tx.save_eap_sim_state(binding, state))
     }
 
     fn authenticate_eap(
@@ -159,9 +134,7 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         context: u8,
         data: &[u8],
     ) -> Result<Vec<u8>> {
-        self.storage_result(crate::aka::authenticate(
-            self.db, profile, aid, context, data,
-        ))
+        crate::aka::authenticate(&self.tx, profile, aid, context, data)
     }
 
     fn authenticate_isim_digest(
@@ -187,7 +160,7 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         aid: &[u8],
         data: &[u8],
     ) -> Result<Vec<u8>> {
-        self.storage_result(crate::aka::gba::authenticate(self.db, profile, aid, data))
+        crate::aka::gba::authenticate(&self.tx, profile, aid, data)
     }
 
     fn authenticate_mbms(
@@ -196,13 +169,11 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         aid: &[u8],
         request: &[u8],
     ) -> Result<Vec<u8>> {
-        self.storage_result(crate::aka::mbms::authenticate(
-            self.db, profile, aid, request,
-        ))
+        crate::aka::mbms::authenticate(&self.tx, profile, aid, request)
     }
 
     fn gba_endpoints(&mut self, profile: &CardProfile) -> Result<Vec<Vec<u8>>> {
-        self.storage_result(crate::aka::gba::local::master::endpoints(self.db, profile))
+        crate::aka::gba::local::master::endpoints(&self.tx, profile)
     }
 
     fn gba_begin_connection(
@@ -211,9 +182,7 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         aid: &[u8],
         request: &[u8],
     ) -> Result<vesta_card::EstablishedConnection> {
-        self.storage_result(crate::aka::gba::local::connection::begin(
-            self.db, profile, aid, request,
-        ))
+        crate::aka::gba::local::connection::begin(&self.tx, profile, aid, request)
     }
 
     fn gba_master_live(
@@ -222,9 +191,7 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         aid: &[u8],
         id: &[u8; 16],
     ) -> Result<bool> {
-        self.storage_result(crate::aka::gba::local::connection::live(
-            self.db, profile, aid, id,
-        ))
+        crate::aka::gba::local::connection::live(&self.tx, profile, aid, id)
     }
 
     fn manage_gba_sa(
@@ -234,9 +201,7 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         procedure: u8,
         request: &[u8],
     ) -> Result<Vec<u8>> {
-        self.storage_result(crate::aka::gba::local::master::manage(
-            self.db, profile, aid, procedure, request,
-        ))
+        crate::aka::gba::local::master::manage(&self.tx, profile, aid, procedure, request)
     }
 
     fn authenticate_gba_local(
@@ -245,8 +210,6 @@ impl vesta_card::NetworkBackend for Backend<'_> {
         aid: &[u8],
         data: &[u8],
     ) -> Result<Vec<u8>> {
-        self.storage_result(crate::aka::gba::local::authenticate(
-            self.db, profile, aid, data,
-        ))
+        crate::aka::gba::local::authenticate(&self.tx, profile, aid, data)
     }
 }

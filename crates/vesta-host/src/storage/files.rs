@@ -97,11 +97,22 @@ fn stored_content(db: &Store, file: &Record) -> Result<Vec<u8>, Error> {
     stored["content"].take_blob()
 }
 
-pub(super) fn restore_layout(
-    db: &Store,
-    iccid: &[u8; 10],
-    image: &mut InstalledProfile,
-) -> Result<(), Error> {
+#[derive(Clone)]
+pub(super) struct FileLayout {
+    structure: Option<Vec<u8>>,
+    sizes: Vec<(Vec<u8>, u16, usize)>,
+    ber: Vec<vesta_profile::ber_file::StoredFile>,
+}
+
+impl FileLayout {
+    pub(super) fn apply(&self, image: &mut InstalledProfile) -> Result<(), Error> {
+        image
+            .restore_file_layout(self.structure.as_deref(), &self.sizes, self.ber.clone())
+            .map_err(|e| format!("invalid stored EF size or file structure: {e:?}").into())
+    }
+}
+
+pub(super) fn read_layout(db: &Store, iccid: &[u8; 10]) -> Result<FileLayout, Error> {
     let owner = iccid.field()?;
     let by_profile = [("iccid", &owner)];
     let mut sizes = Vec::new();
@@ -128,17 +139,34 @@ pub(super) fn restore_layout(
             data: stored_content(db, &file)?,
         });
     }
-    image
-        .restore_file_layout(structure.as_deref(), &sizes, ber)
-        .map_err(|e| format!("invalid stored EF size or file structure: {e:?}"))?;
-    Ok(())
+    Ok(FileLayout {
+        structure,
+        sizes,
+        ber,
+    })
 }
 
-pub(super) fn restore_contents(
-    db: &Store,
-    iccid: &[u8; 10],
-    image: &mut InstalledProfile,
-) -> Result<(), Error> {
+pub(super) enum FileChange {
+    Contents(Vec<u8>, u16, zeroize::Zeroizing<Vec<u8>>),
+    Active(Vec<u8>, u16, bool),
+    Terminated(Vec<u8>),
+}
+
+impl FileChange {
+    pub(super) fn apply(&self, image: &mut InstalledProfile) -> Result<(), Error> {
+        match self {
+            Self::Contents(parent, fid, content) => {
+                image.restore_content(parent, *fid, content.to_vec())
+            }
+            Self::Active(parent, fid, active) => image.restore_active(parent, *fid, *active),
+            Self::Terminated(path) => image.restore_termination(path),
+        }
+        .map_err(|e| format!("invalid stored EF overlay: {e:?}").into())
+    }
+}
+
+pub(super) fn read_changes(db: &Store, iccid: &[u8; 10]) -> Result<Vec<FileChange>, Error> {
+    let mut changes = Vec::new();
     let owner = iccid.field()?;
     let by_profile = [("iccid", &owner)];
     for mut file in db.matching(&layout::PROFILE_FILES, &by_profile)? {
@@ -154,9 +182,7 @@ pub(super) fn restore_contents(
         if vesta_profile::is_environment_classes(parent, fid) {
             return Err("stored Profile overrides platform environment classes".into());
         }
-        image
-            .restore_content(parent, fid, content)
-            .map_err(|e| format!("invalid stored EF: {e:?}"))?;
+        changes.push(FileChange::Contents(parent.to_vec(), fid, content.into()));
     }
     for file in db.matching(&layout::PROFILE_FILE_STATUS, &by_profile)? {
         let parent = file["parent"].as_blob()?;
@@ -164,14 +190,14 @@ pub(super) fn restore_contents(
         if vesta_profile::is_environment_classes(parent, fid) {
             return Err("stored Profile overrides platform environment classes".into());
         }
-        image
-            .restore_active(parent, fid, file.get("active")?)
-            .map_err(|e| format!("invalid stored EF status: {e:?}"))?;
+        changes.push(FileChange::Active(
+            parent.to_vec(),
+            fid,
+            file.get("active")?,
+        ));
     }
     for file in db.matching(&layout::PROFILE_TERMINATED_ENTRIES, &by_profile)? {
-        image
-            .restore_termination(file["path"].as_blob()?)
-            .map_err(|e| format!("invalid stored file termination: {e:?}"))?;
+        changes.push(FileChange::Terminated(file.get("path")?));
     }
-    Ok(())
+    Ok(changes)
 }

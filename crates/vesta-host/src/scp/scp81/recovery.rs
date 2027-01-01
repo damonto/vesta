@@ -78,7 +78,7 @@ pub(crate) fn park(db: &Store, port: u8) -> crate::storage::Result<()> {
 }
 
 pub(crate) fn restore(db: &Store, card: &mut Card) -> Result<()> {
-    let store = |_| Sw(0x6581);
+    let store = |error| db.card_error(error);
     let port = card.current_port();
     let stmt = db.request(registry_records::READ_SCP81_SESSIONS);
     let rows = stmt.query([port]).map_err(store)?;
@@ -90,7 +90,8 @@ pub(crate) fn restore(db: &Store, card: &mut Card) -> Result<()> {
             domain: row.get(1).map_err(store)?,
             tar: row.get(2).map_err(store)?,
             attempts: row.get(3).map_err(store)?,
-            addresses: decode_addresses(&address_blob).map_err(|_| Sw(0x6581))?,
+            addresses: decode_addresses(&address_blob)
+                .map_err(|_| db.card_error("invalid persisted SCP81 addresses"))?,
             client: row.get(5).map_err(store)?,
         };
 
@@ -109,7 +110,7 @@ pub(crate) fn restore(db: &Store, card: &mut Card) -> Result<()> {
             .map_err(store)?
             != count
     {
-        return Err(Sw(0x6581));
+        return Err(db.card_error("SCP81 session count changed"));
     }
     Ok(())
 }

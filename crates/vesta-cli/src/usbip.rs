@@ -378,7 +378,16 @@ impl Device {
                     );
                 }
                 let count = u.len.min(remaining.len());
-                let accepted = u.complete(stream, &remaining[..count])?;
+                let accepted = match u.complete(stream, &remaining[..count]) {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        if message.kind == ReplyKind::Apdu {
+                            message.kind = ReplyKind::Other;
+                            finish(None);
+                        }
+                        return Err(error);
+                    }
+                };
                 message.sent += count;
                 if message.sent == message.data.len() {
                     // CCID §3.1 requires a ZLP after every packet-aligned message.

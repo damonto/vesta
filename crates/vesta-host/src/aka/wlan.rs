@@ -3,7 +3,7 @@
 //! the WLAN root independently of the active 3G Access key.
 use super::{
     algorithm::{Algorithm, Milenage},
-    csim_success, STORE,
+    csim_success,
 };
 use crate::der::Result;
 use crate::storage::access::credentials as credential_records;
@@ -76,7 +76,7 @@ pub(crate) fn authenticate(
             |r| Ok((Milenage::new(r.get(0)?, r.get(1)?), r.get::<_, [u8; 6]>(2)?)),
         )
         .optional()
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     let service = vesta_card::CsimService::Wlan as u8;
     let generated = db
         .query_row(
@@ -90,7 +90,7 @@ pub(crate) fn authenticate(
             },
         )
         .optional()
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     let (mut apps, limit) = super::applications(&profile.image).map_err(|_| Sw::DATA)?;
     let (mut milenage, mut last) = match (factory, &generated) {
         (Some(config), _) => config,
@@ -137,8 +137,6 @@ pub(crate) fn authenticate(
             fields![sqn, iccid, aid, last],
         )
     };
-    if updated.map_err(|_| STORE)? != 1 {
-        return Err(STORE);
-    }
+    db.card_result(updated.and_then(crate::storage::schema::expect_one))?;
     Ok(csim_success(&out))
 }

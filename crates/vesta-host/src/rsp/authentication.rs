@@ -3,7 +3,7 @@ use crate::crypto::{certificate::X509, ec::PrivateKey};
 use crate::storage::access::profiles as profile_records;
 use crate::storage::Store;
 use crate::{
-    backend::{map_storage_error, Backend},
+    backend::Backend,
     identity::{crypto, ephemeral, verify, CardSigner, Identity, Server},
 };
 use std::sync::Arc;
@@ -35,7 +35,7 @@ impl vesta_rsp::authentication::AuthenticationPlatform for LinuxAuth<'_> {
         self.id.signers.select(legacy, v3).cloned()
     }
     fn check_crls(&self, peer: &Server, list: &[u8]) -> Result<Option<u32>> {
-        map_storage_error(crate::crl::check(
+        self.db.card_result(crate::crl::check(
             self.db,
             &peer.issuers(),
             &peer.auth,
@@ -43,7 +43,7 @@ impl vesta_rsp::authentication::AuthenticationPlatform for LinuxAuth<'_> {
         ))
     }
     fn contains(&self, iccid: &[u8]) -> Result<bool> {
-        map_storage_error(
+        self.db.card_result(
             self.db
                 .query_row(profile_records::HAS_PROFILES, [iccid], |row| row.get(0)),
         )
@@ -123,7 +123,7 @@ impl Backend<'_> {
         // replacement only after building the complete signed response.
         let challenge = std::mem::take(self.session).challenge;
 
-        let platform = LinuxAuth { id, db: self.db };
+        let platform = LinuxAuth { id, db: &self.tx };
         let (reply, accepted) = vesta_rsp::authentication::authenticate(
             &platform,
             body,

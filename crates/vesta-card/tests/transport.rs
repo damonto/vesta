@@ -126,6 +126,67 @@ fn split_request_is_delivered_once_and_chained_reply_is_channel_scoped() {
 }
 
 #[test]
+fn interrupted_response_is_reported_once_and_a_new_reply_replaces_it() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    let mut backend = Echo {
+        segments: Vec::new(),
+    };
+    card.power_on();
+    negotiate_lpa(&mut card, 7);
+    assert_eq!(card.transmit(&select_isdr(0)), [0x90, 0]);
+    let store = [0x80, 0xe2, 0x91, 0, 3, 0xbf, 0x2e, 0];
+    let get = [0, 0xc0, 0, 0, 0];
+    assert_eq!(card.transmit_with(&store, &mut backend), [0x61, 0]);
+    assert!(card.basic_t0_response_pending());
+    let prefix = card.transmit(&get);
+    assert_eq!(&prefix[256..], &[0x61, 44]);
+    assert_eq!(card.transmit(&get), [0x6c, 44]);
+    assert!(card.basic_t0_response_pending());
+    // A malformed command on another channel interrupts even a corrected retry.
+    assert_eq!(card.transmit(&[1, 0xc0]), [0x67, 0]);
+    assert!(!card.basic_t0_response_pending());
+    assert_eq!(card.transmit(&get), [0x6f, 0]);
+    assert_eq!(card.transmit(&get), [0x69, 0x85]);
+
+    assert_eq!(card.transmit_with(&store, &mut backend), [0x61, 0]);
+    card.interrupt_t0();
+    assert!(!card.basic_t0_response_pending());
+    assert_eq!(card.transmit_with(&store, &mut backend), [0x61, 0]);
+    assert_eq!(card.transmit(&get), prefix);
+    let tail = card.transmit(&[0x80, 0xc0, 0, 0, 44]);
+    assert_eq!(&tail[44..], &[0x90, 0]);
+    assert!(!card.basic_t0_response_pending());
+    assert_eq!(card.transmit(&get), [0x69, 0x85]);
+    assert_eq!(backend.segments.len(), 3);
+}
+
+#[test]
+fn t1_keeps_the_unread_suffix_across_an_unrelated_channel_command() {
+    let mut card = Card::new(vesta_card::Eid::EXAMPLE);
+    let mut backend = Echo {
+        segments: Vec::new(),
+    };
+    card.power_on();
+    card.set_transport(vesta_card::ApduTransport::T1 {
+        ifsc: 32,
+        ifsd: 32,
+        nad: 0,
+    });
+    negotiate_lpa(&mut card, 7);
+    assert_eq!(card.transmit(&[0, 0x70, 0, 0, 1]), [1, 0x90, 0]);
+    assert_eq!(card.transmit(&select_isdr(0)), [0x90, 0]);
+    let store = [0x80, 0xe2, 0x91, 0, 3, 0xbf, 0x2e, 0, 0];
+    let prefix = card.transmit_with(&store, &mut backend);
+    assert_eq!(&prefix[256..], &[0x61, 44]);
+    assert!(!card.basic_t0_response_pending());
+    assert_eq!(card.transmit(&[1, 0xa4, 0, 12, 2, 0x3f, 0]), [0x90, 0]);
+    let tail = card.transmit(&[0, 0xc0, 0, 0, 0]);
+    assert_eq!(&tail[..44], &(5..49).collect::<Vec<u8>>());
+    assert_eq!(&tail[44..], &[0x90, 0]);
+    assert_eq!(backend.segments.len(), 1);
+}
+
+#[test]
 fn store_data_without_lc_reports_wrong_length_and_resets_block_number() {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.power_on();

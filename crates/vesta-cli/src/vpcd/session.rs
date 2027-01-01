@@ -4,7 +4,7 @@ use std::{
     sync::atomic::AtomicBool,
     time::Duration,
 };
-use vesta_ccid::T0Transport;
+use vesta_ccid::{PendingResponse, T0Transport};
 
 struct Session<'a, C: ReaderBackend> {
     card: &'a mut C,
@@ -54,23 +54,22 @@ impl<'a, C: ReaderBackend> Session<'a, C> {
         if !self.powered {
             return Err(invalid("vpcd APDU while card is powered off"));
         }
-        let response = match self.protocol {
+        let response = PendingResponse::new(match self.protocol {
             Protocol::T0 => self.t0.transmit(self.card, command),
             Protocol::T1 => self.card.transmit(command),
-        };
-        log::debug!("vpcd response={response:02X?}");
-        let result = if response.len() < 2 {
+        });
+        let bytes = response.as_bytes();
+        log::debug!("vpcd response={bytes:02X?}");
+        let result = if bytes.len() < 2 {
             Err(invalid("vpcd response must contain a status word"))
         } else {
-            wire::send(writer, &response, timeout)
+            wire::send(writer, bytes, timeout)
         };
-        match result {
-            Ok(()) => self.card.response_delivered(&response),
-            Err(error) => {
-                self.card.response_abandoned();
-                return Err(error);
-            }
+        if let Err(error) = result {
+            response.abandon(self.card);
+            return Err(error);
         }
+        response.deliver(self.card);
         Ok(())
     }
 

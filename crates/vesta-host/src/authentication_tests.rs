@@ -252,11 +252,8 @@ fn exercise_signed_session(
             }
             card.info2()
         },
-        db: &db,
-        installed: None,
-        transaction: None,
-        storage_failed: false,
-        report_storage_changed: false,
+        tx: db.transaction().unwrap(),
+        effects: Default::default(),
         free_nvm_bytes: 0,
         free_ram_bytes: 0,
     };

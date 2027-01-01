@@ -6,7 +6,7 @@ use super::{
 use crate::storage::access::profiles as profile_records;
 use crate::storage::fields;
 use crate::{
-    backend::{map_storage_error, Backend},
+    backend::Backend,
     der::wrap,
     download::{Metadata, Reason},
     identity::{crypto, Identity},
@@ -45,9 +45,14 @@ impl Backend<'_> {
             &outcome,
         );
         // A signing failure after reserving a sequence number must abort the host transaction.
-        let sig = self.session.signer()?.sign(&pir).map_err(|_| Sw(0x6581))?;
+        let sig = self
+            .session
+            .signer()?
+            .sign(&pir)
+            .map_err(|_| self.tx.card_error("could not sign installation result"))?;
         let result = wrap(0xbf37, &[pir, sig].concat());
-        map_storage_error(store_notification(self.db, seq, 128, &meta, &result))?;
+        self.tx
+            .card_result(store_notification(&self.tx, seq, 128, &meta, &result))?;
         log::debug!(
             "Installation notification staged port={} transaction={:02X?} seq={seq} iccid={iccid:02X?} outcome={outcome:02X?}",
             self.port,
@@ -67,7 +72,8 @@ impl Backend<'_> {
         terminal: DownloadTerminal<'_>,
     ) -> Result<Vec<u8>> {
         let mut stage = Package::default();
-        crate::download::Stage::append(&mut stage, der).map_err(|_| Sw(0x6581))?;
+        crate::download::Stage::append(&mut stage, der)
+            .map_err(|_| self.tx.card_error("could not stage Profile package"))?;
         self.install_staged(id, aid, data, stage, terminal)
     }
 
@@ -82,7 +88,7 @@ impl Backend<'_> {
         let iccid = Some(data.iccid);
         // ES6 can change the reference rule between StoreMetadata and the final segment.
         if let Some(reason) = vesta_rsp::policy::installation_rejection(
-            &crate::enterprise::Directory(self.db),
+            &crate::enterprise::Directory(&self.tx),
             &data,
             DeviceCapabilities::from_terminal(terminal.lpa_capabilities),
             &aid,
@@ -134,7 +140,9 @@ impl Backend<'_> {
             },
         ) {
             Ok(image) => image,
-            Err(_) if der.read_failed() => return Err(Sw(0x6581)),
+            Err(_) if der.read_failed() => {
+                return Err(self.tx.card_error("could not read staged Profile package"))
+            }
             Err(error) => {
                 let seq = self.next_sequence()?;
                 return self.record_installation(
@@ -183,8 +191,9 @@ impl Backend<'_> {
             .concat(),
         );
         let result = self.record_installation(seq, iccid, success)?;
-        management_notification(self.db, Some(id), &data.iccid, 128).map_err(|_| Sw(0x6581))?;
-        self.installed = Some((
+        management_notification(&self.tx, Some(id), &data.iccid, 128)
+            .map_err(|e| self.tx.card_error(e))?;
+        self.effects.installed = Some((
             CardProfile {
                 details: vesta_card::ProfileDetails {
                     esim_port: 0,
@@ -216,7 +225,7 @@ impl Backend<'_> {
                         + image.file_tree().file_growth()
                         + image.profile_memory_charge().nonvolatile,
                 },
-                image,
+                image: image.into(),
                 isdp_aid: aid.to_vec(),
                 provider: Some(data.provider),
                 name: Some(data.name),
@@ -236,8 +245,8 @@ impl Backend<'_> {
         der: &mut Package,
         ara: Option<&vesta_profile::ara::RuleSet>,
     ) -> Result<()> {
-        map_storage_error(execute_one(
-            self.db,
+        self.tx.card_result(execute_one(
+            &self.tx,
             profile_records::INSERT_PROFILES,
             fields![
                 data.iccid.as_slice(),
@@ -249,78 +258,80 @@ impl Backend<'_> {
                 data.policy.mask()
             ],
         ))?;
-        der.persist(self.db, &data.iccid)?;
+        der.persist(&self.tx, &data.iccid)?;
         let signer = self.session.signer()?.id();
-        map_storage_error(execute_one(
-            self.db,
+        self.tx.card_result(execute_one(
+            &self.tx,
             profile_records::INSERT_PROFILE_SIGNERS,
             fields![data.iccid.as_slice(), signer.ci.as_slice(), signer.v3],
         ))?;
         if let vesta_card::ApduTransport::T1 { ifsc, ifsd, nad } = self.transport {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_INSTALL_T1,
                 fields![data.iccid.as_slice(), ifsc, ifsd, nad],
             ))?;
         }
         if let Some(policy) = ara {
-            map_storage_error(crate::ara::insert_policy(self.db, &data.iccid, policy))?;
+            self.tx
+                .card_result(crate::ara::insert_policy(&self.tx, &data.iccid, policy))?;
         }
         if let Some(config) = &data.rpm_configuration {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_RPM_CONFIGURATION,
                 fields![data.iccid.as_slice(), config.as_bytes()],
             ))?;
         }
         if let Some(config) = &data.enterprise {
-            map_storage_error(crate::enterprise::save(self.db, &data.iccid, config))?;
+            self.tx
+                .card_result(crate::enterprise::save(&self.tx, &data.iccid, config))?;
         }
         if let Some(config) = &data.device_change {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_DEVICE_CHANGE_CONFIGURATION,
                 fields![data.iccid.as_slice(), config.as_bytes()],
             ))?;
         }
         if let Some(config) = &data.lpr {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_LPR_CONFIGURATION,
                 fields![data.iccid.as_slice(), config.as_bytes()],
             ))?;
         }
         if let Some(records) = &data.android_carrier_rules {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_ANDROID_CARRIER_RULES,
                 fields![data.iccid.as_slice(), records],
             ))?;
         }
         if let Some(services) = &data.vendor_services {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_VENDOR_SERVICES,
                 fields![data.iccid.as_slice(), services],
             ))?;
         }
         if let Some(raw) = &data.dp_proprietary_data {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_DP_DATA,
                 fields![data.iccid.as_slice(), raw],
             ))?;
         }
         if let Some(owner) = &data.owner {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_OWNER,
                 fields![data.iccid.as_slice(), owner],
             ))?;
         }
         if data.hri_server_address.is_some() || data.service_description.is_some() {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_SERVICES,
                 fields![
                     data.iccid.as_slice(),
@@ -330,14 +341,14 @@ impl Backend<'_> {
             ))?;
         }
         if data.icon_type.is_some() {
-            map_storage_error(execute_one(
-                self.db,
+            self.tx.card_result(execute_one(
+                &self.tx,
                 profile_records::INSERT_PROFILE_ICONS,
                 fields![data.iccid.as_slice(), data.icon_type, data.icon],
             ))?;
         }
-        map_storage_error(save_subscriptions(
-            self.db,
+        self.tx.card_result(save_subscriptions(
+            &self.tx,
             &data.iccid,
             data.subscriptions.as_deref(),
         ))

@@ -674,14 +674,22 @@ fn failed_reset_markers_cannot_delete_a_profile_on_reopen() {
     );
     drop(db);
 
-    let reset = |host: &mut Host| command(host, 0xbf34, &[0x82, 2, 7, 0x80]);
+    let reset = hex("81e2910007bf34048202078000");
     for op in [Write::Insert, Write::Delete] {
         let mut host = Host::open(&path, None).unwrap();
         open_isdr(&mut host);
         assert_eq!(host.card.profiles().len(), 1);
         host.db
             .fail_write_across_reopen(Fault::new(op, "pending_memory_reset"));
-        assert_eq!(reset(&mut host), hex("6581"));
+        let (status, error) = host.command(&reset).unwrap_err();
+        assert_eq!(status, vesta_card::Sw(0x6581));
+        let cause = format!("injected {op:?} failure in pending_memory_reset");
+        let expected = if op == Write::Delete {
+            format!("{cause} (could not cancel pending memory reset: {cause})")
+        } else {
+            cause
+        };
+        assert_eq!(error.to_string(), expected);
         drop(host);
         let db = Store::open(&path).unwrap();
         let marker: Option<u8> = db
@@ -696,7 +704,7 @@ fn failed_reset_markers_cannot_delete_a_profile_on_reopen() {
     let mut host = Host::open(&path, None).unwrap();
     open_isdr(&mut host);
     assert_eq!(host.card.profiles().len(), 1);
-    assert_eq!(reset(&mut host), hex("bf34038001009000"));
+    assert_eq!(host.command(&reset).unwrap(), hex("bf34038001009000"));
     drop(host);
     assert!(Host::open(&path, None).unwrap().card.profiles().is_empty());
     std::fs::remove_file(path).unwrap();
@@ -861,7 +869,7 @@ fn memory_reset_recovers_each_mep_layout() {
             .card_transaction(|_, handler| {
                 handler.stage_memory_reset(0x80).unwrap();
                 // Roll back the second transaction while keeping the committed marker.
-                handler.storage_failed = true;
+                handler.tx.card_error("simulated interruption");
             })
             .is_err());
         drop(host);

@@ -49,7 +49,7 @@ fn card_with(image: vesta_profile::InstalledProfile) -> Card {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.add_profile(CardProfile {
         details: Default::default(),
-        image,
+        image: image.into(),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
         class: 0,
         name: Some("TS.48".into()),

@@ -200,6 +200,12 @@ impl PinSet {
         Ok(set)
     }
 
+    pub(super) fn from_snapshot(image: &InstalledProfile, state: &[u8]) -> Result<Self> {
+        let mut pins = Self::validated(image).map_err(|_| Sw::DATA)?;
+        pins.restore(state)?;
+        Ok(pins)
+    }
+
     pub(super) fn validated(image: &InstalledProfile) -> core::result::Result<Self, PeStatus> {
         let set = Self::from_records(image.file_tree())?;
         if let Some(pin) = set.pins.iter().find(|p| {

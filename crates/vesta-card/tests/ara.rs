@@ -25,7 +25,7 @@ fn profile_with_rules(rules: Option<AraRules>) -> CardProfile {
         .unwrap();
     assert!(file.status.success());
     CardProfile {
-        image: vesta_profile::install(&file.stdout).unwrap(),
+        image: vesta_profile::install(&file.stdout).unwrap().into(),
         details: ProfileDetails {
             ara: rules,
             ..Default::default()

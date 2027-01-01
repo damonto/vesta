@@ -2,9 +2,7 @@
 use super::NS;
 use crate::storage::access::messaging as message_records;
 use crate::storage::{fields, OptionalRecord, Store};
-use crate::{
-    aka::gba, backend::map_storage_error, crypto::tls_psk::Transport, scp::scp81::http::Decoder,
-};
+use crate::{aka::gba, crypto::tls_psk::Transport, scp::scp81::http::Decoder};
 use roxmltree::{Document, ParsingOptions};
 use vesta_card::{CardProfile, ProseResponse, ProseUpload, Result, Scp81Client, Sw};
 use vesta_scp::scp81::Tls;
@@ -41,7 +39,7 @@ pub(crate) fn confirm(
     server: &[u8],
     row: i64,
 ) -> Result<()> {
-    map_storage_error(crate::storage::schema::execute_one(
+    db.card_result(crate::storage::schema::execute_one(
         db,
         message_records::REMOVE_CAT_PROSE_REPORTS,
         fields![row, iccid, aid, server],
@@ -54,7 +52,7 @@ pub(crate) fn next(
     aid: &[u8],
     server: &[u8],
 ) -> Result<Option<ProseUpload>> {
-    let job = map_storage_error(
+    let job = db.card_result(
         db.query_row(
             message_records::READ_CAT_PROSE_REPORTS,
             fields![profile.wire_iccid(), aid, server],
@@ -76,11 +74,9 @@ pub(crate) fn next(
         Err(sw) => return Err(sw),
     };
     let body =
-        map_storage_error(
-            db.query_row(message_records::CAT_PROSE_REPORTS_DATA, [row], |r| r.get(0)),
-        )?;
+        db.card_result(db.query_row(message_records::CAT_PROSE_REPORTS_DATA, [row], |r| r.get(0)))?;
     let client = Client::new(&host, key.btid, key.key, tid, body)?;
-    map_storage_error(crate::storage::schema::execute_one(
+    db.card_result(crate::storage::schema::execute_one(
         db,
         message_records::SAVE_CAT_PROSE_ATTEMPTS,
         [row],

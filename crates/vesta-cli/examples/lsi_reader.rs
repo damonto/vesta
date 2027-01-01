@@ -74,7 +74,7 @@ fn card(upp: &str) -> Result<Card, Box<dyn Error>> {
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     let image = vesta_profile::install(&fs::read(upp)?).map_err(|_| "invalid test UPP")?;
     card.add_profile(CardProfile {
-        image,
+        image: image.into(),
         details: Default::default(),
         isdp_aid: vesta_card::FIRST_ISDP_AID.to_vec(),
         provider: Some(String::new()),

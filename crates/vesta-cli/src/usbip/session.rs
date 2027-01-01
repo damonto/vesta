@@ -8,7 +8,7 @@ use std::{
 };
 use vesta_ccid::{
     deferred::{ActivationResult, DeferredCard},
-    Protocol, T0Transport, Voltage, VoltageSupport,
+    PendingResponse, Protocol, T0Transport, Voltage, VoltageSupport,
 };
 
 struct Urb {
@@ -83,7 +83,7 @@ enum CardOperation {
         command: zeroize::Zeroizing<Vec<u8>>,
         cancelled: Arc<AtomicBool>,
     },
-    Delivered(Vec<u8>),
+    Delivered,
     Abandoned,
 }
 
@@ -119,6 +119,7 @@ fn card_loop(
     operations: Receiver<CardOperation>,
     events: Sender<Event>,
 ) {
+    let mut pending: Option<PendingResponse> = None;
     for operation in operations {
         match operation {
             CardOperation::Activate(id, voltages, cancelled) => {
@@ -133,7 +134,12 @@ fn card_loop(
                     let _ = events.send(Event::Activated(id, result));
                 }
             }
-            CardOperation::PowerOff => card.power_off(),
+            CardOperation::PowerOff => {
+                if let Some(response) = pending.take() {
+                    response.abandon(card);
+                }
+                card.power_off();
+            }
             CardOperation::Protocol(protocol) => card.set_protocol(protocol),
             CardOperation::Transfer {
                 id,
@@ -168,11 +174,24 @@ fn card_loop(
                         started.elapsed().as_micros()
                     );
                 }
-                let _ = events.send(Event::Finished(id, t0, data));
+                let response = PendingResponse::new(data);
+                let _ = events.send(Event::Finished(id, t0, response.as_bytes().to_vec()));
+                pending = Some(response);
             }
-            CardOperation::Delivered(data) => card.response_delivered(&data),
-            CardOperation::Abandoned => card.response_abandoned(),
+            CardOperation::Delivered => {
+                if let Some(response) = pending.take() {
+                    response.deliver(card);
+                }
+            }
+            CardOperation::Abandoned => {
+                if let Some(response) = pending.take() {
+                    response.abandon(card);
+                }
+            }
         }
+    }
+    if let Some(response) = pending {
+        response.abandon(card);
     }
 }
 
@@ -250,8 +269,8 @@ impl ReaderCard for CardPort {
         unreachable!("the USB session schedules APDUs on the card worker")
     }
 
-    fn response_delivered(&mut self, response: &[u8]) {
-        self.enqueue(CardOperation::Delivered(response.to_vec()));
+    fn response_delivered(&mut self, _: &[u8]) {
+        self.enqueue(CardOperation::Delivered);
     }
 
     fn response_abandoned(&mut self) {
@@ -742,9 +761,45 @@ mod tests {
         );
         assert!(card.try_recv().is_err());
         assert_eq!(read(&mut device, &mut reader, 64), [42, 0x90, 0]);
-        assert!(
-            matches!(card.try_recv().unwrap(), CardOperation::Delivered(data) if data == [42, 0x90, 0])
-        );
+        assert!(matches!(card.try_recv().unwrap(), CardOperation::Delivered));
+    }
+
+    #[test]
+    fn partial_bulk_in_write_abandons_the_apdu_once() {
+        // Four APDU bytes remain after the first read. Fail both an intermediate
+        // read and the final read after writing one byte of their payload.
+        for len in [2, 4] {
+            let (operations, card) = mpsc::sync_channel(4);
+            let mut reader = Reader::new(CardPort {
+                operations,
+                next_id: 1,
+                pending: None,
+            });
+            let mut device = Device::default();
+            pending(&mut device, 0, 7);
+            device.finish(&mut reader, 0, None, vec![0xa1, 0xa2, 0xa3, 0x90, 0]);
+            assert_eq!(
+                read(&mut device, &mut reader, 11),
+                [0x80, 5, 0, 0, 0, 0, 7, 0, 0, 0, 0xa1]
+            );
+            assert!(card.try_recv().is_err());
+
+            device.pending.push_back(ReadUrb {
+                seq: 2,
+                ep: 2,
+                len,
+                exact: false,
+            });
+            let mut wire = [0; 48 + 1]; // RET_SUBMIT header and one payload byte.
+            let error = device
+                .flush_card(&mut wire.as_mut_slice(), reader.card_mut())
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+            assert_eq!(wire[48], 0xa2);
+            assert!(matches!(card.try_recv(), Ok(CardOperation::Abandoned)));
+            device.abort_transfer(&mut reader);
+            assert!(card.try_recv().is_err());
+        }
     }
 
     #[test]
@@ -789,9 +844,7 @@ mod tests {
             assert_eq!(device.waiting(), Some(1));
             device.finish(&mut reader, 1, None, vec![1, 0x90, 0]);
             assert_eq!(read(&mut device, &mut reader, 64)[10..], [1, 0x90, 0]);
-            assert!(
-                matches!(card.try_recv().unwrap(), CardOperation::Delivered(data) if data == [1, 0x90, 0])
-            );
+            assert!(matches!(card.try_recv().unwrap(), CardOperation::Delivered));
         }
     }
 }

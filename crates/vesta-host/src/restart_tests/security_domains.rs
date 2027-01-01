@@ -465,7 +465,7 @@ fn gp_records_commit_with_snapshots_and_survive_reopen() {
     let iccid = wire_iccid(&image);
     host.card
         .add_profile(CardProfile {
-            image,
+            image: image.into(),
             details: Default::default(),
             isdp_aid: isdp.to_vec(),
             provider: Some(String::new()),
@@ -1846,7 +1846,7 @@ fn deleting_a_managed_load_reclaims_its_record_atomically() {
     image.delete_gp_load(&aid).unwrap();
     let mut card = Card::new(vesta_card::Eid::EXAMPLE);
     card.add_profile(CardProfile {
-        image,
+        image: image.into(),
         details: Default::default(),
         isdp_aid: isdp.to_vec(),
         provider: Some(String::new()),

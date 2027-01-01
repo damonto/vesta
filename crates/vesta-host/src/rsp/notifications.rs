@@ -2,7 +2,7 @@ use crate::storage::access::card as card_records;
 use crate::storage::access::profiles as profile_records;
 use crate::storage::{fields, Store};
 use crate::{
-    backend::{map_storage_error, Backend},
+    backend::Backend,
     identity::{Identity, SignerId},
     storage::schema::expect_one,
 };
@@ -178,9 +178,9 @@ impl Backend<'_> {
             v,
             |seq, mask| {
                 let delete = self
-                    .db
+                    .tx
                     .request(card_records::REMOVE_NOTIFICATIONS_BY_SEQ_EVENT);
-                let rows = map_storage_error(delete.execute(fields![seq, mask]))?;
+                let rows = self.tx.card_result(delete.execute(fields![seq, mask]))?;
                 Ok(rows != 0)
             },
             |metadata, seq, mask| {
@@ -191,11 +191,11 @@ impl Backend<'_> {
                     } else {
                         card_records::NOTIFICATIONS_RESULT
                     };
-                    let stmt = self.db.request(q);
-                    for row in map_storage_error(
+                    let stmt = self.tx.request(q);
+                    for row in self.tx.card_result(
                         stmt.query_map(fields![seq, mask], |r| r.get::<_, Vec<u8>>(0)),
                     )? {
-                        data.extend(map_storage_error(row)?);
+                        data.extend(self.tx.card_result(row)?);
                     }
                 }
                 Ok(data)
@@ -203,7 +203,7 @@ impl Backend<'_> {
         )
     }
     pub(super) fn next_sequence(&self) -> Result<u64> {
-        map_storage_error(allocate_sequence(self.db))
+        self.tx.card_result(allocate_sequence(&self.tx))
     }
 }
 

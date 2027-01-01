@@ -1,8 +1,8 @@
 //! Persistent PC3ch report assembly (TS 31.111 §7.12, TS 24.334 §11.3).
 use crate::storage::access::messaging as message_records;
 mod upload;
+use crate::storage::schema::expect_one;
 use crate::storage::{fields, OptionalRecord, Store};
-use crate::{backend::map_storage_error, storage::schema::expect_one};
 use roxmltree::{Document, ParsingOptions};
 pub(super) use upload::{confirm, next};
 use vesta_card::{Result, Sw};
@@ -83,7 +83,7 @@ pub(super) fn receive(
     available: u32,
 ) -> Result<()> {
     let owner = fields![iccid, aid, server];
-    let partial = map_storage_error(
+    let partial = db.card_result(
         db.query_row(
             message_records::READ_CAT_PROSE_REPORTS_BY_TRANSACTION_ID_SERVER_ICCID_AID,
             owner,
@@ -97,7 +97,7 @@ pub(super) fn receive(
     };
     let discard_partial = || -> Result<()> {
         if let Some(id) = row_id {
-            map_storage_error(
+            db.card_result(
                 db.execute(
                     message_records::REMOVE_CAT_PROSE_REPORTS_BY_ID_TRANSACTION_ID,
                     [id],
@@ -119,7 +119,7 @@ pub(super) fn receive(
             return Err(Sw::DATA);
         };
         // Recover a lost response when the terminal retransmits a complete report.
-        let already_stored: bool = map_storage_error(db.query_row(
+        let already_stored: bool = db.card_result(db.query_row(
             message_records::HAS_CAT_PROSE_REPORTS,
             fields![iccid, aid, server, id, data],
             |row| row.get(0),
@@ -133,13 +133,13 @@ pub(super) fn receive(
         return Err(Sw(0x6a84));
     }
     if let Some(id) = row_id {
-        map_storage_error(crate::storage::schema::execute_one(
+        db.card_result(crate::storage::schema::execute_one(
             db,
             message_records::SET_CAT_PROSE_REPORTS_TRANSACTION_ID,
             fields![transaction, data, id],
         ))
     } else {
-        let count: usize = map_storage_error(db.query_row(
+        let count: usize = db.card_result(db.query_row(
             message_records::COUNT_CAT_PROSE_REPORTS,
             fields![iccid, aid],
             |r| r.get(0),
@@ -147,7 +147,7 @@ pub(super) fn receive(
         if count >= MAX_REPORTS {
             return Err(Sw(0x6a84));
         }
-        map_storage_error(crate::storage::schema::execute_one(
+        db.card_result(crate::storage::schema::execute_one(
             db,
             message_records::INSERT_CAT_PROSE_REPORTS,
             fields![iccid, aid, server, transaction, data],

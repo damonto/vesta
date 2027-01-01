@@ -99,12 +99,16 @@ impl<C: ReaderBackend> Link<'_, C> {
             if self.reader.failed() {
                 return Err(Failed);
             }
-            let reply = self.reader.transmit(tpdu);
-            self.reader.response_delivered(&reply);
-            if self.reader.failed() || !(2..=258).contains(&reply.len()) {
+            let reply = vesta_ccid::PendingResponse::new(self.reader.transmit(tpdu));
+            if !(2..=258).contains(&reply.as_bytes().len()) {
+                reply.abandon(self.reader);
                 return Err(Failed);
             }
-            Ok(reply)
+            let bytes = reply.deliver(self.reader);
+            if self.reader.failed() {
+                return Err(Failed);
+            }
+            Ok(bytes)
         };
         match &mut self.t0 {
             Some(t0) => t0.try_transmit(apdu, send),

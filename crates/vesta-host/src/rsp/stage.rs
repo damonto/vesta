@@ -1,6 +1,5 @@
 //! Private staging for one authenticated download. Keep small UPPs in memory
 //! and spill larger ones to an anonymous file until the APDU commits.
-use crate::backend::map_storage_error;
 use crate::download::{InstallResult, Reason, Stage};
 use crate::storage::Store;
 use std::{
@@ -129,7 +128,7 @@ impl Package {
         }
     }
     pub(super) fn persist(&mut self, db: &Store, iccid: &[u8; 10]) -> Result<(), Sw> {
-        map_storage_error(crate::storage::packages::save(db, iccid, self))
+        db.card_result(crate::storage::packages::save(db, iccid, self))
     }
 }
 

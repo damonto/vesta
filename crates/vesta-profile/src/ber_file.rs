@@ -12,6 +12,7 @@ pub struct Limits {
 }
 
 /// Persisted limits and completed TLVs, keyed by the physical file entry.
+#[derive(Clone)]
 pub struct StoredFile {
     pub parent: Vec<u8>,
     pub fid: u16,

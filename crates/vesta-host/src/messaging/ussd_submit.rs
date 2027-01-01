@@ -1,14 +1,14 @@
 //! TS 31.115 §6.4 and Annex A. A long PoR is sent in 160-octet USSD strings.
+use crate::der::wrap;
 use crate::storage::access::messaging as message_records;
 use crate::storage::{fields, OptionalRecord, Store};
-use crate::{backend::map_storage_error, der::wrap};
 use vesta_card::{Result, Sw};
 
 const PART_SIZE: usize = 156; // PFI and the three-octet CCF precede the data.
 pub(crate) use vesta_scp::scp80::USSD_LIMIT as PACKET_LIMIT;
 
 pub(crate) fn ensure_slot(db: &Store, iccid: &[u8; 10], aid: &[u8]) -> Result<()> {
-    let busy: bool = map_storage_error(db.query_row(
+    let busy: bool = db.card_result(db.query_row(
         message_records::HAS_SCP80_NAA_USSD_SUBMIT,
         fields![iccid, aid],
         |r| r.get(0),
@@ -26,7 +26,7 @@ pub(crate) fn queue(db: &Store, iccid: &[u8; 10], aid: &[u8], packet: &[u8]) -> 
     }
     ensure_slot(db, iccid, aid)?;
     if packet.len() < 160 {
-        map_storage_error(crate::storage::schema::execute_one(
+        db.card_result(crate::storage::schema::execute_one(
             db,
             message_records::INSERT_SCP80_SHORT_USSD_SUBMIT,
             fields![iccid, aid, packet],
@@ -34,19 +34,19 @@ pub(crate) fn queue(db: &Store, iccid: &[u8; 10], aid: &[u8], packet: &[u8]) -> 
         return Ok(());
     }
     // Keep the last reference even after the terminal consumes the final part.
-    let changed = map_storage_error(db.execute(
+    let changed = db.card_result(db.execute(
         message_records::SAVE_SCP80_NAA_USSD_SUBMIT,
         fields![iccid, aid, packet],
     ))?;
     if changed == 0 {
         ensure_slot(db, iccid, aid)?;
-        return Err(Sw(0x6581));
+        return Err(db.card_error("inconsistent message records"));
     }
     Ok(())
 }
 
 pub(crate) fn pending(db: &Store, iccid: &[u8; 10], aid: &[u8]) -> Result<Option<Vec<u8>>> {
-    map_storage_error(
+    db.card_result(
         db.query_row(
             message_records::READ_SCP80_NAA_USSD_SUBMIT,
             fields![iccid, aid, PART_SIZE],
@@ -71,7 +71,7 @@ pub(crate) fn pending(db: &Store, iccid: &[u8; 10], aid: &[u8]) -> Result<Option
 }
 
 pub(crate) fn complete(db: &Store, iccid: &[u8; 10], aid: &[u8], performed: bool) -> Result<()> {
-    if map_storage_error(db.execute(
+    if db.card_result(db.execute(
         message_records::REMOVE_SCP80_SHORT_USSD_SUBMIT,
         fields![iccid, aid],
     ))? == 1
@@ -79,19 +79,19 @@ pub(crate) fn complete(db: &Store, iccid: &[u8; 10], aid: &[u8], performed: bool
         return Ok(());
     }
     if performed
-        && map_storage_error(db.execute(
+        && db.card_result(db.execute(
             message_records::SET_SCP80_NAA_USSD_SUBMIT_SEQ,
             fields![iccid, aid, PART_SIZE],
         ))? != 0
     {
         return Ok(());
     }
-    let finished = map_storage_error(db.execute(
+    let finished = db.card_result(db.execute(
         message_records::SET_SCP80_NAA_USSD_SUBMIT_PACKET,
         fields![iccid, aid, performed, PART_SIZE],
     ))?;
     if finished != 1 {
-        return Err(Sw(0x6581));
+        return Err(db.card_error("inconsistent message records"));
     }
     Ok(())
 }

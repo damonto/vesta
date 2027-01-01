@@ -1,5 +1,5 @@
 //! Recover reference types through fields, locals and returns.
-use super::{signatures::operands, *};
+use super::*;
 
 // (Method component offset, local variable slot) -> inferred reference type.
 pub(super) type LocalTypes = BTreeMap<(usize, usize), MethodType>;
@@ -59,15 +59,12 @@ impl Slot {
 
     // JCVM §§6.8, 7.5. Resolve local field and static method references
     // by their targets, since multiple constant pool entries may alias.
-    fn decode(start: usize, op: u8, args: &[u8], pool: &[[u8; 4]]) -> Option<Self> {
+    fn decode(start: usize, instruction: Instruction<'_>, pool: &[[u8; 4]]) -> Option<Self> {
+        let op = instruction.opcode;
         if op == 0x77 {
             return Some(Self::Result(start));
         }
-        let index = match args {
-            [lo] => usize::from(*lo),
-            [hi, lo] => usize::from(u16::from_be_bytes([*hi, *lo])),
-            _ => return None,
-        };
+        let index = instruction.pool_index().ok()?;
         match (op, *pool.get(index)?) {
             (0x7b | 0x7f, [5, 0, hi, lo]) => {
                 Some(Self::Static(usize::from(u16::from_be_bytes([hi, lo]))))
@@ -201,8 +198,8 @@ pub(super) fn scan(
         let mut stack = Vec::new();
         while !code.is_empty() {
             let pc = end - code.len();
-            let op = bytes(&mut code, 1)?[0];
-            let args = operands(op, &mut code)?;
+            let instruction = Instruction::read(&mut code)?;
+            let (op, args) = (instruction.opcode, instruction.args);
             // A local aliases its latest direct source only within this
             // block. At a join even the receiver may have been overwritten.
             if targets.contains(&pc) {
@@ -217,7 +214,7 @@ pub(super) fn scan(
                 0x02..=0x08 | 0x10..=0x11 | 0x16 | 0x1c..=0x1f => stack.push(Slot::Unknown),
                 0x38 => stack.truncate(stack.len().saturating_sub(3)),
                 0x8b | 0x8d => {
-                    let cp = usize::from(u16::from_be_bytes([args[0], args[1]]));
+                    let cp = instruction.pool_index()?;
                     let source = match pool.get(cp) {
                         // APDU.getBuffer, JCSystem.makeTransientByteArray and
                         // UICCPlatform.getTheVolatileByteArray.
@@ -236,7 +233,7 @@ pub(super) fn scan(
                             crate::jcvm::handler::sim_factory_class(p, class, token)
                                 .map(Slot::Interface)
                         }
-                        _ if op == 0x8d => Slot::decode(*start, op, args, pool),
+                        _ if op == 0x8d => Slot::decode(*start, instruction, pool),
                         Some([3, hi, lo, token]) if u16::from_be_bytes([*hi, *lo]) == applet => {
                             virtuals.get(token).copied().map(Slot::Result)
                         }
@@ -274,7 +271,7 @@ pub(super) fn scan(
                 }
                 0x7f | 0x87 | 0xb1 | 0xb5 | 0x77 => {
                     let source = stack.pop().unwrap_or(Slot::Unknown);
-                    if let Some(dest) = Slot::decode(*start, op, args, pool) {
+                    if let Some(dest) = Slot::decode(*start, instruction, pool) {
                         copies.assign(dest, source);
                     }
                     if matches!(op, 0x87 | 0xb1) {
@@ -283,7 +280,7 @@ pub(super) fn scan(
                 }
                 _ => {
                     stack.clear();
-                    if let Some(source) = Slot::decode(*start, op, args, pool) {
+                    if let Some(source) = Slot::decode(*start, instruction, pool) {
                         stack.push(source);
                     }
                 }

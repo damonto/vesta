@@ -39,8 +39,21 @@ pub(crate) type Result<T, E = crate::Error> = std::result::Result<T, E>;
 type Undo = BTreeMap<(Space, Vec<u8>), Option<Vec<u8>>>;
 
 struct Pending {
-    writer: WriteTransaction,
+    // The outer Transaction owns this slot until drop, including after a
+    // checkpoint consumes the redb writer and fails to replace it.
+    writer: Option<WriteTransaction>,
     savepoints: Vec<Undo>,
+    // Card commands retain the first host failure across checkpoints.
+    // Standalone storage clients handle each operation's result directly.
+    services: Option<Result<()>>,
+}
+
+impl Pending {
+    fn writer(&self) -> Result<&WriteTransaction> {
+        self.writer
+            .as_ref()
+            .ok_or_else(|| "inactive card transaction".into())
+    }
 }
 
 enum Handle {
@@ -56,10 +69,12 @@ impl Handle {
     }
 
     fn begin_write(&self) -> Result<WriteTransaction> {
-        match self {
-            Self::Owner(db) => Ok(db.begin_write()?),
-            Self::Inspect(_) => Err("write during read-only card inspection".into()),
-        }
+        let Self::Owner(db) = self else {
+            return Err("write during read-only card inspection".into());
+        };
+        let mut writer = db.begin_write()?;
+        writer.set_quick_repair(true);
+        Ok(writer)
     }
 }
 
@@ -74,7 +89,6 @@ pub(crate) struct Store {
 
 pub(crate) struct Transaction<'store> {
     store: &'store Store,
-    active: bool,
 }
 
 impl Deref for Transaction<'_> {
@@ -85,14 +99,45 @@ impl Deref for Transaction<'_> {
     }
 }
 
-impl Transaction<'_> {
-    pub(crate) fn commit(mut self) -> Result<()> {
-        let pending = self
-            .store
-            .pending
-            .take()
-            .ok_or("missing card transaction")?;
-        self.active = false;
+impl<'store> Transaction<'store> {
+    /// Nested OTA commands re-enter the same Backend while using this store.
+    pub(crate) fn store(&self) -> &'store Store {
+        self.store
+    }
+
+    pub(crate) fn finish_services(&self) -> Result<()> {
+        let mut slot = self.store.pending.borrow_mut();
+        let pending = slot.as_mut().ok_or("missing card transaction")?;
+        if let Some(Err(error)) = pending.services.take() {
+            pending.writer.take();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit(self) -> Result<()> {
+        self.finish_services()?;
+        self.commit_current()
+    }
+
+    /// Publish a durable interruption marker and continue in a fresh transaction.
+    /// On failure the caller must abort the command. A failed checkpoint cannot
+    /// subsequently be committed as a successful command.
+    pub(crate) fn checkpoint(&mut self) -> Result<()> {
+        self.commit_current()?;
+        let mut slot = self.store.pending.borrow_mut();
+        let pending = slot.as_mut().ok_or("missing card transaction")?;
+        pending.writer = Some(self.store.database.begin_write()?);
+        Ok(())
+    }
+
+    fn commit_current(&self) -> Result<()> {
+        let mut slot = self.store.pending.borrow_mut();
+        let pending = slot.as_mut().ok_or("missing card transaction")?;
+        let writer = pending.writer.take().ok_or("inactive card transaction")?;
+        if matches!(pending.services, Some(Err(_))) {
+            return Err("card service failed before checkpoint".into());
+        }
         if !pending.savepoints.is_empty() {
             return Err("unfinished local card operation".into());
         }
@@ -100,27 +145,30 @@ impl Transaction<'_> {
         if self.store.tests.fail_commit.replace(false) {
             return Err("injected card commit failure".into());
         }
-        pending.writer.commit()?;
+        writer.commit()?;
         Ok(())
     }
 
     #[cfg(test)]
-    pub(crate) fn rollback(mut self) -> Result<()> {
+    pub(crate) fn rollback(self) -> Result<()> {
         let pending = self
             .store
             .pending
             .take()
             .ok_or("missing card transaction")?;
-        self.active = false;
-        pending.writer.abort()?;
+        pending.writer.ok_or("inactive card transaction")?.abort()?;
         Ok(())
     }
 }
 
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
-        if self.active {
-            self.store.pending.take();
+        if self
+            .store
+            .pending
+            .take()
+            .is_some_and(|pending| pending.writer.is_some())
+        {
             log::trace!("Rolled back card storage transaction");
         }
     }
@@ -204,8 +252,7 @@ impl Store {
     }
 
     fn initialize(&self) -> Result<()> {
-        let mut writer = self.database.begin_write()?;
-        writer.set_quick_repair(true);
+        let writer = self.database.begin_write()?;
         writer.open_table(IDENTITY)?.insert("format", FAMILY)?;
         writer.open_table(MIGRATIONS)?.insert("create-card", ())?;
         for table in [RECORDS, INDEXES, COUNTERS, PACKAGES] {
@@ -269,7 +316,7 @@ impl Store {
                 .borrow()
                 .as_ref()
                 .ok_or("missing migration transaction")?
-                .writer
+                .writer()?
                 .open_table(MIGRATIONS)?
                 .insert(step.name, ())?;
             tx.commit()?;
@@ -278,25 +325,52 @@ impl Store {
     }
 
     pub(crate) fn transaction(&self) -> Result<Transaction<'_>> {
+        self.begin_transaction(None)
+    }
+
+    pub(crate) fn command_transaction(&self) -> Result<Transaction<'_>> {
+        self.begin_transaction(Some(Ok(())))
+    }
+
+    fn begin_transaction(&self, services: Option<Result<()>>) -> Result<Transaction<'_>> {
         let mut pending = self.pending.borrow_mut();
         if pending.is_some() {
             return Err("card transaction already active".into());
         }
-        let mut writer = self.database.begin_write()?;
-        writer.set_quick_repair(true);
+        let writer = self.database.begin_write()?;
         log::trace!("Started card storage transaction");
         *pending = Some(Pending {
-            writer,
+            writer: Some(writer),
             savepoints: Vec::new(),
+            services,
         });
-        Ok(Transaction {
-            store: self,
-            active: true,
-        })
+        Ok(Transaction { store: self })
     }
 
     pub(crate) fn is_autocommit(&self) -> bool {
         self.pending.borrow().is_none()
+    }
+
+    #[track_caller]
+    pub(crate) fn card_error(&self, cause: impl Into<crate::Error>) -> vesta_card::Sw {
+        let cause = cause.into();
+        log::debug!(
+            "Card service failed at {}: {cause}",
+            std::panic::Location::caller()
+        );
+        let mut slot = self.pending.borrow_mut();
+        if let Some(result @ Ok(())) = slot.as_mut().and_then(|pending| pending.services.as_mut()) {
+            *result = Err(cause);
+        }
+        vesta_card::Sw(0x6581)
+    }
+
+    #[track_caller]
+    pub(crate) fn card_result<T>(&self, result: Result<T>) -> vesta_card::Result<T> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.card_error(error)),
+        }
     }
 
     pub(super) fn get(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -307,7 +381,7 @@ impl Store {
             Ok(table.get(key)?.map(|value| value.value().to_vec()))
         }
         if let Some(pending) = self.pending.borrow().as_ref() {
-            lookup(&pending.writer.open_table(space.table())?, key)
+            lookup(&pending.writer()?.open_table(space.table())?, key)
         } else {
             lookup(&self.database.begin_read()?.open_table(space.table())?, key)
         }
@@ -329,7 +403,7 @@ impl Store {
             Ok(entries)
         }
         if let Some(pending) = self.pending.borrow().as_ref() {
-            collect(&pending.writer.open_table(space.table())?, prefix)
+            collect(&pending.writer()?.open_table(space.table())?, prefix)
         } else {
             collect(
                 &self.database.begin_read()?.open_table(space.table())?,
@@ -342,7 +416,7 @@ impl Store {
         let mut pending = self.pending.borrow_mut();
         let pending = pending.as_mut().ok_or("card write outside transaction")?;
         change_bytes(
-            &pending.writer,
+            pending.writer.as_ref().ok_or("inactive card transaction")?,
             space,
             key,
             value,
@@ -366,12 +440,14 @@ impl Store {
         run: impl FnOnce() -> T,
         keep: impl FnOnce(&T) -> bool,
     ) -> Result<T> {
-        self.pending
-            .borrow_mut()
-            .as_mut()
-            .ok_or("local operation outside card transaction")?
-            .savepoints
-            .push(Undo::new());
+        {
+            let mut slot = self.pending.borrow_mut();
+            let pending = slot
+                .as_mut()
+                .ok_or("local operation outside card transaction")?;
+            pending.writer()?;
+            pending.savepoints.push(Undo::new());
+        }
         let result = run();
         let keep = keep(&result);
 
@@ -379,7 +455,7 @@ impl Store {
         let pending = pending.as_mut().ok_or("missing card transaction")?;
         if !keep {
             for ((space, key), value) in pending.savepoints.last().ok_or("missing savepoint")? {
-                change_bytes(&pending.writer, *space, key, value.as_deref(), None)?;
+                change_bytes(pending.writer()?, *space, key, value.as_deref(), None)?;
             }
         }
         let changes = pending.savepoints.pop().ok_or("missing savepoint")?;

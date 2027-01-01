@@ -1,7 +1,7 @@
 //! Link library methods in their defining CAP and bind class references for importing packages.
 use super::{
     ArrayKind, Entry, ImportedFields, Imports, InterfaceTable, Invocation, LibraryFields, Linkage,
-    MethodSignature, MethodType, Op, Program,
+    MethodSignature, MethodType, Native, Op, Program,
 };
 use crate::cap::{DescriptorType, FieldType, ImportedInterface, RuntimeParents};
 use crate::{Error, Result, Shared};
@@ -262,8 +262,8 @@ impl ScalarMethod {
                     | Op::InvokeDependencyStatic(..)
                     | Op::InvokeDependencySuper(..)
                     | Op::InvokeDependencyVirtual(..)
-                    | Op::GetShareable(_)
-                    | Op::FileView(..)
+                    | Op::Native(Native::GetShareable(_))
+                    | Op::Native(Native::FileView(..))
                     | Op::NewReferenceArray(_)
                     | Op::ConstructEmptyHelper(_)
                     | Op::Field { .. } => return false,
@@ -546,7 +546,7 @@ impl ScalarMethod {
             }
         }
         let supported = |op: &Op| match op {
-            Op::FileView(_, method) => !method.factory(),
+            Op::Native(Native::FileView(_, method)) => !method.factory(),
             Op::NewReferenceArray(_) => typed_arrays,
             Op::Field {
                 owner: MethodType::Helper(_),
@@ -562,20 +562,22 @@ impl ScalarMethod {
                 ..
             }
             | Op::NewArray { .. }
-            | Op::AppletInstall
-            | Op::AppletShareable { .. }
-            | Op::VirtualApplet { .. }
-            | Op::Call([8 | 10 | 16, _])
-            | Op::Raise(_)
-            | Op::FrameworkReason { .. }
-            | Op::InBlockSize
-            | Op::OutBlockSize
-            | Op::Protocol
-            | Op::WaitExtension
-            | Op::CurrentApdu
-            | Op::GetShareable(_)
-            | Op::CurrentBuffer
-            | Op::ClaChannel
+            | Op::Native(Native::AppletInstall)
+            | Op::Native(Native::AppletShareable { .. })
+            | Op::Native(Native::VirtualApplet { .. })
+            | Op::Native(Native::System(_))
+            | Op::Native(Native::Apdu(_))
+            | Op::Native(Native::Util(_))
+            | Op::Native(Native::Raise(_))
+            | Op::Native(Native::FrameworkReason { .. })
+            | Op::Native(Native::InBlockSize)
+            | Op::Native(Native::OutBlockSize)
+            | Op::Native(Native::Protocol)
+            | Op::Native(Native::WaitExtension)
+            | Op::Native(Native::CurrentApdu)
+            | Op::Native(Native::GetShareable(_))
+            | Op::Native(Native::CurrentBuffer)
+            | Op::Native(Native::ClaChannel)
             | Op::Null
             | Op::Push(_)
             | Op::Integer(_)
@@ -587,7 +589,7 @@ impl ScalarMethod {
             | Op::Increment(..)
             | Op::Switch(_)
             | Op::Narrow
-            | Op::Resource(_)
+            | Op::Native(Native::Resource(_))
             | Op::LibraryField { .. }
             | Op::InvokeLibrary(_)
             | Op::InvokeDependencyStatic(..)

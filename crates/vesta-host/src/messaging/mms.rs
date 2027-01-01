@@ -1,7 +1,7 @@
 //! Native MMS transfer reports and notification receiver (ETSI TS 102 223 §§7.6–7.7).
 use crate::storage::access::messaging as message_records;
+use crate::storage::schema::expect_one;
 use crate::storage::{fields, OptionalRecord, Store};
-use crate::{backend::map_storage_error, storage::schema::expect_one};
 use vesta_card::{MmsTransfer, MmsTransferUpdate, Result, Sw};
 
 /// ENVELOPE carries no sequence number. Append in arrival order and publish
@@ -13,7 +13,7 @@ pub(crate) fn receive(
     fragment: &[u8],
     last: bool,
 ) -> Result<()> {
-    let pending: Option<Vec<u8>> = map_storage_error(
+    let pending: Option<Vec<u8>> = db.card_result(
         db.query_row(
             message_records::CAT_MMS_NOTIFICATIONS_DATA,
             fields![iccid, aid],
@@ -27,7 +27,7 @@ pub(crate) fn receive(
     if had_pending && (last || oversized) {
         // No message identifier is available to resynchronize an oversized chain.
         // Retire the pending message in the same transaction as publication.
-        map_storage_error(
+        db.card_result(
             db.execute(
                 message_records::REMOVE_CAT_MMS_NOTIFICATIONS,
                 fields![iccid, aid],
@@ -39,7 +39,7 @@ pub(crate) fn receive(
         return Err(Sw(0x6f00));
     }
     data.extend_from_slice(fragment);
-    map_storage_error(
+    db.card_result(
         db.execute(
             message_records::SAVE_CAT_MMS_NOTIFICATIONS,
             fields![iccid, aid, last, data],
@@ -66,7 +66,7 @@ pub(crate) fn update_transfer(
     ];
     match update {
         MmsTransferUpdate::Requested => {
-            let outstanding: usize = map_storage_error(db.query_row(
+            let outstanding: usize = db.card_result(db.query_row(
                 message_records::COUNT_CAT_MMS_TRANSFERS,
                 fields![iccid, aid],
                 |r| r.get(0),
@@ -75,35 +75,36 @@ pub(crate) fn update_transfer(
                 return Err(Sw(0x6a84));
             }
             let changed =
-                map_storage_error(db.execute(message_records::SAVE_CAT_MMS_TRANSFERS, key))?;
+                db.card_result(db.execute(message_records::SAVE_CAT_MMS_TRANSFERS, key))?;
             if changed == 0 {
                 return Err(Sw::CONDITIONS);
             }
         }
         MmsTransferUpdate::Report { fragment, last } => {
-            let length: usize = map_storage_error(
-                db.query_row(
-                    message_records::UPDATE_TRANSFER_CAT_MMS_TRANSFERS,
-                    key,
-                    |r| r.get(0),
-                )
-                .optional(),
-            )?
-            .ok_or(Sw::CONDITIONS)?;
+            let length: usize = db
+                .card_result(
+                    db.query_row(
+                        message_records::UPDATE_TRANSFER_CAT_MMS_TRANSFERS,
+                        key,
+                        |r| r.get(0),
+                    )
+                    .optional(),
+                )?
+                .ok_or(Sw::CONDITIONS)?;
             if length + fragment.len() > usize::from(u16::MAX) {
-                map_storage_error(
+                db.card_result(
                     db.execute(message_records::REMOVE_CAT_MMS_TRANSFERS, key)
                         .and_then(expect_one),
                 )?;
                 return Err(Sw(0x6f00));
             }
             if last {
-                map_storage_error(db.execute(
+                db.card_result(db.execute(
                     message_records::REMOVE_CAT_MMS_TRANSFERS_BY_COMPLETE_ICCID_AID,
                     fields![iccid, aid],
                 ))?;
             }
-            map_storage_error(
+            db.card_result(
                 db.execute(
                     message_records::SET_CAT_MMS_TRANSFERS_DATA,
                     fields![

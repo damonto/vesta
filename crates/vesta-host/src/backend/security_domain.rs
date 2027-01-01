@@ -1,4 +1,4 @@
-use super::{domain_key_move, load_dap, map_storage_error, Backend};
+use super::{domain_key_move, load_dap, Backend};
 use crate::storage::access::registry as registry_records;
 use crate::storage::fields;
 use crate::storage::schema;
@@ -8,15 +8,14 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
     fn receipt_counter(&mut self, iccid: &[u8; 10], domain: &[u8]) -> Result<u16> {
         use crate::storage::OptionalRecord;
         let result = self
-            .db
+            .tx
             .query_row(
                 registry_records::DOMAIN_RECEIPT_COUNTERS_VALUE,
                 fields![iccid.as_slice(), domain],
                 |row| row.get(0),
             )
             .optional();
-        self.storage_result(map_storage_error(result))
-            .map(Option::unwrap_or_default)
+        self.storage(result).map(Option::unwrap_or_default)
     }
 
     fn advance_receipt_counter(
@@ -26,11 +25,11 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         signed: u16,
     ) -> Result<()> {
         let result = schema::execute_one(
-            self.db,
+            &self.tx,
             registry_records::SAVE_DOMAIN_RECEIPT_COUNTERS,
             fields![iccid.as_slice(), domain, signed],
         );
-        self.storage_result(map_storage_error(result))
+        self.storage(result)
     }
 
     fn start_domain_scp11(
@@ -40,8 +39,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         verified: Option<&[u8]>,
         request: &[u8],
     ) -> Result<(vesta_card::AraSession, Vec<u8>)> {
-        let result = super::scp11::start(self.db, domain, reference, verified, request);
-        self.storage_result(result)
+        super::scp11::start(&self.tx, domain, reference, verified, request)
     }
 
     fn verify_scp11_certificate(
@@ -52,14 +50,11 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         certificate: &[u8],
         last: bool,
     ) -> Result<Vec<u8>> {
-        let result =
-            super::scp11_cert::verify(self.db, domain, reference, previous, certificate, last);
-        self.storage_result(result)
+        super::scp11_cert::verify(&self.tx, domain, reference, previous, certificate, last)
     }
 
     fn invalidate_scp11_peer(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<()> {
-        let result = super::scp11_cert::invalidate(self.db, iccid, aid);
-        self.storage_result(result)
+        super::scp11_cert::invalidate(&self.tx, iccid, aid)
     }
 
     fn verify_public_token(
@@ -83,14 +78,14 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
     fn stored_domain_keysets(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<Vec<(u8, u8)>> {
         let result = (|| {
             let statement = self
-                .db
+                .tx
                 .request(registry_records::READ_SCP03_KEYSETS_BY_ICCID_AID);
             let rows = statement.query_map(fields![iccid.as_slice(), aid], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
             rows.collect()
         })();
-        self.storage_result(map_storage_error(result))
+        self.storage(result)
     }
 
     fn incomplete_domain_keysets(
@@ -99,35 +94,35 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         aid: &[u8],
     ) -> Result<Vec<(u8, u8, u8)>> {
         let result = (|| {
-            let statement = self.db.request(registry_records::READ_SCP03_INCOMPLETE);
+            let statement = self.tx.request(registry_records::READ_SCP03_INCOMPLETE);
             let rows = statement.query_map(fields![iccid.as_slice(), aid], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
             rows.collect()
         })();
-        self.storage_result(map_storage_error(result))
+        self.storage(result)
     }
 
     fn managed_key_versions(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<Vec<u8>> {
         let result = (|| {
             let statement = self
-                .db
+                .tx
                 .request(registry_records::SCP80_MANAGED_FACTORY_SETS_VERSION);
             let rows = statement.query_map(fields![iccid, aid], |row| row.get(0))?;
             rows.collect()
         })();
-        self.storage_result(map_storage_error(result))
+        self.storage(result)
     }
 
     fn transport_key_slots(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<Vec<(u8, u8, u8)>> {
         let result = (|| {
-            let statement = self.db.request(registry_records::READ_SCP80_KEYS);
+            let statement = self.tx.request(registry_records::READ_SCP80_KEYS);
             let rows = statement.query_map(fields![iccid, aid], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
             rows.collect()
         })();
-        self.storage_result(map_storage_error(result))
+        self.storage(result)
     }
 
     fn add_domain_keys(
@@ -152,16 +147,16 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         {
             return Err(Sw::DATA);
         }
-        let occupied = self.db.query_row(
+        let occupied = self.tx.query_row(
             registry_records::HAS_SCP03_KEYSETS,
             fields![iccid.as_slice(), aid, version],
             |row| row.get::<_, bool>(0),
         );
-        if self.storage_result(map_storage_error(occupied))? {
+        if self.storage(occupied)? {
             return Err(Sw::DATA);
         }
         let pending = self
-            .db
+            .tx
             .query_row(
                 registry_records::READ_SCP03_INCOMPLETE_BY_VERSION_ICCID_AID,
                 fields![iccid.as_slice(), aid, version],
@@ -174,7 +169,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
             )
             .optional();
         let (stored, mut combined) = self
-            .storage_result(map_storage_error(pending))?
+            .storage(pending)?
             .unwrap_or_else(|| (0, Zeroizing::new(vec![0; 3 * width])));
         let added = ((1u8 << count) - 1) << first;
         if combined.len() != 3 * width {
@@ -195,24 +190,24 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         if occupied | added == 7 {
             self.add_domain_keyset(iccid, aid, version, &combined)?;
             if stored != 0 {
-                let deleted = self.db.execute(
+                let deleted = self.tx.execute(
                     registry_records::REMOVE_SCP03_INCOMPLETE,
                     fields![iccid.as_slice(), aid, version],
                 );
-                self.storage_result(map_storage_error(deleted.and_then(schema::expect_one)))?;
+                self.storage(deleted.and_then(schema::expect_one))?;
             }
         } else {
             self.save_partial_domain_keys(iccid, aid, version, occupied | added, &combined)?;
         }
         // Preloaded keys are already charged to the UPP.
         let allocated = self
-            .db
+            .tx
             .execute(
                 registry_records::SAVE_SCP03_DOMAIN_ALLOCATIONS,
                 fields![iccid, aid, charge],
             )
             .and_then(schema::expect_one);
-        self.storage_result(map_storage_error(allocated))?;
+        self.storage(allocated)?;
         Ok(())
     }
 
@@ -272,8 +267,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         width: usize,
         keys: &[u8],
     ) -> Result<()> {
-        let result = domain_key_move::apply(self.db, iccid, domain, versions, first, width, keys);
-        self.storage_result(result)
+        domain_key_move::apply(&self.tx, iccid, domain, versions, first, width, keys)
     }
 
     fn replace_domain_keys(
@@ -306,7 +300,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         id: &[u8; 10],
         challenge: &[u8],
     ) -> Result<(vesta_card::AraSession, Vec<u8>)> {
-        self.storage_result(crate::ara::start(self.db, id, None, challenge))
+        crate::ara::start(&self.tx, id, None, challenge)
     }
 
     fn start_ara_client(
@@ -315,7 +309,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         aid: &[u8],
         challenge: &[u8],
     ) -> Result<(vesta_card::AraSession, Vec<u8>)> {
-        self.storage_result(crate::ara::start(self.db, id, Some(aid), challenge))
+        crate::ara::start(&self.tx, id, Some(aid), challenge)
     }
 
     fn edit_ara(
@@ -325,9 +319,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         command: &[u8],
         limit: Option<u32>,
     ) -> Result<(vesta_card::AraRules, u16)> {
-        self.storage_result(crate::ara::update_with_limit(
-            self.db, id, current, command, limit,
-        ))
+        crate::ara::update_with_limit(&self.tx, id, current, command, limit)
     }
 
     fn delete_ara_client(
@@ -336,7 +328,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         aid: &[u8],
         rules: &vesta_card::AraRules,
     ) -> Result<vesta_card::AraRules> {
-        self.storage_result(crate::ara::delete_client(self.db, id, aid, rules))
+        crate::ara::delete_client(&self.tx, id, aid, rules)
     }
 
     fn edit_ara_client(
@@ -346,14 +338,7 @@ impl vesta_card::SecurityDomainBackend for Backend<'_> {
         current: &vesta_card::AraRules,
         command: &[u8],
     ) -> Result<(vesta_card::AraRules, u16)> {
-        self.storage_result(crate::ara::update_client(
-            self.db,
-            id,
-            aid,
-            current,
-            command,
-            self.free_nvm_bytes,
-        ))
+        crate::ara::update_client(&self.tx, id, aid, current, command, self.free_nvm_bytes)
     }
 }
 
@@ -365,11 +350,11 @@ impl Backend<'_> {
         version: u8,
         keys: &[u8],
     ) -> Result<()> {
-        let result = self.db.execute(
+        let result = self.tx.execute(
             registry_records::SAVE_SCP03_KEYSETS,
             fields![iccid.as_slice(), aid, version, keys],
         );
-        if self.storage_result(map_storage_error(result))? == 0 {
+        if self.storage(result)? == 0 {
             return Err(Sw::DATA);
         }
         Ok(())
@@ -383,13 +368,13 @@ impl Backend<'_> {
         keys: &[u8],
     ) -> Result<()> {
         let saved = self
-            .db
+            .tx
             .execute(
                 registry_records::SAVE_SCP03_KEYSETS_BY_ICCID_AID_VERSION_KEYS,
                 fields![iccid.as_slice(), aid, version, keys],
             )
             .and_then(schema::expect_one);
-        self.storage_result(map_storage_error(saved))
+        self.storage(saved)
     }
 }
 
@@ -402,11 +387,11 @@ impl Backend<'_> {
         slots: u8,
         keys: &[u8],
     ) -> Result<()> {
-        let saved = self.db.execute(
+        let saved = self.tx.execute(
             registry_records::SAVE_SCP03_INCOMPLETE,
             fields![iccid, aid, version, slots, keys],
         );
-        self.storage_result(map_storage_error(saved.and_then(schema::expect_one)))
+        self.storage(saved.and_then(schema::expect_one))
     }
 
     fn saved_domain_keyset(
@@ -417,8 +402,8 @@ impl Backend<'_> {
         width: usize,
     ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
         use crate::storage::OptionalRecord;
-        let saved = map_storage_error(
-            self.db
+        let saved = self.tx.card_result(
+            self.tx
                 .query_row(
                     registry_records::SCP03_KEYSETS_KEYS,
                     fields![iccid.as_slice(), aid, version],
@@ -426,9 +411,9 @@ impl Backend<'_> {
                 )
                 .optional(),
         );
-        let saved = self.storage_result(saved)?;
+        let saved = saved?;
         if saved.as_ref().is_some_and(|keys| keys.len() != 3 * width) {
-            return self.storage_result(Err(Sw(0x6581)));
+            return Err(self.tx.card_error("invalid stored SCP03 keyset width"));
         }
         Ok(saved)
     }

@@ -4,6 +4,56 @@ use std::fs;
 use vesta_profile::ProfileSource;
 
 #[test]
+fn a_service_error_preserves_its_cause_and_blocks_a_checkpoint() {
+    let store = Store::in_memory().unwrap();
+    let mut tx = store.command_transaction().unwrap();
+    tx.change(RECORDS, b"accepted", Some(b"durable")).unwrap();
+    tx.checkpoint().unwrap();
+    tx.change(RECORDS, b"marker", Some(b"pending")).unwrap();
+    assert_eq!(
+        tx.card_error("first storage failure"),
+        vesta_card::Sw(0x6581)
+    );
+    assert!(tx.checkpoint().is_err());
+    tx.card_error("later failure");
+    assert_eq!(
+        tx.finish_services().unwrap_err().to_string(),
+        "first storage failure"
+    );
+    assert!(tx.commit().is_err());
+    assert_eq!(store.get(RECORDS, b"marker").unwrap(), None);
+    assert_eq!(
+        store.get(RECORDS, b"accepted").unwrap().as_deref(),
+        Some(b"durable".as_slice())
+    );
+}
+
+#[test]
+fn failed_checkpoint_keeps_later_writes_inside_the_failed_transaction() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("checkpoint.redb");
+    let store = Store::create(&path).unwrap();
+    let mut tx = store.transaction().unwrap();
+    tx.change(RECORDS, b"before", Some(b"value")).unwrap();
+    store.tests.fail_commit.set(true);
+    assert!(tx.checkpoint().is_err());
+    assert!(tx
+        .atomic_write(|| tx.change(RECORDS, b"after", Some(b"value")))
+        .is_err());
+    assert!(store.transaction().is_err());
+    assert!(tx.commit().is_err());
+    store
+        .atomic_write(|| store.change(RECORDS, b"next", Some(b"value")))
+        .unwrap();
+    drop(store);
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(
+        reopened.scan(RECORDS, b"").unwrap(),
+        [(b"next".to_vec(), b"value".to_vec())]
+    );
+}
+
+#[test]
 fn local_rollback_preserves_prior_writes_and_the_next_commit() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("vesta.redb");

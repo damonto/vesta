@@ -42,7 +42,7 @@ fn rotated_root(
         |r| r.get::<_, [u8; 16]>(0).map(zeroize::Zeroizing::new),
     )
     .optional()
-    .map_err(|_| STORE)
+    .map_err(|e| db.card_error(e))
 }
 
 pub(crate) fn permanent_csim_root(
@@ -89,12 +89,12 @@ fn count_authentication(db: &Store, iccid: &[u8; 10], limit: Option<u32>) -> Res
                 [iccid],
                 |r| r.get(0),
             )
-            .map_err(|_| STORE)?;
+            .map_err(|e| db.card_error(e))?;
         if count >= limit {
             return Err(Sw(0x6f00));
         }
         crate::storage::schema::execute_one(db, credential_records::SAVE_AKA_USES, [iccid])
-            .map_err(|_| STORE)?;
+            .map_err(|e| db.card_error(e))?;
     }
     Ok(())
 }
@@ -139,7 +139,7 @@ impl vesta_aka::Backend for Credentials<'_> {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| STORE)
+            .map_err(|e| self.db.card_error(e))
     }
     fn save_sequence(&self, owner: &[u8], state: &[u8]) -> Result<()> {
         crate::storage::schema::execute_one(
@@ -147,7 +147,7 @@ impl vesta_aka::Backend for Credentials<'_> {
             credential_records::SAVE_AKA_SEQUENCE,
             fields![self.iccid, owner, state],
         )
-        .map_err(|_| STORE)
+        .map_err(|e| self.db.card_error(e))
     }
 }
 #[cfg(test)]

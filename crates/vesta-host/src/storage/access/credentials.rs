@@ -53,65 +53,89 @@ projection!(
     &["password"]
 );
 
-fn active_gba_master(store: &Store, args: &[Field]) -> Result<Option<(Record, Record)>> {
-    let [iccid, endpoint, id, require_applet] = args else {
-        return Err("invalid GBA master lookup".into());
-    };
-    let Some(association) = store
-        .matching(
-            &layout::GBA_MASTER_SA,
-            &[("id", id), ("endpoint", endpoint)],
-        )?
-        .pop()
-    else {
-        return Ok(None);
-    };
-    let parent = &association["parent"];
-    if !store
-        .matching(&layout::GBA_RETIRED_ENDPOINT_KEY, &[("parent", parent)])?
-        .is_empty()
-    {
-        return Ok(None);
-    }
-    if !require_applet.is_false()
-        && store
-            .matching(
-                &layout::GBA_APPLET_KEY,
-                &[("parent", parent), ("endpoint", endpoint)],
-            )?
-            .is_empty()
-    {
-        return Ok(None);
-    }
-    let key = store
-        .matching(
-            &layout::GBA_LOCAL_KEY,
-            &[("last_use", parent), ("iccid", iccid)],
-        )?
-        .pop();
-    Ok(key.map(|key| (association, key)))
+pub(crate) struct GbaMaster {
+    pub(crate) key: zeroize::Zeroizing<[u8; 32]>,
+    pub(crate) connections: u32,
+    pub(crate) counter_limit: [u8; 16],
 }
 
-pub(crate) const HAS_GBA_ACTIVE_MASTER: Operation = Operation::read(4, |store, args| {
-    Ok(Outcome::one(vec![Field::boolean(
-        active_gba_master(store, args)?.is_some(),
-    )]))
-});
+pub(crate) struct GbaBinding<'a> {
+    pub(crate) iccid: [u8; 10],
+    pub(crate) endpoint: &'a [u8],
+    pub(crate) id: &'a [u8; 16],
+    pub(crate) require_applet: bool,
+}
 
-pub(crate) const READ_GBA_ACTIVE_MASTER: Operation = Operation::read(4, |store, args| {
-    let Some((association, key)) = active_gba_master(store, args)? else {
-        return Ok(Outcome::default());
-    };
-    Ok(Outcome::one(vec![
-        key["key"].clone(),
-        association["connections"].clone(),
-        key["counter_limit"].clone(),
-    ]))
-});
+impl Store {
+    fn gba_records(&self, binding: GbaBinding<'_>) -> Result<Option<(Record, Record)>> {
+        let iccid = &Field::Bytes(binding.iccid.to_vec());
+        let endpoint = &Field::Bytes(binding.endpoint.to_vec());
+        let id = &Field::Bytes(binding.id.to_vec());
+        let Some(association) = self
+            .matching(
+                &layout::GBA_MASTER_SA,
+                &[("id", id), ("endpoint", endpoint)],
+            )?
+            .pop()
+        else {
+            return Ok(None);
+        };
+        let parent = &association["parent"];
+        if !self
+            .matching(&layout::GBA_RETIRED_ENDPOINT_KEY, &[("parent", parent)])?
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        if binding.require_applet
+            && self
+                .matching(
+                    &layout::GBA_APPLET_KEY,
+                    &[("parent", parent), ("endpoint", endpoint)],
+                )?
+                .is_empty()
+        {
+            return Ok(None);
+        }
+        let key = self
+            .matching(
+                &layout::GBA_LOCAL_KEY,
+                &[("last_use", parent), ("iccid", iccid)],
+            )?
+            .pop();
+        Ok(key.map(|key| (association, key)))
+    }
+
+    pub(crate) fn has_gba_master(&self, binding: GbaBinding<'_>) -> Result<bool> {
+        Ok(self.gba_records(binding)?.is_some())
+    }
+
+    pub(crate) fn active_gba_master(&self, binding: GbaBinding<'_>) -> Result<Option<GbaMaster>> {
+        self.gba_records(binding)?
+            .map(|(association, key)| {
+                Ok(GbaMaster {
+                    key: zeroize::Zeroizing::new(key.get("key")?),
+                    connections: association.get("connections")?,
+                    counter_limit: key.get("counter_limit")?,
+                })
+            })
+            .transpose()
+    }
+}
+
+impl crate::storage::Transaction<'_> {
+    pub(crate) fn expire_gba_master(&self, id: &[u8; 16]) -> Result<()> {
+        crate::storage::schema::execute_one(self, REMOVE_GBA_MASTER_SA, [id])
+    }
+
+    pub(crate) fn consume_gba_connection(&self, id: &[u8; 16]) -> Result<()> {
+        crate::storage::schema::execute_one(self, SET_GBA_MASTER_SA_CONNECTIONS, [id])
+    }
+}
 
 removal!(REMOVE_GBA_MASTER_SA, GBA_MASTER_SA, &["id"]);
 
-pub(crate) const SET_GBA_MASTER_SA_CONNECTIONS: Operation = Operation::write(1, |store, args| {
+const SET_GBA_MASTER_SA_CONNECTIONS: Operation = Operation::write(1, |store, args| {
     Ok({
         let mut outcome = Outcome::default();
         for previous in store.matching(&layout::GBA_MASTER_SA, &[("id", &args[0])])? {
@@ -1761,3 +1785,62 @@ projection!(
     &[],
     &["last_use"]
 );
+
+pub(crate) struct EapSimBinding<'a> {
+    pub(crate) iccid: [u8; 10],
+    pub(crate) aid: &'a [u8],
+    pub(crate) df: u16,
+    pub(crate) key_reference: u8,
+    pub(crate) permanent: &'a [u8],
+}
+
+impl Store {
+    pub(crate) fn eap_sim_state(&self, key: EapSimBinding<'_>) -> Result<vesta_card::EapSimState> {
+        use crate::storage::{fields, OptionalRecord};
+        use vesta_card::{EapSimReauth, EapSimState};
+        self.query_row(
+            READ_EAP_SIM_STATE,
+            fields![key.iccid, key.aid, key.df, key.key_reference, key.permanent],
+            |r| {
+                Ok(EapSimState {
+                    pseudonym: r.get(0)?,
+                    reauth: match r.get(1)? {
+                        Some(identity) => Some(EapSimReauth {
+                            identity,
+                            mk: r.get(2)?,
+                            counter: r.get(3)?,
+                        }),
+                        None => None,
+                    },
+                })
+            },
+        )
+        .optional()
+        .map(Option::unwrap_or_default)
+    }
+}
+
+impl crate::storage::Transaction<'_> {
+    pub(crate) fn save_eap_sim_state(
+        &self,
+        key: EapSimBinding<'_>,
+        state: &vesta_card::EapSimState,
+    ) -> Result<()> {
+        let reauth = state.reauth.as_ref();
+        crate::storage::schema::execute_one(
+            self,
+            SAVE_EAP_SIM_STATE,
+            crate::storage::fields![
+                key.iccid,
+                key.aid,
+                key.df,
+                key.key_reference,
+                key.permanent,
+                state.pseudonym,
+                reauth.map(|v| &v.identity),
+                reauth.map(|v| &v.mk),
+                reauth.map(|v| v.counter)
+            ],
+        )
+    }
+}

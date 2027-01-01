@@ -9,7 +9,7 @@ use crate::storage::access::card as card_records;
 use crate::storage::access::profiles as profile_records;
 use crate::storage::{fields, Store};
 use crate::{
-    backend::{map_storage_error, Backend},
+    backend::Backend,
     der::{end, next, uint, uint64, wrap},
     identity::verify,
     storage::schema::execute_one,
@@ -164,17 +164,23 @@ impl Backend<'_> {
                 package.value,
                 |change| {
                     let iccid = match change {
-                        Change::Updated(p) => return map_storage_error(save_metadata(self.db, p)),
+                        Change::Updated(p) => {
+                            return self.tx.card_result(save_metadata(&self.tx, p))
+                        }
                         Change::Deleted(iccid) => iccid,
                     };
-                    management_notification(self.db, Some(id), iccid, 2).map_err(|_| Sw(0x6581))?;
+                    management_notification(&self.tx, Some(id), iccid, 2)
+                        .map_err(|e| self.tx.card_error(e))?;
                     // Consume subscriptions here so directory synchronization cannot emit a local delete.
-                    map_storage_error(clear_subscriptions(self.db, iccid))
+                    self.tx.card_result(clear_subscriptions(&self.tx, iccid))
                 },
             )
             // Protocol errors are encoded in the command results. Any internal
             // failure must roll back the entire package and keep the staged RPR.
-            .map_err(|_| Sw(0x6581))?
+            .map_err(|sw| {
+                self.tx
+                    .card_error(format!("RPM execution failed ({:04X})", sw.0))
+            })?
         };
         let seq = self.next_sequence()?;
         let fields = self.store_rpm_result(&session, signature.raw, seq, &result)?;
@@ -182,22 +188,26 @@ impl Backend<'_> {
     }
 
     fn stage_interruption(&mut self, session: &Session, signature: &[u8]) -> Result<()> {
-        let tx = self.transaction.take().ok_or(Sw(0x6581))?;
         let seq = self.next_sequence()?;
         self.store_rpm_result(session, signature, seq, &wrap(0xa0, &terminated(3)))?;
-        map_storage_error(tx.commit())?;
+        let checkpoint = self.tx.checkpoint();
+        self.storage(checkpoint)?;
 
         // The exclusive card lock prevents another APDU between these transactions.
         // Removing the provisional notification and returning its reserved sequence
         // number are rolled back together if normal execution cannot commit.
-        self.transaction = Some(map_storage_error(self.db.transaction())?);
-        if map_storage_error(self.db.execute(
+        if self.tx.card_result(self.tx.execute(
             card_records::REMOVE_NOTIFICATIONS_BY_SEQ_EVENT_STAGE_INTERRUPTION,
             [seq],
         ))? != 1
-            || map_storage_error(self.db.execute(card_records::SET_CARD_SEQ_BY_SEQ, [seq]))? != 1
+            || self
+                .tx
+                .card_result(self.tx.execute(card_records::SET_CARD_SEQ_BY_SEQ, [seq]))?
+                != 1
         {
-            return Err(Sw(0x6581));
+            return Err(self
+                .tx
+                .card_error("missing reserved RPM result or sequence number"));
         }
         Ok(())
     }
@@ -231,11 +241,12 @@ impl Backend<'_> {
         let proof = session
             .signer()?
             .sign(&[data.as_slice(), signature].concat())
-            .map_err(|_| Sw(0x6581))?;
-        let proof = next(&mut proof.as_slice(), 0x5f37).map_err(|_| Sw(0x6581))?;
+            .map_err(|_| self.tx.card_error("could not sign RPM result"))?;
+        let proof = next(&mut proof.as_slice(), 0x5f37)
+            .map_err(|_| self.tx.card_error("invalid RPM signature encoding"))?;
         let fields = [data, wrap(0x81, proof.value)].concat();
-        map_storage_error(store_notification(
-            self.db,
+        self.tx.card_result(store_notification(
+            &self.tx,
             seq,
             1,
             &metadata,

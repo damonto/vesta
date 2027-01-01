@@ -1,5 +1,5 @@
 //! ETSI TS 102 226 §8.2.1.5. AES key loading from authenticated RAM scripts.
-use super::{map_storage_error, Backend};
+use super::Backend;
 use crate::scp::scp03::unwrap_aes_component;
 use crate::scp::scp80::keys::TransportKeys;
 use crate::storage::access::registry as registry_records;
@@ -44,7 +44,7 @@ impl Backend<'_> {
                 self.replace_transport_keys(iccid, domain, [p1, version], p2, fields)
                     .map(|reply| (reply, 0))
             };
-            return self.storage_result(update);
+            return update;
         }
         let source = if p1 == 0 { version } else { p1 };
         if !(0x30..=0x3f).contains(&version) || !(0x30..=0x3f).contains(&source) {
@@ -54,9 +54,7 @@ impl Backend<'_> {
             return Err(Sw::DATA);
         };
         let width = usize::from(width);
-        let current = self.storage_result(super::domain_key_move::Slots::read(
-            self.db, iccid, domain, source, width,
-        ))?;
+        let current = super::domain_key_move::Slots::read(&self.tx, iccid, domain, source, width)?;
         let slots = current.components();
         // New sets use the submitting packet's DEK. Any change to an
         // existing set uses its own current DEK, including partial additions.
@@ -64,13 +62,8 @@ impl Backend<'_> {
         let dek = if slots.iter().any(Option::is_some) {
             slots[2].ok_or(Sw(0x6982))?
         } else if p1 == 0 {
-            replacements = self.storage_result(TransportKeys::load(
-                self.db,
-                iccid,
-                domain.aid,
-                packet_version,
-            ))?;
-            self.storage_result(replacements.dek(domain, packet_version))?
+            replacements = TransportKeys::load(&self.tx, iccid, domain.aid, packet_version)?;
+            replacements.dek(domain, packet_version)?
         } else {
             return Err(Sw::UNKNOWN);
         };
@@ -128,10 +121,12 @@ impl Backend<'_> {
         mut fields: &[u8],
         available: u32,
     ) -> Result<(Vec<u8>, u32)> {
-        if self.db.is_autocommit() {
-            return Err(Sw(0x6581));
+        if self.tx.is_autocommit() {
+            return Err(self
+                .tx
+                .card_error("SCP80 key creation outside a card transaction"));
         }
-        let target = TransportKeys::load(self.db, iccid, domain.aid, version)?;
+        let target = TransportKeys::load(&self.tx, iccid, domain.aid, version)?;
         if !target.added() && domain.has_key_version(version).map_err(|_| Sw::DATA)? {
             return Err(Sw::DATA);
         }
@@ -139,7 +134,7 @@ impl Backend<'_> {
         let dek = if (0..3).any(|slot| target.has_slot(slot)) {
             target.dek(domain, version)?
         } else {
-            submitting = TransportKeys::load(self.db, iccid, domain.aid, packet_version)?;
+            submitting = TransportKeys::load(&self.tx, iccid, domain.aid, packet_version)?;
             submitting.dek(domain, packet_version)?
         };
         let mut response = vec![version];
@@ -170,8 +165,8 @@ impl Backend<'_> {
         // configured length when adding KIc or DEK to a set that already has KID.
         self.set_transport_mac_len(iccid, domain.aid, version, mac_len)?;
         for (index, component) in components.iter().enumerate() {
-            map_storage_error(
-                self.db
+            self.tx.card_result(
+                self.tx
                     .execute(
                         registry_records::INSERT_SCP80_KEYS,
                         fields![
@@ -197,7 +192,7 @@ impl Backend<'_> {
         p2: u8,
         mut fields: &[u8],
     ) -> Result<Vec<u8>> {
-        let stored = TransportKeys::load(self.db, iccid, domain.aid, previous)?;
+        let stored = TransportKeys::load(&self.tx, iccid, domain.aid, previous)?;
         let moving = previous != version;
         let dek = stored.dek(domain, previous)?;
         let first_id = p2 & 0x7f;
@@ -213,11 +208,13 @@ impl Backend<'_> {
         if components.is_empty() || (p2 & 0x80 != 0) != (components.len() > 1) {
             return Err(Sw::DATA);
         }
-        if self.db.is_autocommit() {
-            return Err(Sw(0x6581));
+        if self.tx.is_autocommit() {
+            return Err(self
+                .tx
+                .card_error("SCP80 key replacement outside a card transaction"));
         }
         if moving {
-            let target = TransportKeys::load(self.db, iccid, domain.aid, version)?;
+            let target = TransportKeys::load(&self.tx, iccid, domain.aid, version)?;
             if !target.added() && domain.has_key_version(version).map_err(|_| Sw::DATA)? {
                 return Err(Sw::DATA);
             }
@@ -241,8 +238,8 @@ impl Backend<'_> {
                 let target_initial = domain
                     .scp80_keyset(version)
                     .map_or(0, |set| set.initial_counter);
-                map_storage_error(
-                    self.db
+                self.tx.card_result(
+                    self.tx
                         .execute(
                             registry_records::SAVE_SCP80_COUNTERS,
                             fields![
@@ -260,7 +257,7 @@ impl Backend<'_> {
         }
         for (id, component) in components {
             let changed = if moving {
-                self.db.execute(
+                self.tx.execute(
                     registry_records::SET_SCP80_KEYS_VERSION,
                     fields![
                         iccid,
@@ -272,15 +269,15 @@ impl Backend<'_> {
                     ],
                 )
             } else {
-                self.db.execute(
+                self.tx.execute(
                     registry_records::SAVE_SCP80_KEYS,
                     fields![iccid, domain.aid, version, id, component.key.as_slice()],
                 )
             };
-            map_storage_error(changed.and_then(expect_one))?;
+            self.tx.card_result(changed.and_then(expect_one))?;
         }
         if moving {
-            map_storage_error(self.db.execute(
+            self.tx.card_result(self.tx.execute(
                 registry_records::REMOVE_SCP80_ADDED_SETS,
                 fields![iccid, domain.aid, previous],
             ))?;
@@ -294,8 +291,8 @@ impl Backend<'_> {
         version: u8,
         mac_len: Option<usize>,
     ) -> Result<()> {
-        map_storage_error(
-            self.db
+        self.tx.card_result(
+            self.tx
                 .execute(
                     registry_records::SAVE_SCP80_ADDED_SETS,
                     fields![iccid, aid, version, mac_len],
@@ -312,7 +309,7 @@ impl Backend<'_> {
         iccid: &[u8; 10],
         domain: &SecurityDomain<'_>,
         version: u8,
-        stored: &TransportKeys,
+        stored: &TransportKeys<'_>,
         dek: &[u8],
     ) -> Result<()> {
         let keys = stored.transport(domain, version)?;
@@ -328,8 +325,8 @@ impl Backend<'_> {
         ] {
             if let Some(key) = key {
                 prepaid += key.len();
-                map_storage_error(
-                    self.db
+                self.tx.card_result(
+                    self.tx
                         .execute(
                             registry_records::SAVE_SCP80_KEYS,
                             fields![iccid, domain.aid, version, id, key],
@@ -338,8 +335,8 @@ impl Backend<'_> {
                 )?;
             }
         }
-        map_storage_error(
-            self.db
+        self.tx.card_result(
+            self.tx
                 .execute(
                     registry_records::INSERT_SCP80_MANAGED_FACTORY_SETS,
                     fields![iccid, domain.aid, version, prepaid],

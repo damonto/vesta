@@ -1,6 +1,6 @@
 use super::stage::Package;
 use crate::{
-    backend::{map_storage_error, Backend},
+    backend::Backend,
     download::{Download, Progress, Reason},
     enterprise::metadata_rejection,
     runtime::personalisation::available_isdp_aid,
@@ -57,7 +57,10 @@ impl Backend<'_> {
             Ok(Progress::Configured) => {
                 // §5.5.2. The host holds the card lock and all ports share one RSP
                 // session. Dropping an incomplete download releases its ISD-P.
-                let Some(aid) = map_storage_error(available_isdp_aid(self.db, 0, |_| true))? else {
+                let Some(aid) = self
+                    .tx
+                    .card_result(available_isdp_aid(&self.tx, 0, |_| true))?
+                else {
                     return self.failure(None, command, Reason::InsufficientMemory);
                 };
                 download.assign_isdp(aid).map_err(|_| Sw::CONDITIONS)?;
@@ -70,7 +73,7 @@ impl Backend<'_> {
             Ok(Progress::Metadata(data)) => {
                 let iccid = data.iccid;
                 let capabilities = DeviceCapabilities::from_terminal(terminal.lpa_capabilities);
-                match metadata_rejection(self.db, data, capabilities)? {
+                match metadata_rejection(&self.tx, data, capabilities)? {
                     Some(reason) => self.failure(Some(iccid), 2, reason),
                     None => {
                         log::debug!(

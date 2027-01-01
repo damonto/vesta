@@ -9,7 +9,7 @@ mod scp11;
 mod scp11_cert;
 mod security_domain;
 
-use crate::storage::Store;
+use crate::storage::Transaction;
 use crate::{identity::Identity, rsp::Session, storage::suspension};
 use vesta_card::{CardProfile, Result, Sw};
 
@@ -24,34 +24,28 @@ pub(crate) struct Backend<'a> {
     pub(crate) transport: vesta_card::ApduTransport,
     pub(crate) clock: Option<vesta_profile::CardClock>,
     pub(crate) eid: [u8; 16],
-    pub(crate) db: &'a Store,
-    /// APDU transaction, rotated when a command needs a durable interruption record.
-    pub(crate) transaction: Option<crate::storage::Transaction<'a>>,
+    pub(crate) tx: Transaction<'a>,
+    pub(crate) effects: CommandEffects,
+}
+
+/// Effects collected while the card runs. A card status, including an applet's
+/// 6581, never by itself prevents a commit.
+#[derive(Default)]
+pub(crate) struct CommandEffects {
     pub(crate) installed: Option<(CardProfile, zeroize::Zeroizing<Vec<u8>>)>,
-    pub(crate) storage_failed: bool,
     pub(crate) report_storage_changed: bool,
 }
 
-#[track_caller]
-pub(crate) fn map_storage_error<T>(v: crate::storage::Result<T>) -> Result<T> {
-    match v {
-        Ok(value) => Ok(value),
-        Err(error) => {
-            log::debug!(
-                "Card storage error at {}: {error}; SW=6581",
-                std::panic::Location::caller()
-            );
-            Err(Sw(0x6581))
-        }
+impl<'a> Backend<'a> {
+    pub(crate) fn into_parts(self) -> (Transaction<'a>, CommandEffects) {
+        (self.tx, self.effects)
     }
-}
 
-impl Backend<'_> {
-    // Applets may return arbitrary ISO status words, including 6581. Only a
-    // backend storage error poisons the host transaction.
-    pub(crate) fn storage_result<T>(&mut self, result: Result<T>) -> Result<T> {
-        self.storage_failed |= result.as_ref().err() == Some(&Sw(0x6581));
-        result
+    /// Keep the original cause for SDK callers even when the wire protocol
+    /// only carries a two-byte status.
+    #[track_caller]
+    pub(crate) fn storage<T>(&self, result: crate::storage::Result<T>) -> Result<T> {
+        self.tx.card_result(result)
     }
 }
 
@@ -61,8 +55,7 @@ impl vesta_card::CardBackend for Backend<'_> {
         card: &mut vesta_card::Card,
         command: vesta_card::DeferredCatTpOta,
     ) -> Result<Vec<u8>> {
-        let result = command(card, self);
-        self.storage_result(result)
+        command(card, self)
     }
 
     fn random_bytes(&mut self, out: &mut [u8]) -> Result<()> {
@@ -79,15 +72,15 @@ impl vesta_card::CardBackend for Backend<'_> {
     fn store_suspension(&mut self, context: &[u8], seconds: u32) -> Result<[u8; 8]> {
         let mut token = [0; 8];
         self.random_bytes(&mut token)?;
-        self.storage_result(suspension::store(self.db, &token, context, seconds))?;
+        suspension::store(&self.tx, &token, context, seconds)?;
         Ok(token)
     }
 
     fn take_suspension(&mut self, token: &[u8; 8]) -> Result<Vec<u8>> {
-        self.storage_result(suspension::take(self.db, token))
+        suspension::take(&self.tx, token)
     }
 
     fn discard_suspension(&mut self) -> Result<()> {
-        self.storage_result(suspension::discard(self.db))
+        suspension::discard(&self.tx)
     }
 }

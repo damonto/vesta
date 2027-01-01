@@ -141,7 +141,7 @@ impl Card {
                 && c.is_get_response()
                 && self.port.channels[wire::encoded_channel(c.cla)]
                     .as_ref()
-                    .is_some_and(|ch| ch.pending_response_for(c))
+                    .is_some_and(|ch| ch.response.matches(c))
             {
                 return Ok(());
             }
@@ -252,12 +252,7 @@ impl Card {
         self.suspension = State::Issued;
         if self.transport == ApduTransport::T0 && c.le.is_none() {
             let basic = self.port.channels[0].as_mut().ok_or(Sw::CONDITIONS)?;
-            basic.pending = response.into();
-            basic.pending_cla = c.cla;
-            basic.pending_status = 0x9000;
-            basic.pending_authenticated = false;
-            basic.t0_empty_status = None;
-            basic.response_lost = false;
+            basic.response.buffer(c.cla, response);
             return Ok((Vec::new(), 0x610a));
         }
         Ok((response, 0x9000))
@@ -320,7 +315,7 @@ impl Card {
         let registry = p
             .terminal_apps
             .checkpoint(crate::cat::RegistryOwner::Terminal(
-                profile.map(|p| &p.image),
+                profile.map(|p| &*p.image),
             ))?;
         wire::put(&mut out, 0x80, &self.eid);
         let owner = profile.map(CardProfile::wire_iccid);
@@ -528,19 +523,15 @@ impl Card {
             }
             self.validate_applet_channels(apps, selections)?;
             let mut other_ids = Vec::new();
-            for app in self
-                .profiles
-                .iter()
-                .filter(|p| !p.enabled_on(0))
-                .flat_map(|p| &p.image.applets)
-            {
-                app.append_remote_ids(&mut other_ids);
+            for peer in self.profiles.iter().filter(|p| !p.enabled_on(0)) {
+                peer.image.append_remote_ids(&mut other_ids);
             }
             let profile = self.profiles.active_mut(0).ok_or(Sw::DATA)?;
             let quota = FileQuota::new(profile, 0, self.free_nvm_bytes)?;
             let ram_pool = self
                 .free_ram_bytes
                 .saturating_add(profile.image.instance_memory_charge().volatile);
+            let reserved = profile.image.domain_memory_reservation().nonvolatile;
             profile
                 .image
                 .resume_uicc_session_with_memory(
@@ -551,7 +542,7 @@ impl Card {
                     Some(vesta_profile::security_domain::LoadMemory {
                         nonvolatile: quota
                             .combined_limit()
-                            .checked_sub(profile.image.domain_memory_reservation().nonvolatile)
+                            .checked_sub(reserved)
                             .ok_or(Sw::DATA)?,
                         volatile: ram_pool,
                     }),
@@ -680,7 +671,9 @@ impl Card {
         let &[lost @ 0..=1] = wire::field(&mut bytes, 0x88)? else {
             return Err(Sw::DATA);
         };
-        ch.response_lost = lost == 1;
+        if lost == 1 {
+            ch.response.mark_lost();
+        }
         if bytes.first() == Some(&0x89) {
             let field = wire::field(&mut bytes, 0x89)?;
             let offset = u16::from_be_bytes(field.try_into().map_err(|_| Sw::DATA)?);
@@ -744,8 +737,7 @@ impl Channel {
             || self.segment.is_empty() && self.next_block != 0
             || !self.segment.is_empty() && self.platform != Some(PlatformDomain::Isdr)
             || !self.remote_verified_pins.is_empty()
-            || !self.pending.is_empty()
-            || self.t0_empty_status.is_some()
+            || self.response.pending()
         {
             return Err(Sw::CONDITIONS);
         }
@@ -778,7 +770,7 @@ impl Channel {
         wire::put(&mut out, 0x82, &self.aid);
         self.encode_file_cursor(&mut out);
         wire::put(&mut out, 0x87, &self.file_security.checkpoint());
-        wire::put(&mut out, 0x88, &[u8::from(self.response_lost)]);
+        wire::put(&mut out, 0x88, &[u8::from(self.response.lost())]);
         if self.binary_offset != 0 {
             wire::put(&mut out, 0x89, &self.binary_offset.to_be_bytes());
         }

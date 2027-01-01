@@ -106,7 +106,7 @@ pub fn load(db: &Store, iccid: &[u8; 10]) -> Result<Option<RuleSet>, Error> {
 
 // Read a bounded set of client policies for this Profile in stable AID order.
 fn aggregate(db: &Store, id: &[u8; 10], master: &[u8], refresh: [u8; 8]) -> CardResult<RuleSet> {
-    let storage = |_| Sw(0x6581);
+    let storage = |error| db.card_error(error);
     let query = db.request(registry_records::READ_ARA_CLIENTS);
     let rows = query.query([id]).map_err(storage)?;
     let mut clients = Vec::<(Vec<u8>, Vec<u8>, bool)>::new();
@@ -460,12 +460,13 @@ pub fn update_with_limit(
                 fields![id, aid],
             )
             .and_then(expect_one)
-            .map_err(|_| Sw(0x6581))?;
+            .map_err(|e| db.card_error(e))?;
         }
         // Existing stores were validated together at import. Inconsistency at
         // this point is a storage failure and must roll back any registrations.
         (
-            aggregate(db, id, current.master(), tag).map_err(|_| Sw(0x6581))?,
+            aggregate(db, id, current.master(), tag)
+                .map_err(|_| db.card_error("inconsistent stored ARA policy"))?,
             0x9000,
         )
     } else {
@@ -481,7 +482,7 @@ pub fn update_with_limit(
         fields![id, rules.master(), rules.refresh],
     )
     .and_then(expect_one)
-    .map_err(|_| Sw(0x6581))?;
+    .map_err(|e| db.card_error(e))?;
     Ok((rules, status))
 }
 
@@ -492,7 +493,7 @@ pub fn delete_client(
     aid: &[u8],
     current: &RuleSet,
 ) -> CardResult<RuleSet> {
-    let storage = |_| Sw(0x6581);
+    let storage = |error| db.card_error(error);
     let registered = current.client(aid).is_some();
     let refresh = if registered {
         crate::identity::crypto(refresh_tag(Some(current.refresh)))?
@@ -503,7 +504,7 @@ pub fn delete_client(
         .execute(registry_records::REMOVE_ARA_CLIENTS, fields![id, aid])
         .map_err(storage)?;
     if removed != 1 {
-        return Err(Sw(0x6581));
+        return Err(db.card_error("inconsistent stored ARA record"));
     }
     if registered {
         let changed = db
@@ -513,12 +514,13 @@ pub fn delete_client(
             )
             .map_err(storage)?;
         if changed != 1 {
-            return Err(Sw(0x6581));
+            return Err(db.card_error("inconsistent stored ARA record"));
         }
     }
     // All surviving providers already belonged to this validated aggregate.
     // A mismatch after DELETE must roll the entire APDU transaction back.
-    let mut rules = aggregate(db, id, current.master(), refresh).map_err(|_| Sw(0x6581))?;
+    let mut rules = aggregate(db, id, current.master(), refresh)
+        .map_err(|_| db.card_error("inconsistent stored ARA policy"))?;
     if !current.has_master() {
         rules.remove_master();
     }
@@ -550,15 +552,15 @@ pub fn update_client(
             registry_records::SET_ARA_CLIENTS_RECORDS,
             fields![local.master(), id, aid],
         )
-        .map_err(|_| Sw(0x6581))?;
+        .map_err(|e| db.card_error(e))?;
     let policy_rows = db
         .execute(
             registry_records::SET_ARA_POLICY_REFRESH,
             fields![refresh, id],
         )
-        .map_err(|_| Sw(0x6581))?;
+        .map_err(|e| db.card_error(e))?;
     if client_rows != 1 || policy_rows != 1 {
-        return Err(Sw(0x6581));
+        return Err(db.card_error("inconsistent stored ARA record"));
     }
     Ok((updated, status))
 }
@@ -583,11 +585,11 @@ pub fn start(
     let keys = zeroize::Zeroizing::new(
         keyset
             .optional()
-            .map_err(|_| Sw(0x6581))?
+            .map_err(|e| db.card_error(e))?
             .ok_or(Sw(0x6982))?,
     );
     if !matches!(keys.len(), 48 | 72 | 96) {
-        return Err(Sw(0x6581));
+        return Err(db.card_error("inconsistent stored ARA record"));
     }
     let width = keys.len() / 3;
     let (enc, rest) = keys.split_at(width);

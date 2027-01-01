@@ -40,7 +40,7 @@ fn main() {
     let aid = vesta_card::FIRST_ISDP_AID;
     let profile = CardProfile {
         details: Default::default(),
-        image: img,
+        image: img.into(),
         isdp_aid: aid.to_vec(),
         name: Some("Vesta test".into()),
         provider: Some("Vesta".into()),

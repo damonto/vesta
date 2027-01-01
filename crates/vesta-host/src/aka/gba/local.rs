@@ -4,7 +4,7 @@ pub(crate) mod connection;
 pub(crate) mod master;
 mod payload;
 
-use super::{derive_key, hmac, Files, STORE};
+use super::{derive_key, hmac, naf_record_index, Files};
 use crate::der::{end, next, single, wrap, Result};
 use crate::storage::schema::execute_one;
 use crate::storage::{fields, OptionalRecord, Store};
@@ -171,12 +171,12 @@ fn parent_key(db: &Store, profile: &CardProfile, aid: &[u8], naf: &[u8]) -> Resu
             },
         )
         .optional()
-        .map_err(|_| STORE)?
+        .map_err(|e| db.card_error(e))?
         .ok_or(MISSING)?;
     // An administrator can replace EF.GBANL records independently of the private keys.
     let files = Files::selected(profile, aid)?;
     let mut entry = records(profile, aid, files.list)?
-        .nth(record.checked_sub(1).ok_or(STORE)?)
+        .nth(naf_record_index(db, record)?)
         .ok_or(MISSING)?;
     if !next(&mut entry, 0x80).is_ok_and(|f| f.value == naf)
         || !next(&mut entry, 0x81).is_ok_and(|f| f.value == btid)
@@ -206,7 +206,7 @@ fn authorize(db: &Store, profile: &CardProfile, aid: &[u8], id: &Identifier<'_>)
             fields![id.terminal, id.terminal_app, id.card_app],
             |r| r.get(0),
         )
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     if !allowed {
         return Err(Sw::CONDITIONS);
     }
@@ -248,7 +248,7 @@ fn establish(
         credential_records::SET_GBA_NAF_LAST_USE,
         fields![iccid, aid, parent.record],
     )
-    .map_err(|_| STORE)?;
+    .map_err(|e| db.card_error(e))?;
     // TS 33.110 retains distinct full identifiers for availability queries.
     // TS 102 484 §5.1.4.1 gives each endpoint reference a single active key.
     let previous = master::endpoint_keys(db, &iccid, id.terminal, id.terminal_app, id.card_app)?;
@@ -265,7 +265,7 @@ fn establish(
                 credential_records::INSERT_GBA_APPLET_KEY,
                 fields![parent, id.card_app],
             )
-            .map_err(|_| STORE)?;
+            .map_err(|e| db.card_error(e))?;
         }
         _ => (),
     };
@@ -287,14 +287,14 @@ fn replace_local_key(
             row.get(0)
         })
         .optional()
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     if let Some(previous) = previous {
         execute_one(
             db,
             credential_records::REMOVE_GBA_LOCAL_KEY_BY_LAST_USE,
             [previous],
         )
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     }
     // TS 102 484 §5.1.4.5: a key with no remaining Master SAs cannot be used.
     if limit[2..4] == [0, 0] {
@@ -306,23 +306,25 @@ fn replace_local_key(
             fields![iccid, aid, identifier, key, limit],
             |row| row.get(0),
         )
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     let excess: usize = db
         .query_row(
             credential_records::EXCESS_LOCAL_KEYS,
             fields![iccid, aid],
             |row| row.get(0),
         )
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     if excess > 0 {
         let removed = db
             .execute(
                 credential_records::EVICT_OLDEST_LOCAL_KEYS,
                 fields![iccid, aid, excess],
             )
-            .map_err(|_| STORE)?;
+            .map_err(|e| db.card_error(e))?;
         if removed != excess {
-            return Err(STORE);
+            return Err(db.card_error(format!(
+                "expected to evict {excess} GBA local keys, removed {removed}"
+            )));
         }
     }
     Ok(Some(parent))
@@ -359,7 +361,7 @@ pub(crate) fn authenticate(
                     fields![profile.wire_iccid(), aid, id.encoded],
                     |r| r.get(0),
                 )
-                .map_err(|_| STORE)?;
+                .map_err(|e| db.card_error(e))?;
             if !available {
                 return Err(MISSING);
             }

@@ -77,7 +77,7 @@ impl Execution<'_> {
             if let Some(kind) = frame.sensitive {
                 self.sensitive_result = result.as_ref().ok().and_then(|v| v.map(|v| (kind, v)));
             }
-            if let Op::GetShareable(_) = method.ops[frame.next - 1] {
+            if let Op::Native(Native::GetShareable(_)) = method.ops[frame.next - 1] {
                 // RE 6.2.7.2 also maps exceptions from a resumed getter to null.
                 if self.raised.take().is_some() {
                     self.raised_object = None;

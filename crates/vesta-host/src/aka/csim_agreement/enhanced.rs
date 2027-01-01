@@ -56,7 +56,7 @@ pub(crate) fn start_enhanced(
             |r| r.get::<_, [u8; 16]>(0).map(Zeroizing::new),
         )
         .optional()
-        .map_err(|_| crate::aka::STORE)?
+        .map_err(|e| db.card_error(e))?
         .ok_or(Sw::CONDITIONS)?;
     Ok(Box::new(Enhanced::new(password, root)?))
 }

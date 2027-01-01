@@ -47,14 +47,7 @@ impl Card {
         callback: impl FnOnce(&mut InstalledProfile, AppletSession<'_>) -> Result<T>,
     ) -> Result<T> {
         let factory_fids = self.factory_fids();
-        let (profile, pins, before, after) = self.profiles.with_peers(index);
-        let other_rmi_ids = || {
-            let mut ids = Vec::new();
-            for app in before.iter().chain(after).flat_map(|p| &p.image.applets) {
-                app.append_remote_ids(&mut ids);
-            }
-            ids
-        };
+        let (profile, pins, other_rmi_ids) = self.profiles.with_peers(index);
         let selections = crate::files::TerminalSelection::capture(
             self.port.channels.file_contexts(),
             profile.image.file_tree(),

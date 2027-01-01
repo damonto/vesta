@@ -651,7 +651,9 @@ fn execute_apdu(
         return Ok((sw, data));
     }
     // Expanded case-4 commands return their data directly.
-    let mut data = Vec::from(core::mem::take(&mut session.channel.pending));
+    let Some((status, mut data)) = session.pending.take() else {
+        return Ok((sw, data));
+    };
     if !has_le {
         data.clear();
     } else if let Some(le) = cmd.le {
@@ -660,7 +662,7 @@ fn execute_apdu(
             return Ok((0x62f1, data));
         }
     }
-    Ok((session.channel.pending_status, data))
+    Ok((status, data))
 }
 
 #[cfg(test)]

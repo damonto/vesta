@@ -202,7 +202,7 @@ impl Card {
                 })
             {
                 ch.object = None;
-                ch.pending.clear();
+                ch.response.clear_buffer();
             }
         }
         if command.ins == 0xe6 {

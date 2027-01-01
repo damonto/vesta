@@ -7,7 +7,7 @@ fn profile(id: u16, class: u8, port: Option<u8>) -> CardProfile {
     .unwrap();
     image.iccid[8..].copy_from_slice(&id.to_be_bytes());
     CardProfile {
-        image,
+        image: image.into(),
         details: ProfileDetails {
             esim_port: port.unwrap_or(0),
             ..Default::default()

@@ -1,4 +1,4 @@
-use super::{map_storage_error, Backend};
+use super::Backend;
 use crate::storage::access::credentials as credential_records;
 use crate::storage::fields;
 use crate::storage::schema;
@@ -41,12 +41,12 @@ impl vesta_card::CsimBackend for Backend<'_> {
         aid: &[u8],
     ) -> Result<Box<dyn vesta_card::CsimRootKeyAgreement>> {
         crate::aka::root_key_owner(profile, aid)?;
-        self.storage_result(crate::aka::csim_agreement::start_enhanced(
-            self.db,
+        crate::aka::csim_agreement::start_enhanced(
+            &self.tx,
             &profile.wire_iccid(),
             aid,
             crate::aka::csim_agreement::Root::Access,
-        ))
+        )
     }
 
     fn csim_ehrpd_agreement(
@@ -57,12 +57,7 @@ impl vesta_card::CsimBackend for Backend<'_> {
     ) -> Result<Box<dyn vesta_card::CsimRootKeyAgreement>> {
         use crate::aka::csim_agreement::{self, Root};
         if with_password {
-            self.storage_result(csim_agreement::start_enhanced(
-                self.db,
-                iccid,
-                aid,
-                Root::Ehrpd,
-            ))
+            csim_agreement::start_enhanced(&self.tx, iccid, aid, Root::Ehrpd)
         } else {
             csim_agreement::start_root(Root::Ehrpd)
         }
@@ -77,9 +72,7 @@ impl vesta_card::CsimBackend for Backend<'_> {
         profile: &CardProfile,
         aid: &[u8],
     ) -> Result<Option<zeroize::Zeroizing<[u8; 17]>>> {
-        self.storage_result(crate::aka::service_credentials::operator(
-            self.db, profile, aid,
-        ))
+        crate::aka::service_credentials::operator(&self.tx, profile, aid)
     }
 
     fn store_csim_ehrpd(
@@ -89,8 +82,8 @@ impl vesta_card::CsimBackend for Backend<'_> {
         key: Option<&[u8; 16]>,
         operator: Option<&[u8; 17]>,
     ) -> Result<()> {
-        self.storage_result(map_storage_error(
-            crate::aka::service_credentials::store_ehrpd(self.db, iccid, aid, key, operator),
+        self.storage(crate::aka::service_credentials::store_ehrpd(
+            &self.tx, iccid, aid, key, operator,
         ))
     }
 
@@ -101,12 +94,12 @@ impl vesta_card::CsimBackend for Backend<'_> {
         key: &[u8; 16],
     ) -> Result<()> {
         let owner = crate::aka::root_key_owner(profile, aid)?;
-        let saved = self.db.query_row(
+        let saved = self.tx.query_row(
             credential_records::SAVE_CSIM_ROOT_KEY,
             fields![profile.wire_iccid(), owner, key],
             |_| Ok(()),
         );
-        self.storage_result(map_storage_error(saved))
+        self.storage(saved)
     }
 
     fn csim_a_key(
@@ -116,14 +109,14 @@ impl vesta_card::CsimBackend for Backend<'_> {
     ) -> Result<Option<zeroize::Zeroizing<[u8; 8]>>> {
         use crate::storage::OptionalRecord;
         let saved = self
-            .db
+            .tx
             .query_row(
                 credential_records::CSIM_A_KEY_A_KEY,
                 fields![iccid, aid],
                 |row| row.get(0).map(zeroize::Zeroizing::new),
             )
             .optional();
-        self.storage_result(map_storage_error(saved))
+        self.storage(saved)
     }
 
     fn csim_packet_update(
@@ -132,9 +125,7 @@ impl vesta_card::CsimBackend for Backend<'_> {
         aid: &[u8],
         kind: vesta_card::CsimPacketData,
     ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
-        self.storage_result(map_storage_error(crate::csim_packet::read(
-            self.db, iccid, aid, kind,
-        )))
+        self.storage(crate::csim_packet::read(&self.tx, iccid, aid, kind))
     }
 
     fn store_csim_packet_update(
@@ -144,9 +135,7 @@ impl vesta_card::CsimBackend for Backend<'_> {
         kind: vesta_card::CsimPacketData,
         data: &[u8],
     ) -> Result<()> {
-        self.storage_result(map_storage_error(crate::csim_packet::write(
-            self.db, iccid, aid, kind, data,
-        )))
+        self.storage(crate::csim_packet::write(&self.tx, iccid, aid, kind, data))
     }
 
     fn csim_root_key(
@@ -154,7 +143,7 @@ impl vesta_card::CsimBackend for Backend<'_> {
         profile: &CardProfile,
         aid: &[u8],
     ) -> Result<zeroize::Zeroizing<[u8; 16]>> {
-        self.storage_result(crate::aka::permanent_csim_root(self.db, profile, aid))
+        crate::aka::permanent_csim_root(&self.tx, profile, aid)
     }
 
     fn csim_service_key(
@@ -165,14 +154,14 @@ impl vesta_card::CsimBackend for Backend<'_> {
     ) -> Result<Option<zeroize::Zeroizing<[u8; 16]>>> {
         use crate::storage::OptionalRecord;
         let result = self
-            .db
+            .tx
             .query_row(
                 credential_records::CSIM_SERVICE_KEY_SERVICE_KEY,
                 fields![iccid, aid, service as u8],
                 |row| row.get(0).map(zeroize::Zeroizing::new),
             )
             .optional();
-        self.storage_result(map_storage_error(result))
+        self.storage(result)
     }
 
     fn csim_bak(
@@ -184,14 +173,14 @@ impl vesta_card::CsimBackend for Backend<'_> {
     ) -> Result<Option<zeroize::Zeroizing<[u8; 16]>>> {
         use crate::storage::OptionalRecord;
         let result = self
-            .db
+            .tx
             .query_row(
                 credential_records::CSIM_BAK_KEY,
                 fields![iccid, aid, fid, metadata],
                 |row| row.get(0).map(zeroize::Zeroizing::new),
             )
             .optional();
-        self.storage_result(map_storage_error(result))
+        self.storage(result)
     }
 
     fn set_csim_bak(
@@ -204,19 +193,19 @@ impl vesta_card::CsimBackend for Backend<'_> {
     ) -> Result<()> {
         let result = match value {
             Some(key) => schema::execute_one(
-                self.db,
+                &self.tx,
                 credential_records::SAVE_CSIM_BAK,
                 fields![iccid, aid, fid, metadata, key],
             ),
             None => self
-                .db
+                .tx
                 .execute(
                     credential_records::REMOVE_CSIM_BAK,
                     fields![iccid, aid, fid, metadata],
                 )
                 .map(drop),
         };
-        self.storage_result(map_storage_error(result))
+        self.storage(result)
     }
 
     fn store_csim_service_key(
@@ -227,21 +216,21 @@ impl vesta_card::CsimBackend for Backend<'_> {
         key: &[u8; 16],
     ) -> Result<()> {
         let initial_sqn = (service == vesta_card::CsimService::Wlan).then_some([0u8; 6]);
-        let saved = self.db.query_row(
+        let saved = self.tx.query_row(
             credential_records::SAVE_CSIM_SERVICE_KEY,
             fields![iccid, aid, service as u8, key, initial_sqn],
             |_| Ok(()),
         );
-        self.storage_result(map_storage_error(saved))
+        self.storage(saved)
     }
 
     fn store_csim_a_key(&mut self, iccid: &[u8; 10], aid: &[u8], key: &[u8; 8]) -> Result<()> {
-        let saved = self.db.query_row(
+        let saved = self.tx.query_row(
             credential_records::SAVE_CSIM_A_KEY,
             fields![iccid, aid, key],
             |_| Ok(()),
         );
-        self.storage_result(map_storage_error(saved))
+        self.storage(saved)
     }
 
     fn csim_ssd(
@@ -251,29 +240,29 @@ impl vesta_card::CsimBackend for Backend<'_> {
     ) -> Result<Option<zeroize::Zeroizing<[u8; 16]>>> {
         use crate::storage::OptionalRecord;
         let saved = self
-            .db
+            .tx
             .query_row(
                 credential_records::CSIM_SSD_SSD,
                 fields![iccid, aid],
                 |row| row.get(0).map(zeroize::Zeroizing::new),
             )
             .optional();
-        self.storage_result(map_storage_error(saved))
+        self.storage(saved)
     }
 
     fn store_csim_ssd(&mut self, iccid: &[u8; 10], aid: &[u8], ssd: &[u8; 16]) -> Result<()> {
-        let saved = self.db.query_row(
+        let saved = self.tx.query_row(
             credential_records::SAVE_CSIM_SSD,
             fields![iccid, aid, ssd],
             |_| Ok(()),
         );
-        self.storage_result(map_storage_error(saved))
+        self.storage(saved)
     }
 
     fn csim_uak(&mut self, iccid: &[u8; 10], aid: &[u8]) -> Result<Option<vesta_card::CsimUak>> {
         use crate::storage::OptionalRecord;
         let saved = self
-            .db
+            .tx
             .query_row(
                 credential_records::READ_CSIM_UAK,
                 fields![iccid, aid],
@@ -285,16 +274,16 @@ impl vesta_card::CsimBackend for Backend<'_> {
                 },
             )
             .optional();
-        self.storage_result(map_storage_error(saved))
+        self.storage(saved)
     }
 
     fn confirm_csim_uak(&mut self, iccid: &[u8; 10], aid: &[u8], key: &[u8; 16]) -> Result<()> {
         let saved = schema::execute_one(
-            self.db,
+            &self.tx,
             credential_records::SET_CSIM_UAK_KEY,
             fields![key, iccid, aid],
         );
-        self.storage_result(map_storage_error(saved))
+        self.storage(saved)
     }
 
     fn csim_access_aka(
@@ -303,17 +292,11 @@ impl vesta_card::CsimBackend for Backend<'_> {
         aid: &[u8],
         data: &[u8],
     ) -> Result<Vec<u8>> {
-        self.storage_result(crate::aka::run_aka(
-            self.db,
-            profile,
-            aid,
-            crate::aka::Context::Csim,
-            data,
-        ))
+        crate::aka::run_aka(&self.tx, profile, aid, crate::aka::Context::Csim, data)
     }
 
     fn csim_wlan_aka(&mut self, profile: &CardProfile, aid: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-        self.storage_result(crate::aka::wlan::authenticate(self.db, profile, aid, data))
+        crate::aka::wlan::authenticate(&self.tx, profile, aid, data)
     }
 
     fn csim_ip_authentication(
@@ -323,6 +306,6 @@ impl vesta_card::CsimBackend for Backend<'_> {
         option: u8,
         data: &[u8],
     ) -> Result<Vec<u8>> {
-        self.storage_result(crate::aka::csim::chap(self.db, profile, aid, option, data))
+        crate::aka::csim::chap(&self.tx, profile, aid, option, data)
     }
 }

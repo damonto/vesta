@@ -5,7 +5,7 @@ mod management;
 use super::wire::{self, Command, Event};
 use continuity::Continuity;
 use std::{collections::VecDeque, io};
-use vesta_ccid::Protocol;
+use vesta_ccid::{PendingResponse, Protocol};
 use vesta_host::cli_support::ReaderBackend;
 
 pub(super) struct Request {
@@ -16,9 +16,23 @@ pub(super) struct Request {
 struct Exchange {
     id: u32,
     command: Command,
-    response: Vec<u8>,
+    response: Response,
     offset: usize,
-    receipt: bool,
+}
+
+enum Response {
+    Card(PendingResponse),
+    // Cached replies and modem-side rejections carry no card acknowledgement.
+    Bytes(Vec<u8>),
+}
+
+impl Response {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Card(response) => response.as_bytes(),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
 }
 
 pub(super) struct Session<'a, C: ReaderBackend> {
@@ -51,8 +65,8 @@ impl<'a, C: ReaderBackend> Session<'a, C> {
     }
 
     fn clear(&mut self) {
-        if self.exchange.take().is_some_and(|e| e.receipt) {
-            self.card.response_abandoned();
+        if let Some(Response::Card(pending)) = self.exchange.take().map(|e| e.response) {
+            pending.abandon(self.card);
         }
         self.continuity = Continuity::default();
         self.queue.clear();
@@ -116,38 +130,41 @@ impl<'a, C: ReaderBackend> Session<'a, C> {
                 last.offset = 0;
                 last
             } else {
-                let mut response = Vec::new();
-                let mut receipt = false;
-                if let (true, Command::Plain(bytes)) = (self.powered, &command) {
+                let response = if let (true, Command::Plain(bytes)) = (self.powered, &command) {
                     if self.local && management::conflicts(self.card, bytes) {
-                        response = vesta_card::Sw::CONDITIONS.0.to_be_bytes().to_vec();
+                        Response::Bytes(vesta_card::Sw::CONDITIONS.0.to_be_bytes().to_vec())
                     } else {
                         let terminal = self.local.then(|| management::with_lpa(bytes)).flatten();
-                        response = self.card.transmit(terminal.as_deref().unwrap_or(bytes));
-                        receipt = (2..=65538).contains(&response.len());
+                        let pending = PendingResponse::new(
+                            self.card.transmit(terminal.as_deref().unwrap_or(bytes)),
+                        );
                         if self.local {
-                            self.continuity.observe(bytes, &response);
+                            self.continuity.observe(bytes, pending.as_bytes());
                         }
-                        if !receipt {
-                            self.card.response_abandoned();
-                            response.clear();
+                        if (2..=65538).contains(&pending.as_bytes().len()) {
+                            Response::Card(pending)
+                        } else {
+                            pending.abandon(self.card);
+                            Response::Bytes(Vec::new())
                         }
                     }
-                }
+                } else {
+                    Response::Bytes(Vec::new())
+                };
                 Exchange {
                     id,
                     command,
                     response,
                     offset: 0,
-                    receipt,
                 }
             };
             self.exchange = Some(exchange);
         }
         let e = self.exchange.as_ref().unwrap();
-        let segment = (!e.response.is_empty()).then(|| {
-            let end = (e.offset + wire::MAX_SEGMENT).min(e.response.len());
-            (e.response.len(), e.offset, &e.response[e.offset..end])
+        let bytes = e.response.bytes();
+        let segment = (!bytes.is_empty()).then(|| {
+            let end = (e.offset + wire::MAX_SEGMENT).min(bytes.len());
+            (bytes.len(), e.offset, &bytes[e.offset..end])
         });
         Ok(Some(Request {
             message: wire::APDU,
@@ -167,18 +184,17 @@ impl<'a, C: ReaderBackend> Session<'a, C> {
 
     pub fn acknowledged(&mut self) -> bool {
         let mut e = self.exchange.take().expect("pending APDU");
-        e.offset = (e.offset + wire::MAX_SEGMENT).min(e.response.len());
-        if e.offset < e.response.len() {
+        let len = e.response.bytes().len();
+        e.offset = (e.offset + wire::MAX_SEGMENT).min(len);
+        if e.offset < len {
             self.exchange = Some(e);
             false
         } else {
-            if e.receipt {
-                self.card.response_delivered(&e.response);
-                e.receipt = false;
+            if let Response::Card(pending) = e.response {
+                e.response = Response::Bytes(pending.deliver(self.card));
             }
-            let confirmed = !e.response.is_empty();
             self.last = Some(e);
-            confirmed
+            len != 0
         }
     }
 }

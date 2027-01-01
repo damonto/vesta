@@ -1,31 +1,33 @@
 //! Persistent AES transport keys loaded through a security domain’s authenticated RAM interface.
-use crate::backend::map_storage_error;
 use crate::storage::access::registry as registry_records;
 use crate::storage::{fields, OptionalRecord, Store};
 use vesta_card::{Result, Sw};
 use vesta_profile::security_domain::{Scp80Key, Scp80Keyset, SecurityDomain};
 use zeroize::Zeroizing;
 
-#[derive(Default)]
-pub(crate) struct TransportKeys {
+pub(crate) struct TransportKeys<'store> {
+    store: &'store Store,
     slots: [Option<Zeroizing<Vec<u8>>>; 3],
     added_mac_len: Option<usize>,
 }
 
-impl TransportKeys {
-    pub fn load(db: &Store, iccid: &[u8; 10], aid: &[u8], version: u8) -> Result<Self> {
+impl<'store> TransportKeys<'store> {
+    pub fn load(db: &'store Store, iccid: &[u8; 10], aid: &[u8], version: u8) -> Result<Self> {
         let statement = db.request(registry_records::READ_SCP80_KEYS_BY_VERSION_ICCID_AID);
-        let rows = map_storage_error(statement.query(fields![iccid, aid, version]))?;
-        let mut result = Self::default();
+        let rows = db.card_result(statement.query(fields![iccid, aid, version]))?;
+        let mut slots = [None, None, None];
         for row in rows {
-            let id: u8 = map_storage_error(row.get(0))?;
+            let id: u8 = db.card_result(row.get(0))?;
             if !(1..=3).contains(&id) {
-                return Err(Sw(0x6581));
+                return Err(db.card_error("invalid stored SCP80 key slot"));
             }
-            result.slots[usize::from(id - 1)] =
-                Some(Zeroizing::new(map_storage_error(row.get(1))?));
+            let key = Zeroizing::new(db.card_result(row.get::<_, Vec<u8>>(1))?);
+            if !matches!(key.len(), 16 | 24 | 32) {
+                return Err(db.card_error("invalid stored SCP80 key length"));
+            }
+            slots[usize::from(id - 1)] = Some(key);
         }
-        result.added_mac_len = map_storage_error(
+        let added_mac_len = db.card_result(
             db.query_row(
                 registry_records::SCP80_ADDED_SETS_MAC_LEN,
                 fields![iccid, aid, version],
@@ -33,7 +35,14 @@ impl TransportKeys {
             )
             .optional(),
         )?;
-        Ok(result)
+        if added_mac_len.is_some_and(|len| !matches!(len, 4 | 8)) {
+            return Err(db.card_error("invalid stored SCP80 MAC length"));
+        }
+        Ok(Self {
+            store: db,
+            slots,
+            added_mac_len,
+        })
     }
 
     pub fn added(&self) -> bool {
@@ -45,11 +54,10 @@ impl TransportKeys {
     }
 
     fn added_slot(&self, slot: usize) -> Result<&[u8]> {
-        let key = self.slots[slot].as_ref().ok_or(Sw::UNKNOWN)?;
-        if !matches!(key.len(), 16 | 24 | 32) {
-            return Err(Sw(0x6581));
-        }
-        Ok(key)
+        self.slots[slot]
+            .as_ref()
+            .map(|key| key.as_slice())
+            .ok_or(Sw::UNKNOWN)
     }
 
     /// The expected width and optional MAC length for a single AES slot.
@@ -88,9 +96,6 @@ impl TransportKeys {
         version: u8,
     ) -> Result<Scp80Keyset<'a>> {
         if let Some(mac_len) = self.added_mac_len {
-            if !matches!(mac_len, 4 | 8) {
-                return Err(Sw(0x6581));
-            }
             return Ok(Scp80Keyset {
                 cipher: if self.has_slot(0) {
                     Some(Scp80Key {
@@ -131,7 +136,9 @@ impl TransportKeys {
     fn resolve<'a>(&'a self, index: usize, provisioned: &'a [u8]) -> Result<&'a [u8]> {
         match &self.slots[index] {
             Some(key) if key.len() == provisioned.len() => Ok(key),
-            Some(_) => Err(Sw(0x6581)),
+            Some(_) => Err(self
+                .store
+                .card_error("stored SCP80 key length differs from the provisioned slot")),
             None => Ok(provisioned),
         }
     }

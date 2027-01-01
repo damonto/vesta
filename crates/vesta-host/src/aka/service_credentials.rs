@@ -1,5 +1,5 @@
 //! Factory assignment of CSIM-provisioned IMS and eHRPD credentials to a network application.
-use super::{applications, Algorithm, STORE};
+use super::{applications, Algorithm};
 use crate::der::Result;
 use crate::storage::access::credentials as credential_records;
 use crate::storage::{fields, OptionalRecord, Store};
@@ -105,7 +105,7 @@ pub(crate) fn operator(
             |r| r.get::<_, [u8; 17]>(0).map(Zeroizing::new),
         )
         .optional()
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     if stored.is_some() {
         return Ok(stored);
     }
@@ -116,12 +116,12 @@ pub(crate) fn operator(
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     let Some(owner) = owner else { return Ok(None) };
     let (apps, _) = applications(&profile.image).map_err(|_| Sw::DATA)?;
     let Some(Algorithm::Milenage(m)) = apps.get(owner.as_slice()).map(|app| &app.config.algorithm)
     else {
-        return Err(STORE);
+        return Err(db.card_error("stored eHRPD binding has no MILENAGE subscription"));
     };
     let mut value = Zeroizing::new([0; 17]);
     value[..16].copy_from_slice(&m.opc);
@@ -149,16 +149,19 @@ pub(super) fn apply(
             },
         )
         .optional()
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     if let Some((key, operator)) = material {
         if let Some(key) = key {
-            algorithm.set_key(&key)?;
+            algorithm.set_key(&key).map_err(|_| {
+                db.card_error("stored CSIM key is incompatible with its subscription")
+            })?;
         }
         if let Some(operator) = operator {
             let Algorithm::Milenage(m) = algorithm else {
-                return Err(STORE);
+                return Err(db.card_error("stored CSIM operator requires a MILENAGE subscription"));
             };
-            m.set_operator(&operator)?;
+            m.set_operator(&operator)
+                .map_err(|_| db.card_error("invalid stored CSIM operator parameters"))?;
         }
     }
     Ok(())

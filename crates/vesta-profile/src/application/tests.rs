@@ -348,6 +348,77 @@ fn toolkit_interface_requires_parameters_on_install_and_replay() {
 }
 
 #[test]
+fn replay_validates_process_data_without_running_callbacks() {
+    let mut pe: &[u8] =
+        include_bytes!("../../../vesta-testkit/fixtures/javacard/gp-personalization.der");
+    let mut fields = required(&mut pe, 0xa8).unwrap();
+    required(&mut fields, 0xa0).unwrap();
+    let records = fields;
+    required(&mut fields, 0xa1).unwrap();
+    let load = &records[..records.len() - fields.len()];
+    let read = [0x80, 0x40, 0, 0, 1];
+
+    // Inspect the linked instance before its snapshot can mask a repeated callback.
+    for (mode, expected) in [
+        (InstallMode::AdmitProfile(None), 69),
+        (InstallMode::Live, 69),
+        (InstallMode::RelinkProfile, 0),
+        (InstallMode::ReplayRecord, 0),
+    ] {
+        let mut applets = Vec::new();
+        let mut packages = Vec::new();
+        let mut installation = crate::Installation::from(ApduTransport::T0);
+        installation.mode = mode;
+        if matches!(mode, InstallMode::Live) {
+            installation.parameter_dap = DapPolicy::Online(None);
+        } else {
+            installation.entropy = Some(|_| panic!("unexpected entropy request"));
+        }
+        for record in [load, fields] {
+            install(
+                record,
+                true,
+                installation,
+                core::iter::empty(),
+                &mut packages,
+                &mut applets,
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(applets[0].dirty.get(), expected != 0, "{mode:?}");
+        assert_eq!(
+            applets[0].process(&read, false),
+            Ok(alloc::vec![expected]),
+            "{mode:?}"
+        );
+    }
+
+    // A journal still has to carry a SEQUENCE of OCTET STRINGs. Keep the
+    // lengths intact and change the final block's tag to INTEGER.
+    let mut invalid = records.to_vec();
+    let tag = invalid.len() - 3;
+    assert_eq!(&invalid[tag..], &[4, 1, 20]);
+    invalid[tag] = 2;
+    let mut applets = Vec::new();
+    let mut installation = crate::Installation::from(ApduTransport::T0);
+    installation.mode = InstallMode::ReplayRecord;
+    assert!(matches!(
+        install(
+            &invalid,
+            true,
+            installation,
+            core::iter::empty(),
+            &mut Vec::new(),
+            &mut applets,
+            None
+        ),
+        Err(Error::Encoding)
+    ));
+    assert!(applets.is_empty());
+}
+
+#[test]
 fn transient_edges_release_their_subgraph_on_the_clear_event() {
     let mut input: &[u8] =
         include_bytes!("../../../vesta-testkit/fixtures/javacard/reference-graph.der");

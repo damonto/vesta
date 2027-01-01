@@ -65,7 +65,7 @@ impl Channel {
 
     pub(crate) fn cancel_eap_transfer(&mut self) {
         if self.pending_eap_response() {
-            self.pending.clear();
+            self.response.clear_buffer();
         }
         self.eap_transfer = None;
     }

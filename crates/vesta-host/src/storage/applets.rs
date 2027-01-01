@@ -1,10 +1,12 @@
 //! Save modified applets and load each VM snapshot on demand during recovery.
-use super::schema;
+use super::{fields::EncodeField, layout, schema};
 use crate::storage::access::registry as registry_records;
-use crate::storage::{fields, Store};
+use crate::storage::{fields, Operation, Store};
 use crate::{aka, Error};
+use std::collections::BTreeMap;
 use vesta_card::ApduTransport;
 use vesta_profile::InstalledProfile;
+use zeroize::Zeroizing;
 
 pub(crate) fn save_applet_fields(
     db: &Store,
@@ -51,6 +53,49 @@ pub(crate) fn save_applet_fields(
     Ok(())
 }
 
+pub(super) struct Snapshots {
+    instances: BTreeMap<Vec<u8>, Zeroizing<Vec<u8>>>,
+    packages: BTreeMap<Vec<u8>, Zeroizing<Vec<u8>>>,
+}
+
+impl Snapshots {
+    pub(super) fn read(db: &Store, iccid: &[u8; 10]) -> Result<Self, Error> {
+        let owner = iccid.field()?;
+        let read = |table| {
+            db.matching(table, &[("iccid", &owner)])?
+                .into_iter()
+                .map(|mut row| {
+                    Ok((
+                        row["aid"].take_blob()?,
+                        Zeroizing::new(row["fields"].take_blob()?),
+                    ))
+                })
+                .collect::<crate::storage::Result<_>>()
+        };
+        Ok(Self {
+            instances: read(&layout::APPLET_FIELDS)?,
+            packages: read(&layout::PACKAGE_STATIC_FIELDS)?,
+        })
+    }
+
+    pub(super) fn restore(
+        &self,
+        image: InstalledProfile,
+        transport: ApduTransport,
+        records: &[Vec<u8>],
+    ) -> Result<InstalledProfile, Error> {
+        image
+            .restore_applet_state_from(
+                transport,
+                &self.instances,
+                &self.packages,
+                records,
+                |_, bytes| Ok(bytes.as_slice()),
+            )
+            .map_err(|e| format!("invalid stored applet state: {e:?}").into())
+    }
+}
+
 pub(super) fn restore(
     db: &Store,
     iccid: &[u8; 10],
@@ -60,28 +105,26 @@ pub(super) fn restore(
 ) -> Result<InstalledProfile, Error> {
     // Keep only AIDs in RAM until the interpreter requests an individual
     // snapshot. Both snapshots are keyed by ICCID and AID.
-    let index = |query,
-                 package: bool|
-     -> crate::storage::Result<std::collections::BTreeMap<Vec<u8>, bool>> {
+    let index = |query, fields| -> crate::storage::Result<BTreeMap<Vec<u8>, Operation>> {
         let stmt = db.request(query);
-        let rows = stmt.query_map([iccid.as_slice()], |row| Ok((row.get(0)?, package)))?;
+        let rows = stmt.query_map([iccid.as_slice()], |row| Ok((row.get(0)?, fields)))?;
         rows.collect()
     };
-    let instances = index(registry_records::APPLET_FIELDS_AID, false)?;
-    let packages = index(registry_records::PACKAGE_STATIC_FIELDS_AID, true)?;
-    let image = image
-        .restore_applet_state_from(transport, &instances, &packages, records, |aid, package| {
-            let query = if *package {
-                registry_records::PACKAGE_STATIC_FIELDS_FIELDS
-            } else {
-                registry_records::APPLET_FIELDS_FIELDS
-            };
+    let instances = index(
+        registry_records::APPLET_FIELDS_AID,
+        registry_records::APPLET_FIELDS_FIELDS,
+    )?;
+    let packages = index(
+        registry_records::PACKAGE_STATIC_FIELDS_AID,
+        registry_records::PACKAGE_STATIC_FIELDS_FIELDS,
+    )?;
+    image
+        .restore_applet_state_from(transport, &instances, &packages, records, |aid, &query| {
             db.query_one(query, [iccid.as_slice(), aid], |row| {
                 row.get::<_, Vec<u8>>(0)
             })
-            .map(zeroize::Zeroizing::new)
+            .map(Zeroizing::new)
             .map_err(|_| vesta_profile::Error::Encoding)
         })
-        .map_err(|e| format!("invalid stored applet state: {e:?}"))?;
-    Ok(image)
+        .map_err(|e| format!("invalid stored applet state: {e:?}").into())
 }

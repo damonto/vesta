@@ -1,9 +1,46 @@
 //! Decode and link bytecode instructions against the CAP constant pool.
 use super::*;
 
+impl bytecode::Branch<'_> {
+    fn link(self, start: usize, switches: &mut Vec<Switch>) -> Result<Op> {
+        Ok(match self {
+            Self::Test(opcode, target) => Op::Test(opcode, target),
+            Self::Jump(target) => Op::Jump(target),
+            Self::Jsr(target) => Op::Jsr(target),
+            Self::Switch(table) => {
+                let default = table.default_target(start)?;
+                let cases = table.cases(start);
+                let mut targets = Vec::with_capacity(cases.len());
+                let mut sparse = Vec::new();
+                for case in cases {
+                    let (key, target) = case?;
+                    if let Some(key) = key {
+                        if sparse.last().is_some_and(|&last| key <= last) {
+                            return Err(Error::Encoding);
+                        }
+                        sparse.push(key);
+                    }
+                    targets.push(target);
+                }
+                let keys = match table.low {
+                    Some(low) => SwitchKeys::Dense { low },
+                    None => SwitchKeys::Sparse(sparse),
+                };
+                switches.push(Switch {
+                    default,
+                    targets,
+                    keys,
+                    int_key: table.int_key,
+                });
+                Op::Switch(switches.len() - 1)
+            }
+        })
+    }
+}
+
 impl Program {
     #[cfg(test)]
-    pub(super) fn link(
+    pub(crate) fn link(
         entry: Entry,
         method: &[u8],
         pool: &[[u8; 4]],
@@ -134,9 +171,9 @@ impl Program {
                     imports.reference_type(owner, class_offset)?
                 };
                 return Ok(if dynamic {
-                    Op::Pin(method, receiver)
+                    Op::Native(Native::Pin(method, receiver))
                 } else {
-                    Op::PinSuper(method, receiver)
+                    Op::Native(Native::PinSuper(method, receiver))
                 });
             }
             if matches!(native, Some(1 | 2))
@@ -148,11 +185,11 @@ impl Program {
                     .helper_virtuals
                     .contains_key(&(lookup_class, token))
             {
-                return Ok(Op::FrameworkReason {
+                return Ok(Op::Native(Native::FrameworkReason {
                     owner: imports.reference_type(owner, class_offset)?,
                     write: native == Some(2),
                     virtual_call: dynamic,
-                });
+                }));
             }
             if let Some(package) = imports.framework_service {
                 let base = u16::from_be_bytes([package, 3]);
@@ -169,7 +206,11 @@ impl Program {
                     } else {
                         rmi::Method::SetInstruction
                     };
-                    return Ok(Op::Rmi(owner, method, native.filter(|_| dynamic)));
+                    return Ok(Op::Native(Native::Rmi(
+                        owner,
+                        method,
+                        native.filter(|_| dynamic),
+                    )));
                 }
                 if interfaces.is_subclass(lookup_class, base)
                     && matches!(native, Some(1..=18))
@@ -177,11 +218,11 @@ impl Program {
                         .helper_virtuals
                         .contains_key(&(lookup_class, token))
                 {
-                    return Ok(Op::BasicService(
+                    return Ok(Op::Native(Native::BasicService(
                         owner,
                         basic_service::Method::resolve(native.ok_or(Error::Encoding)?)?,
                         native.filter(|_| dynamic),
-                    ));
+                    )));
                 }
             }
             if !interfaces
@@ -260,19 +301,29 @@ impl Program {
         if !valid || code.is_empty() != abstract_method {
             return Err(Error::Unsupported);
         }
-        let mut pc = 0;
+        let mut rest = code;
         let mut offsets = BTreeMap::new();
         let mut ops = Vec::new();
         let mut switches = Vec::new();
-        while pc < code.len() {
-            let start = pc;
+        while let Some(&opcode) = rest.first() {
+            let start = code.len() - rest.len();
             offsets.insert(start, ops.len());
-            let mut byte = || {
-                let b = *code.get(pc).ok_or(Error::Encoding)?;
-                pc += 1;
-                Ok(b)
-            };
-            let opcode = byte()?;
+            // An unsupported int instruction is rejected even if truncated.
+            if !imports.scalar_int
+                && matches!(
+                    opcode,
+                    0x12..=0x14 | 0x17 | 0x2a | 0x5a | 0x74 | 0x76 | 0x97
+                )
+            {
+                return Err(Error::Unsupported);
+            }
+            let instruction = bytecode::Instruction::read(&mut rest)?;
+            if let Some(branch) = instruction.branch(start)? {
+                ops.push(branch.link(start, &mut switches)?);
+                continue;
+            }
+            let mut args = instruction.args.iter().copied();
+            let mut byte = || args.next().ok_or(Error::Encoding);
             let op = match opcode {
                 1 => Op::Null,
                 2..=8 => Op::Push(i16::from(opcode) - 3),
@@ -310,7 +361,7 @@ impl Program {
                 0x2b..=0x2e => Op::Store((opcode - 0x2b).into(), true),
                 0x2f..=0x32 => Op::Store((opcode - 0x2f).into(), false),
                 0x7b..=0x82 => {
-                    let cp = usize::from(u16::from_be_bytes([byte()?, byte()?]));
+                    let cp = instruction.pool_index()?;
                     let entry = *pool.get(cp).ok_or(Error::Encoding)?;
                     if let [5, pkg @ 0x80..=0xff, class, token] = entry {
                         let owner = u16::from_be_bytes([pkg, class]);
@@ -390,11 +441,7 @@ impl Program {
                     {
                         return Err(Error::Encoding);
                     }
-                    let idx = if matches!(opcode, 0xa9..=0xac | 0xb1..=0xb4) {
-                        usize::from(u16::from_be_bytes([byte()?, byte()?]))
-                    } else {
-                        usize::from(byte()?)
-                    };
+                    let idx = instruction.pool_index()?;
                     let [2, hi, lo, field] = *pool.get(idx).ok_or(Error::Encoding)? else {
                         return Err(Error::Encoding);
                     };
@@ -486,13 +533,11 @@ impl Program {
                 }
                 0x93 => Op::Throw,
                 0x94 | 0x95 => {
-                    let atype = byte()?;
-                    let index = u16::from_be_bytes([byte()?, byte()?]);
+                    let atype = instruction.args[0];
+                    let index = instruction.pool_index()?;
                     let (target, applet_class) = match atype {
                         0 | 14 => {
-                            let [1, hi, lo, 0] =
-                                *pool.get(usize::from(index)).ok_or(Error::Encoding)?
-                            else {
+                            let [1, hi, lo, 0] = *pool.get(index).ok_or(Error::Encoding)? else {
                                 return Err(Error::Encoding);
                             };
                             reference(method.len() - code.len() + start + 2, 2)?;
@@ -531,7 +576,7 @@ impl Program {
                     },
                 },
                 0x91 => {
-                    let index = usize::from(u16::from_be_bytes([byte()?, byte()?]));
+                    let index = instruction.pool_index()?;
                     let [1, hi, lo, 0] = *pool.get(index).ok_or(Error::Encoding)? else {
                         return Err(Error::Encoding);
                     };
@@ -584,79 +629,7 @@ impl Program {
                     Op::Increment(index, amount)
                 }
                 0x5b => Op::Narrow,
-                0x60..=0x70 | 0x98..=0xa8 => {
-                    let (opcode, delta) = if opcode >= 0x98 {
-                        (opcode - 0x38, i16::from_be_bytes([byte()?, byte()?]))
-                    } else {
-                        (opcode, i16::from(byte()? as i8))
-                    };
-                    let target = start
-                        .checked_add_signed(isize::from(delta))
-                        .ok_or(Error::Encoding)?;
-                    if opcode == 0x70 {
-                        Op::Jump(target)
-                    } else {
-                        Op::Test(opcode, target)
-                    }
-                }
-                0x71 => {
-                    let offset = i16::from_be_bytes([byte()?, byte()?]);
-                    Op::Jsr(
-                        start
-                            .checked_add_signed(isize::from(offset))
-                            .ok_or(Error::Encoding)?,
-                    )
-                }
                 0x72 => Op::Ret(usize::from(byte()?)),
-                0x73..=0x76 if matches!(opcode, 0x73 | 0x75) || imports.scalar_int => {
-                    let int_key = matches!(opcode, 0x74 | 0x76);
-                    let mut word = || -> Result<i16> { Ok(i16::from_be_bytes([byte()?, byte()?])) };
-                    let target = |delta: i16| {
-                        start
-                            .checked_add_signed(isize::from(delta))
-                            .ok_or(Error::Encoding)
-                    };
-                    fn key(int_key: bool, word: &mut impl FnMut() -> Result<i16>) -> Result<i32> {
-                        let first = i32::from(word()?);
-                        Ok(if int_key {
-                            (first << 16) | i32::from(word()? as u16)
-                        } else {
-                            first
-                        })
-                    }
-                    let default = target(word()?)?;
-                    let mut targets = Vec::new();
-                    let keys = if matches!(opcode, 0x73 | 0x74) {
-                        let low = key(int_key, &mut word)?;
-                        let high = key(int_key, &mut word)?;
-                        if high < low {
-                            return Err(Error::Encoding);
-                        }
-                        for _ in low..=high {
-                            targets.push(target(word()?)?);
-                        }
-                        SwitchKeys::Dense { low }
-                    } else {
-                        let count = word()? as u16;
-                        let mut keys = Vec::new();
-                        for _ in 0..count {
-                            let key = key(int_key, &mut word)?;
-                            if keys.last().is_some_and(|&last| key <= last) {
-                                return Err(Error::Encoding);
-                            }
-                            keys.push(key);
-                            targets.push(target(word()?)?);
-                        }
-                        SwitchKeys::Sparse(keys)
-                    };
-                    switches.push(Switch {
-                        default,
-                        targets,
-                        keys,
-                        int_key,
-                    });
-                    Op::Switch(switches.len() - 1)
-                }
                 0x00 => Op::Stack(StackOp::Nop),
                 0x3b | 0x3c => Op::Stack(StackOp::Pop(usize::from(opcode - 0x3a))),
                 0x3d | 0x3e => Op::Stack(StackOp::Dup {
@@ -690,7 +663,7 @@ impl Program {
                     })
                 }
                 0x8f => {
-                    let idx = u16::from_be_bytes([byte()?, byte()?]) as usize;
+                    let idx = instruction.pool_index()?;
                     let [hi, lo] = class_offset.to_be_bytes();
                     match *pool.get(idx).ok_or(Error::Encoding)? {
                         [1, p, c, 0]
@@ -709,7 +682,7 @@ impl Program {
                             }
                         }
                         [1, p, 0, 0] if Some(p) == imports.java_lang => Op::NewObject,
-                        [1, p, 9, 0] if p == framework => Op::NewPin,
+                        [1, p, 9, 0] if p == framework => Op::Native(Native::NewPin),
                         [1, p, 16, 0] if Some(p) == imports.security => Op::NewHelper {
                             class: u16::from_be_bytes([p, 16]),
                             slots: 0,
@@ -737,7 +710,7 @@ impl Program {
                     }
                 }
                 0x8c => {
-                    let idx = usize::from(u16::from_be_bytes([byte()?, byte()?]));
+                    let idx = instruction.pool_index()?;
                     match *pool.get(idx).ok_or(Error::Encoding)? {
                         [4, hi, lo, token] if imports.library_dependencies.is_some() => {
                             let declaring = u16::from_be_bytes([hi, lo]);
@@ -809,7 +782,7 @@ impl Program {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, 1]))
                         }
                         [6, p, class @ (4 | 5), 0] if Some(p) == imports.framework_service => {
-                            Op::Rmi(
+                            Op::Native(Native::Rmi(
                                 u16::from_be_bytes([p, class]),
                                 if class == 4 {
                                     rmi::Method::ConstructService
@@ -817,21 +790,27 @@ impl Program {
                                     rmi::Method::ConstructRemote
                                 },
                                 None,
-                            )
+                            ))
                         }
-                        [6, p, 3, 0] if Some(p) == imports.framework_service => Op::BasicService(
-                            u16::from_be_bytes([p, 3]),
-                            basic_service::Method::Construct,
-                            None,
-                        ),
-                        [6, p, 6, 0] if Some(p) == imports.framework_service => Op::Dispatcher(
-                            u16::from_be_bytes([p, 6]),
-                            dispatcher::Method::Construct,
-                        ),
+                        [6, p, 3, 0] if Some(p) == imports.framework_service => {
+                            Op::Native(Native::BasicService(
+                                u16::from_be_bytes([p, 3]),
+                                basic_service::Method::Construct,
+                                None,
+                            ))
+                        }
+                        [6, p, 6, 0] if Some(p) == imports.framework_service => {
+                            Op::Native(Native::Dispatcher(
+                                u16::from_be_bytes([p, 6]),
+                                dispatcher::Method::Construct,
+                            ))
+                        }
                         [6, p, class, token]
                             if imports.reason_constructor_token(p, class) == Some(token) =>
                         {
-                            Op::ConstructReasonException(u16::from_be_bytes([p, class]))
+                            Op::Native(Native::ConstructReasonException(u16::from_be_bytes([
+                                p, class,
+                            ])))
                         }
                         [6, p, 4, 0] if Some(p) == imports.geo_package => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, 4]))
@@ -842,24 +821,27 @@ impl Program {
                         [6, p, token @ (0 | 1), 0] if Some(p) == imports.tlv => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, token]))
                         }
-                        [6, p, token @ (2 | 4), 0] if Some(p) == imports.tlv => Op::TlvObject(
-                            u16::from_be_bytes([p, token]),
-                            ber_tag::primitive::Method::Construct,
-                            None,
-                        ),
+                        [6, p, token @ (2 | 4), 0] if Some(p) == imports.tlv => {
+                            Op::Native(Native::TlvObject(
+                                u16::from_be_bytes([p, token]),
+                                ber_tag::primitive::Method::Construct,
+                                None,
+                            ))
+                        }
                         [6, p, token @ (3 | 5), 0] if Some(p) == imports.tlv => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, token]))
                         }
-                        [6, p, 1, 0] if Some(p) == imports.math => {
-                            Op::BigNumber(u16::from_be_bytes([p, 1]), big_number::Method::Construct)
-                        }
+                        [6, p, 1, 0] if Some(p) == imports.math => Op::Native(Native::BigNumber(
+                            u16::from_be_bytes([p, 1]),
+                            big_number::Method::Construct,
+                        )),
                         [6, p, 15, 0] if p == framework => {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, 15]))
                         }
                         [6, p, 6, 0] if p == framework => {
-                            Op::ConstructAid(u16::from_be_bytes([p, 6]))
+                            Op::Native(Native::ConstructAid(u16::from_be_bytes([p, 6])))
                         }
-                        [6, p, 9, 0] if p == framework => Op::ConstructPin,
+                        [6, p, 9, 0] if p == framework => Op::Native(Native::ConstructPin),
                         [6, p, t @ (11 | 14 | 15 | 21 | 22), 1] | [6, p, t @ 26, 0]
                             if Some(p) == imports.security =>
                         {
@@ -869,10 +851,10 @@ impl Program {
                             Op::ConstructEmptyHelper(u16::from_be_bytes([p, t]))
                         }
                         [6, p, 16, token @ 0..=1] if Some(p) == imports.security => {
-                            Op::UnavailableKeyPairConstructor {
+                            Op::Native(Native::UnavailableKeyPairConstructor {
                                 class: u16::from_be_bytes([p, 16]),
                                 from_keys: token == 1,
-                            }
+                            })
                         }
                         [6, 0, hi, lo]
                             if entry == Entry::Install
@@ -887,7 +869,7 @@ impl Program {
                             if package == framework
                                 && (entry == Entry::Constructor || described_constructor) =>
                         {
-                            Op::Call([3, 0])
+                            Op::Native(Native::Applet(0))
                         }
                         [4, hi, lo, token]
                             if !imports.applet_ancestors.is_empty()
@@ -914,20 +896,20 @@ impl Program {
                                         .1
                                         .clone(),
                                 ),
-                                Some(None) => Op::VirtualApplet {
+                                Some(None) => Op::Native(Native::VirtualApplet {
                                     token: native.ok_or(Error::Encoding)?,
                                     local: true,
-                                },
+                                }),
                                 None if native == Some(0) => Op::Equals {
                                     owner: MethodType::This,
                                     dispatch: EqualsDispatch::Super,
                                 },
-                                None if native == Some(5) => Op::AppletShareable {
+                                None if native == Some(5) => Op::Native(Native::AppletShareable {
                                     receiver: MethodType::This,
                                     virtual_call: false,
-                                },
+                                }),
                                 None if matches!(native, Some(4 | 6)) => {
-                                    Op::Call([3, native.ok_or(Error::Encoding)?])
+                                    Op::Native(Native::Applet(native.ok_or(Error::Encoding)?))
                                 }
                                 None => return Err(Error::Unsupported),
                             }
@@ -962,23 +944,23 @@ impl Program {
                             }
                         }
                         [4, hi, lo, 5] if u16::from_be_bytes([hi, lo]) == class_offset => {
-                            Op::AppletShareable {
+                            Op::Native(Native::AppletShareable {
                                 receiver: MethodType::This,
                                 virtual_call: false,
-                            }
+                            })
                         }
                         [4, hi, lo, token @ (4 | 6)]
                             if u16::from_be_bytes([hi, lo]) == class_offset =>
                         {
-                            Op::Call([3, token])
+                            Op::Native(Native::Applet(token))
                         }
                         _ => return Err(Error::Unsupported),
                     }
                 }
                 0x8e => {
-                    let nargs = byte()?;
-                    let index = usize::from(u16::from_be_bytes([byte()?, byte()?]));
-                    let token = byte()?;
+                    let nargs = instruction.args[0];
+                    let index = instruction.pool_index()?;
+                    let token = instruction.args[3];
                     reference(method.len() - code.len() + start + 2, 2)?;
                     match *pool.get(index).ok_or(Error::Encoding)? {
                         [1, hi, lo, 0]
@@ -1013,14 +995,14 @@ impl Program {
                             if usize::from(nargs) != 1 + method.args().len() {
                                 return Err(Error::Encoding);
                             }
-                            Op::GpSecure(method, u16::from_be_bytes([p, 2]))
+                            Op::Native(Native::GpSecure(method, u16::from_be_bytes([p, 2])))
                         }
                         [1, p, 4, 0] if Some(p) == imports.globalplatform => {
                             let method = gp_registry::Method::resolve(token)?;
                             if usize::from(nargs) != 1 + method.args().len() {
                                 return Err(Error::Encoding);
                             }
-                            Op::GpRegistry(u16::from_be_bytes([p, 4]), method)
+                            Op::Native(Native::GpRegistry(u16::from_be_bytes([p, 4]), method))
                         }
                         [1, p, class @ (0 | 2), 0] if Some(p) == imports.geo_package => {
                             let call = geo::Call::interface(p, class, token)?;
@@ -1030,7 +1012,7 @@ impl Program {
                             if usize::from(nargs) != call.arity() + 1 {
                                 return Err(Error::Encoding);
                             }
-                            Op::Geo(call)
+                            Op::Native(Native::Geo(call))
                         }
                         [1, p, 0, 0]
                             if Some(p) == imports.uicc_access
@@ -1050,14 +1032,14 @@ impl Program {
                             if usize::from(nargs) != 1 + method.args().len() {
                                 return Err(Error::Encoding);
                             }
-                            Op::FileView(u16::from_be_bytes([p, 0]), method)
+                            Op::Native(Native::FileView(u16::from_be_bytes([p, 0]), method))
                         }
                         [1, p, 9, 0] if Some(p) == imports.toolkit => {
                             let method = registry::Method::interface(token)?;
                             if usize::from(nargs) != 1 + method.args().len() {
                                 return Err(Error::Encoding);
                             }
-                            Op::Registry(u16::from_be_bytes([p, 9]), method)
+                            Op::Native(Native::Registry(u16::from_be_bytes([p, 9]), method))
                         }
                         [1, p, class, 0]
                             if (Some(p) == imports.toolkit && matches!(class, 0..=6 | 10))
@@ -1071,7 +1053,7 @@ impl Program {
                             if usize::from(nargs) != 1 + call.args().len() {
                                 return Err(Error::Encoding);
                             }
-                            Op::Handler(call)
+                            Op::Native(Native::Handler(call))
                         }
                         [1, p, class @ (0 | 4 | 10 | 20 | 23), 0]
                             if Some(p) == imports.security =>
@@ -1080,35 +1062,39 @@ impl Program {
                             if usize::from(nargs) != 1 + method.args().len() {
                                 return Err(Error::Encoding);
                             }
-                            Op::SecretKey(u16::from_be_bytes([p, class]), method, token)
+                            Op::Native(Native::SecretKey(
+                                u16::from_be_bytes([p, class]),
+                                method,
+                                token,
+                            ))
                         }
                         [1, p, class @ (1 | 19 | 20), 0] if p == framework => {
                             let method = PinMethod::interface_method(class, token)?;
                             if usize::from(nargs) != 1 + method.arguments().len() {
                                 return Err(Error::Encoding);
                             }
-                            Op::Pin(
+                            Op::Native(Native::Pin(
                                 method,
                                 imports
                                     .reference_type(u16::from_be_bytes([p, class]), class_offset)?,
-                            )
+                            ))
                         }
                         [1, p, 17, 0] if p == framework => {
                             if token > 1 || nargs != 2 {
                                 return Err(Error::Encoding);
                             }
-                            Op::InvokeMulti {
+                            Op::Native(Native::InvokeMulti {
                                 token,
                                 receiver: MethodType::MultiSelectable {
                                     implemented_by_this: imports.multiselectable,
                                 },
-                            }
+                            })
                         }
                         _ => return Err(Error::Unsupported),
                     }
                 }
                 0x8b | 0x8d => {
-                    let idx = u16::from_be_bytes([byte()?, byte()?]) as usize;
+                    let idx = instruction.pool_index()?;
                     let [kind, package, class, token] = *pool.get(idx).ok_or(Error::Encoding)?;
                     let owner_class = u16::from_be_bytes([package, class]);
                     let local = owner_class == class_offset
@@ -1165,23 +1151,23 @@ impl Program {
                             },
                         }
                     } else if (opcode, kind, package, class, token) == (0x8d, 6, framework, 3, 1) {
-                        Op::AppletInstall
+                        Op::Native(Native::AppletInstall)
                     } else if (opcode, kind) == (0x8b, 3)
                         && (local || (package == framework && class == 3))
                         && applet_callback == Some(5)
                     {
-                        Op::AppletShareable {
+                        Op::Native(Native::AppletShareable {
                             receiver: if local {
                                 MethodType::This
                             } else {
                                 MethodType::Applet
                             },
                             virtual_call: true,
-                        }
+                        })
                     } else if (opcode, kind, package, class, token) == (0x8d, 6, framework, 3, 2) {
-                        Op::ReselectingApplet
+                        Op::Native(Native::ReselectingApplet)
                     } else if (opcode, kind, package, class, token) == (0x8d, 6, framework, 21, 0) {
-                        Op::BuildOwnerPin
+                        Op::Native(Native::BuildOwnerPin)
                     } else if (opcode, kind, package, class) == (0x8b, 3, framework, 9) {
                         let owner = if matches!(token, 3 | 7) {
                             let caller = declaring_class
@@ -1191,51 +1177,61 @@ impl Program {
                         } else {
                             MethodType::OwnerPin
                         };
-                        Op::Pin(PinMethod::resolve(token, false)?, owner)
+                        Op::Native(Native::Pin(PinMethod::resolve(token, false)?, owner))
                     } else if (opcode, kind, package) == (0x8b, 3, framework)
                         && matches!(class, 4 | 5)
                         && matches!(token, 1 | 2)
                     {
-                        Op::FrameworkReason {
+                        Op::Native(Native::FrameworkReason {
                             owner: imports.reference_type(owner_class, class_offset)?,
                             write: token == 2,
                             virtual_call: true,
-                        }
+                        })
                     } else if Some(package) == imports.globalplatform {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 3, 1) => Op::CardContentState,
-                            (0x8d, 6, 3, 2) => Op::CardState,
+                            (0x8d, 6, 3, 1) => Op::Native(Native::CardContentState),
+                            (0x8d, 6, 3, 2) => Op::Native(Native::CardState),
                             // SGP.22 Annex A / SGP.02 Annex C forbid assigning Card Lock
                             // and Card Terminate on an eUICC. Both requests return false.
-                            (0x8d, 6, 3, 5 | 6) => Op::DenyCardLifecycleChange,
-                            (0x8d, 6, 3, 3) => Op::LookupCvm(u16::from_be_bytes([package, 1])),
-                            (0x8d, 6, 3, 7) => Op::SetAtrHistBytes,
-                            (0x8d, 6, 3, 4) => {
-                                Op::GpSecureChannel(u16::from_be_bytes([package, 2]))
+                            (0x8d, 6, 3, 5 | 6) => Op::Native(Native::DenyCardLifecycleChange),
+                            (0x8d, 6, 3, 3) => {
+                                Op::Native(Native::LookupCvm(u16::from_be_bytes([package, 1])))
                             }
-                            (0x8d, 6, 3, 9) => Op::LookupGpEntry(u16::from_be_bytes([package, 4])),
-                            (0x8d, 6, 3, 8) => Op::SetCardContentState,
+                            (0x8d, 6, 3, 7) => Op::Native(Native::SetAtrHistBytes),
+                            (0x8d, 6, 3, 4) => {
+                                Op::Native(Native::GpSecureChannel(u16::from_be_bytes([
+                                    package, 2,
+                                ])))
+                            }
+                            (0x8d, 6, 3, 9) => {
+                                Op::Native(Native::LookupGpEntry(u16::from_be_bytes([package, 4])))
+                            }
+                            (0x8d, 6, 3, 8) => Op::Native(Native::SetCardContentState),
                             (0x8d, 6, 3, 10) => {
-                                Op::LookupGlobalService(u16::from_be_bytes([package, 5]))
+                                Op::Native(Native::LookupGlobalService(u16::from_be_bytes([
+                                    package, 5,
+                                ])))
                             }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if package == framework && class == 23 {
-                        Op::Resource(match (opcode, kind, token) {
+                        Op::Native(Native::Resource(match (opcode, kind, token) {
                             (0x8d, 6, 0) => ResourceMethod::Instance,
                             (0x8b, 3, 1) => ResourceMethod::Size,
                             (0x8b, 3, 2) => ResourceMethod::View,
                             (0x8b, 3, 3) => ResourceMethod::Range,
                             _ => return Err(Error::Unsupported),
-                        })
+                        }))
                     } else if Some(package) == imports.sensitive
                         && (opcode, kind, class) == (0x8d, 6, 0)
                     {
-                        Op::AssertResult(sensitive::Method::resolve(token)?)
+                        Op::Native(Native::AssertResult(sensitive::Method::resolve(token)?))
                     } else if Some(package) == imports.string {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 1, token) => Op::String(string::Method::resolve(token)?),
-                            (0x8d, 6, 0, 1) => Op::Raise(ExceptionClass::String),
+                            (0x8d, 6, 1, token) => {
+                                Op::Native(Native::String(string::Method::resolve(token)?))
+                            }
+                            (0x8d, 6, 0, 1) => Op::Native(Native::Raise(ExceptionClass::String)),
                             (0x8b, 3, 0, 1 | 2) => {
                                 Op::virtual_reason(MethodType::StringException, token)
                             }
@@ -1243,12 +1239,12 @@ impl Program {
                         }
                     } else if Some(package) == imports.suci_package {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 2, t @ 0..=3) => Op::SuciRegistry {
+                            (0x8d, 6, 2, t @ 0..=3) => Op::Native(Native::SuciRegistry {
                                 package,
                                 explicit: t & 1 == 0,
                                 register: t < 2,
-                            },
-                            (0x8d, 6, 1, 1) => Op::Raise(ExceptionClass::Suci),
+                            }),
+                            (0x8d, 6, 1, 1) => Op::Native(Native::Raise(ExceptionClass::Suci)),
                             (0x8b, 3, 1, 1 | 2) => {
                                 Op::virtual_reason(MethodType::SuciException, token)
                             }
@@ -1256,8 +1252,8 @@ impl Program {
                         }
                     } else if Some(package) == imports.geo_package {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 4, 1) => Op::Geo(geo::Call::builder(package)),
-                            (0x8d, 6, 3, 1) => Op::Raise(ExceptionClass::Geo),
+                            (0x8d, 6, 4, 1) => Op::Native(Native::Geo(geo::Call::builder(package))),
+                            (0x8d, 6, 3, 1) => Op::Native(Native::Raise(ExceptionClass::Geo)),
                             (0x8b, 3, 3, 1 | 2) => {
                                 Op::virtual_reason(MethodType::GeoException, token)
                             }
@@ -1265,11 +1261,11 @@ impl Program {
                         }
                     } else if Some(package) == imports.sim_access {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 1, 0) => Op::FileView(
+                            (0x8d, 6, 1, 0) => Op::Native(Native::FileView(
                                 u16::from_be_bytes([package, 0]),
                                 file_view::Method::SimFactory,
-                            ),
-                            (0x8d, 6, 2, 1) => Op::Raise(ExceptionClass::SimView),
+                            )),
+                            (0x8d, 6, 2, 1) => Op::Native(Native::Raise(ExceptionClass::SimView)),
                             (0x8b, 3, 2, 1 | 2) => {
                                 Op::virtual_reason(MethodType::SimViewException, token)
                             }
@@ -1285,15 +1281,19 @@ impl Program {
                                 (3, 2, ExceptionClass::UiccAccess)
                             };
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, c, t @ 0..=2) if c == builder => Op::FileView(
-                                u16::from_be_bytes([package, 0]),
-                                match t {
-                                    0 => file_view::Method::Factory,
-                                    1 => file_view::Method::AdfAid,
-                                    _ => file_view::Method::AdfBytes,
-                                },
-                            ),
-                            (0x8d, 6, c, 1) if c == exception_class => Op::Raise(exception),
+                            (0x8d, 6, c, t @ 0..=2) if c == builder => {
+                                Op::Native(Native::FileView(
+                                    u16::from_be_bytes([package, 0]),
+                                    match t {
+                                        0 => file_view::Method::Factory,
+                                        1 => file_view::Method::AdfAid,
+                                        _ => file_view::Method::AdfBytes,
+                                    },
+                                ))
+                            }
+                            (0x8d, 6, c, 1) if c == exception_class => {
+                                Op::Native(Native::Raise(exception))
+                            }
                             (0x8b, 3, c, 1 | 2) if c == exception_class => {
                                 Op::virtual_reason(exception.method_type(), token)
                             }
@@ -1303,10 +1303,10 @@ impl Program {
                         if (opcode, kind, class, token) != (0x8d, 6, 3, 0) {
                             return Err(Error::Unsupported);
                         }
-                        Op::Handler(handler::Call {
+                        Op::Native(Native::Handler(handler::Call {
                             owner: u16::from_be_bytes([package, 1]),
                             method: handler::Method::UsatEnvelope,
-                        })
+                        }))
                     } else if Some(package) == imports.sim_toolkit
                         && matches!(class, 2 | 4..=6 | 8 | 10)
                     {
@@ -1316,22 +1316,22 @@ impl Program {
                             (0x8b, 3, token) => handler::Call::sim_virtual(package, class, token)?,
                             _ => return Err(Error::Unsupported),
                         };
-                        Op::Handler(call)
+                        Op::Native(Native::Handler(call))
                     } else if Some(package) == imports.sim_toolkit && class == 3 {
                         if (opcode, kind) != (0x8d, 6) {
                             return Err(Error::Unsupported);
                         }
                         use terminal_profile::Method;
-                        Op::TerminalProfile(match token {
+                        Op::Native(Native::TerminalProfile(match token {
                             0 | 2 => Method::CheckBit,
                             1 => Method::CheckMask,
                             3 => Method::Copy,
                             4 => Method::GetValue,
                             _ => return Err(Error::Unsupported),
-                        })
+                        }))
                     } else if Some(package) == imports.sim_toolkit && class == 7 {
                         match (opcode, kind, token) {
-                            (0x8d, 6, 0) => Op::Raise(ExceptionClass::Toolkit),
+                            (0x8d, 6, 0) => Op::Native(Native::Raise(ExceptionClass::Toolkit)),
                             (0x8b, 3, 1 | 2) => {
                                 Op::virtual_reason(MethodType::ToolkitException, token)
                             }
@@ -1355,68 +1355,76 @@ impl Program {
                             (0x8b, 3, 9, 12) => Method::RequestPoll,
                             _ => return Err(Error::Unsupported),
                         };
-                        Op::Registry(u16::from_be_bytes([package, 9]), method)
+                        Op::Native(Native::Registry(u16::from_be_bytes([package, 9]), method))
                     } else if Some(package) == imports.toolkit {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 11, t) => {
-                                Op::TerminalProfile(terminal_profile::Method::resolve(t)?)
-                            }
-                            (0x8d, 6, 12, 0) => Op::Handler(handler::Call {
+                            (0x8d, 6, 11, t) => Op::Native(Native::TerminalProfile(
+                                terminal_profile::Method::resolve(t)?,
+                            )),
+                            (0x8d, 6, 12, 0) => Op::Native(Native::Handler(handler::Call {
                                 owner: u16::from_be_bytes([package, 3]),
                                 method: handler::Method::Envelope,
-                            }),
-                            (0x8d, 6, system @ (14 | 17), 0) => Op::Handler(handler::Call {
-                                owner: u16::from_be_bytes([
-                                    package,
-                                    if system == 14 { 5 } else { 6 },
-                                ]),
-                                method: if system == 14 {
-                                    handler::Method::Proactive
-                                } else {
-                                    handler::Method::ProactiveResponse
-                                },
-                            }),
-                            (0x8d, 6, 15, 0) => Op::Handler(handler::Call {
+                            })),
+                            (0x8d, 6, system @ (14 | 17), 0) => {
+                                Op::Native(Native::Handler(handler::Call {
+                                    owner: u16::from_be_bytes([
+                                        package,
+                                        if system == 14 { 5 } else { 6 },
+                                    ]),
+                                    method: if system == 14 {
+                                        handler::Method::Proactive
+                                    } else {
+                                        handler::Method::ProactiveResponse
+                                    },
+                                }))
+                            }
+                            (0x8d, 6, 15, 0) => Op::Native(Native::Handler(handler::Call {
                                 owner: u16::from_be_bytes([package, 4]),
                                 method: handler::Method::Response,
-                            }),
-                            (0x8d, 6, 16, 0) => Op::Registry(
+                            })),
+                            (0x8d, 6, 16, 0) => Op::Native(Native::Registry(
                                 u16::from_be_bytes([package, 9]),
                                 registry::Method::Entry,
-                            ),
-                            (0x8d, 6, 16, 1) => Op::PrioritizedHandlerAvailable,
-                            (0x8d, 6, 13, 1) => Op::Raise(ExceptionClass::Toolkit),
-                            (0x8b, 3, 13, 1 | 2) => Op::FrameworkReason {
+                            )),
+                            (0x8d, 6, 16, 1) => Op::Native(Native::PrioritizedHandlerAvailable),
+                            (0x8d, 6, 13, 1) => Op::Native(Native::Raise(ExceptionClass::Toolkit)),
+                            (0x8b, 3, 13, 1 | 2) => Op::Native(Native::FrameworkReason {
                                 owner: MethodType::ToolkitException,
                                 write: token == 2,
                                 virtual_call: true,
-                            },
+                            }),
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.suspend_resume {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 2, 1) => Op::Raise(ExceptionClass::Suspend),
+                            (0x8d, 6, 2, 1) => Op::Native(Native::Raise(ExceptionClass::Suspend)),
                             (0x8b, 3, 2, 1 | 2) => {
                                 Op::virtual_reason(MethodType::SuspendException, token)
                             }
-                            (0x8d, 6, 3, t) => Op::SuspendUtil(suspend::Method::resolve(t)?),
+                            (0x8d, 6, 3, t) => {
+                                Op::Native(Native::SuspendUtil(suspend::Method::resolve(t)?))
+                            }
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.uicc_system {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 0, token @ 0..=1) => Op::Handler(handler::Call::builder(
-                                imports.toolkit.ok_or(Error::Unsupported)?,
-                                token,
-                            )),
-                            (0x8d, 6, 1, 0) => Op::UiccVolatileArray,
-                            (0x8d, 6, 3, 0) => Op::Handler(handler::Call {
+                            (0x8d, 6, 0, token @ 0..=1) => {
+                                Op::Native(Native::Handler(handler::Call::builder(
+                                    imports.toolkit.ok_or(Error::Unsupported)?,
+                                    token,
+                                )))
+                            }
+                            (0x8d, 6, 1, 0) => Op::Native(Native::UiccVolatileArray),
+                            (0x8d, 6, 3, 0) => Op::Native(Native::Handler(handler::Call {
                                 owner: u16::from_be_bytes([
                                     imports.toolkit.ok_or(Error::Unsupported)?,
                                     1,
                                 ]),
                                 method: handler::Method::TerminalCapability,
-                            }),
-                            (0x8d, 6, 4, 1) => Op::Raise(ExceptionClass::UiccSystem),
+                            })),
+                            (0x8d, 6, 4, 1) => {
+                                Op::Native(Native::Raise(ExceptionClass::UiccSystem))
+                            }
                             (0x8b, 3, 4, 1 | 2) => {
                                 Op::virtual_reason(MethodType::UiccSystemException, token)
                             }
@@ -1426,45 +1434,48 @@ impl Program {
                         if (opcode, kind, class) != (0x8d, 6, 0) {
                             return Err(Error::Unsupported);
                         }
-                        Op::InspectCla(
+                        Op::Native(Native::InspectCla(
                             util::ClaMethod::from_token(token).ok_or(Error::Unsupported)?,
-                        )
+                        ))
                     } else if Some(package) == imports.tlv {
                         use ber_tag::{value, Method};
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 0, 1) => Op::TlvObject(
+                            (0x8d, 6, 0, 1) => Op::Native(Native::TlvObject(
                                 u16::from_be_bytes([package, 0]),
                                 ber_tag::primitive::Method::Factory,
                                 None,
-                            ),
+                            )),
                             (0x8b, 3, 0, 1..=5) | (0x8b, 3, 4, 1..=9) | (0x8b, 3, 2, 1..=11) => {
-                                Op::TlvObject(
+                                Op::Native(Native::TlvObject(
                                     u16::from_be_bytes([package, class]),
                                     ber_tag::primitive::Method::resolve(class, token)?,
                                     Some(token),
-                                )
+                                ))
                             }
-                            (0x8d, 6, 2, 1..=3) | (0x8d, 6, 4, 1..=3) => Op::BerTag(Method::Value(
-                                value::Method::from_token(class, token).ok_or(Error::Encoding)?,
-                            )),
+                            (0x8d, 6, 2, 1..=3) | (0x8d, 6, 4, 1..=3) => {
+                                Op::Native(Native::BerTag(Method::Value(
+                                    value::Method::from_token(class, token)
+                                        .ok_or(Error::Encoding)?,
+                                )))
+                            }
                             (0x8d, 6, 1, 1) | (0x8b, 3, 1 | 3 | 5, 1..=7) | (0x8b, 3, 3 | 5, 8) => {
-                                Op::TagObject(ber_tag::object_api::Call::resolve(
+                                Op::Native(Native::TagObject(ber_tag::object_api::Call::resolve(
                                     package,
                                     class,
                                     token,
                                     opcode == 0x8d,
-                                )?)
+                                )?))
                             }
-                            (0x8d, 6, 0, 2) => Op::BerTag(Method::VerifyTlv),
-                            (0x8d, 6, 0, 3) => Op::BerTag(Method::CopyTag),
-                            (0x8d, 6, 0, 4) => Op::BerTag(Method::ValueLength),
-                            (0x8d, 6, 1, 2) => Op::BerTag(Method::Encode),
-                            (0x8d, 6, 1, 3) => Op::BerTag(Method::Size),
-                            (0x8d, 6, 1, 4) => Op::BerTag(Method::Number),
-                            (0x8d, 6, 1, 5) => Op::BerTag(Method::Constructed),
-                            (0x8d, 6, 1, 6) => Op::BerTag(Method::Class),
-                            (0x8d, 6, 1, 7) => Op::BerTag(Method::Verify),
-                            (0x8d, 6, 6, 1) => Op::Raise(ExceptionClass::Tlv),
+                            (0x8d, 6, 0, 2) => Op::Native(Native::BerTag(Method::VerifyTlv)),
+                            (0x8d, 6, 0, 3) => Op::Native(Native::BerTag(Method::CopyTag)),
+                            (0x8d, 6, 0, 4) => Op::Native(Native::BerTag(Method::ValueLength)),
+                            (0x8d, 6, 1, 2) => Op::Native(Native::BerTag(Method::Encode)),
+                            (0x8d, 6, 1, 3) => Op::Native(Native::BerTag(Method::Size)),
+                            (0x8d, 6, 1, 4) => Op::Native(Native::BerTag(Method::Number)),
+                            (0x8d, 6, 1, 5) => Op::Native(Native::BerTag(Method::Constructed)),
+                            (0x8d, 6, 1, 6) => Op::Native(Native::BerTag(Method::Class)),
+                            (0x8d, 6, 1, 7) => Op::Native(Native::BerTag(Method::Verify)),
+                            (0x8d, 6, 6, 1) => Op::Native(Native::Raise(ExceptionClass::Tlv)),
                             (0x8b, 3, 6, 1 | 2) => {
                                 Op::virtual_reason(MethodType::TlvException, token)
                             }
@@ -1472,11 +1483,15 @@ impl Program {
                         }
                     } else if Some(package) == imports.framework_service {
                         match (opcode, kind, class, token) {
-                            (0x8b, 3, 4, 2) => Op::Rmi(owner_class, rmi::Method::Process, Some(2)),
-                            (0x8b, 3, 4, 19) => {
-                                Op::Rmi(owner_class, rmi::Method::SetInstruction, Some(19))
+                            (0x8b, 3, 4, 2) => {
+                                Op::Native(Native::Rmi(owner_class, rmi::Method::Process, Some(2)))
                             }
-                            (0x8d, 6, 5, t @ (1 | 2)) => Op::Rmi(
+                            (0x8b, 3, 4, 19) => Op::Native(Native::Rmi(
+                                owner_class,
+                                rmi::Method::SetInstruction,
+                                Some(19),
+                            )),
+                            (0x8d, 6, 5, t @ (1 | 2)) => Op::Native(Native::Rmi(
                                 owner_class,
                                 if t == 1 {
                                     rmi::Method::Export
@@ -1484,17 +1499,17 @@ impl Program {
                                     rmi::Method::Unexport
                                 },
                                 None,
-                            ),
-                            (0x8b, 3, 3 | 4, 1..=18) => Op::BasicService(
+                            )),
+                            (0x8b, 3, 3 | 4, 1..=18) => Op::Native(Native::BasicService(
                                 owner_class,
                                 basic_service::Method::resolve(token)?,
                                 Some(token),
-                            ),
-                            (0x8b, 3, 6, 1..=4) => Op::Dispatcher(
+                            )),
+                            (0x8b, 3, 6, 1..=4) => Op::Native(Native::Dispatcher(
                                 u16::from_be_bytes([package, class]),
                                 dispatcher::Method::from_token(token)?,
-                            ),
-                            (0x8d, 6, 7, 1) => Op::Raise(ExceptionClass::Service),
+                            )),
+                            (0x8d, 6, 7, 1) => Op::Native(Native::Raise(ExceptionClass::Service)),
                             (0x8b, 3, 7, 1 | 2) => {
                                 Op::virtual_reason(MethodType::ServiceException, token)
                             }
@@ -1508,20 +1523,20 @@ impl Program {
                                 transient: true,
                             }
                         } else {
-                            Op::Intx(integer::Intx::from_token(token)?)
+                            Op::Native(Native::Intx(integer::Intx::from_token(token)?))
                         }
                     } else if Some(package) == imports.array_logic {
                         use array_logic::Method;
                         match (opcode, kind, class, token) {
                             (0x8d, 6, 0, 0 | 1) => {
-                                Op::ArrayLogic(Method::Copy { atomic: token == 0 })
+                                Op::Native(Native::ArrayLogic(Method::Copy { atomic: token == 0 }))
                             }
                             (0x8d, 6, 0, 2 | 5) => {
-                                Op::ArrayLogic(Method::Fill { atomic: token == 5 })
+                                Op::Native(Native::ArrayLogic(Method::Fill { atomic: token == 5 }))
                             }
-                            (0x8d, 6, 0, 3) => Op::ArrayLogic(Method::Compare),
-                            (0x8d, 6, 0, 4) => Op::ArrayLogic(Method::Find),
-                            (0x8d, 6, 1, 1) => Op::Raise(ExceptionClass::Util),
+                            (0x8d, 6, 0, 3) => Op::Native(Native::ArrayLogic(Method::Compare)),
+                            (0x8d, 6, 0, 4) => Op::Native(Native::ArrayLogic(Method::Find)),
+                            (0x8d, 6, 1, 1) => Op::Native(Native::Raise(ExceptionClass::Util)),
                             (0x8b, 3, 1, 1 | 2) => {
                                 Op::virtual_reason(MethodType::UtilException, token)
                             }
@@ -1529,40 +1544,42 @@ impl Program {
                         }
                     } else if Some(package) == imports.math && (opcode, kind, class) == (0x8b, 3, 1)
                     {
-                        Op::BigNumber(
+                        Op::Native(Native::BigNumber(
                             u16::from_be_bytes([package, 1]),
                             big_number::Method::virtual_method(token)?,
-                        )
+                        ))
                     } else if Some(package) == imports.math {
                         let (0x8d, 6) = (opcode, kind) else {
                             return Err(Error::Unsupported);
                         };
-                        Op::Math(match (class, token) {
+                        Op::Native(Native::Math(match (class, token) {
                             (0 | 1, 1) => MathMethod::Maximum,
                             (0, 2) => MathMethod::ToHex,
                             (0, 3) => MathMethod::ToBcd,
                             (0, 4) => MathMethod::IsBcd,
                             (2, 1) => MathMethod::SetParity,
                             _ => return Err(Error::Unsupported),
-                        })
+                        }))
                     } else if Some(package) == imports.time {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 0, 1) => Op::Raise(ExceptionClass::DateTime),
+                            (0x8d, 6, 0, 1) => Op::Native(Native::Raise(ExceptionClass::DateTime)),
                             (0x8b, 3, 0, 1 | 2) => {
                                 Op::virtual_reason(MethodType::DateTimeException, token)
                             }
-                            (0x8d, 6, 1, 0) => Op::Uptime(u16::from_be_bytes([package, 2])),
-                            (_, _, 2, _) => Op::Duration(
+                            (0x8d, 6, 1, 0) => {
+                                Op::Native(Native::Uptime(u16::from_be_bytes([package, 2])))
+                            }
+                            (_, _, 2, _) => Op::Native(Native::Duration(
                                 u16::from_be_bytes([package, class]),
                                 duration::Method::resolve(opcode, kind, token)?,
-                            ),
+                            )),
                             _ => return Err(Error::Unsupported),
                         }
                     } else if Some(package) == imports.counter && class == 0 {
-                        Op::Counter(
+                        Op::Native(Native::Counter(
                             u16::from_be_bytes([package, class]),
                             counter::Method::resolve(opcode, kind, token)?,
-                        )
+                        ))
                     } else if Some(package) == imports.crypto
                         && class == 3
                         && (opcode, kind) == (0x8b, 3)
@@ -1571,20 +1588,20 @@ impl Program {
                         let sig = cipher::aead_signature(package, imports.security, token)?;
                         Op::InvokeHelperVirtual(token, sig)
                     } else if Some(package) == imports.crypto && matches!(class, 1 | 2) {
-                        Op::Cipher(cipher::Call::resolve(
+                        Op::Native(Native::Cipher(cipher::Call::resolve(
                             opcode,
                             kind,
                             token,
                             package,
                             imports.security,
                             class == 2,
-                        )?)
+                        )?))
                     } else if Some(package) == imports.security {
                         match (opcode, kind, class, token) {
-                            (0x8d, 6, 13, 2) => {
-                                Op::UnavailableSharedDomainKey(u16::from_be_bytes([package, 0]))
-                            }
-                            (0x8d, 6, 13, 0 | 1 | 4) => Op::SecretKey(
+                            (0x8d, 6, 13, 2) => Op::Native(Native::UnavailableSharedDomainKey(
+                                u16::from_be_bytes([package, 0]),
+                            )),
+                            (0x8d, 6, 13, 0 | 1 | 4) => Op::Native(Native::SecretKey(
                                 u16::from_be_bytes([package, 0]),
                                 match token {
                                     0 => secret_key::Method::Build,
@@ -1592,23 +1609,23 @@ impl Program {
                                     _ => secret_key::Method::MemoryType,
                                 },
                                 token,
-                            ),
-                            (0x8d, 6, 11, 2) => Op::Security(
+                            )),
+                            (0x8d, 6, 11, 2) => Op::Native(Native::Security(
                                 SecurityMethod::NewInitializedDigest(u16::from_be_bytes([
                                     package, 26,
                                 ])),
                                 None,
                                 (owner_class, token),
-                            ),
-                            (0x8d, 6, 22, 0) => Op::UnavailableCryptoFactory {
+                            )),
+                            (0x8d, 6, 22, 0) => Op::Native(Native::UnavailableCryptoFactory {
                                 result: owner_class,
-                            },
-                            (_, _, 15 | 33, _) => Op::Signature(
+                            }),
+                            (_, _, 15 | 33, _) => Op::Native(Native::Signature(
                                 u16::from_be_bytes([package, class]),
                                 signature::Method::resolve(opcode, kind, token, class == 33)?,
                                 token,
-                            ),
-                            (_, _, 11 | 14 | 21 | 26 | 30..=32, _) => Op::Security(
+                            )),
+                            (_, _, 11 | 14 | 21 | 26 | 30..=32, _) => Op::Native(Native::Security(
                                 SecurityMethod::resolve(opcode, kind, class, token)?,
                                 if class == 26 {
                                     Some(MethodType::Helper(u16::from_be_bytes([package, class])))
@@ -1616,7 +1633,7 @@ impl Program {
                                     OneShotKind::from_class(class).map(MethodType::OneShot)
                                 },
                                 (owner_class, token),
-                            ),
+                            )),
                             (0x8b, 3, 22, 1..=3) => {
                                 use MethodType::{Buffer, Helper, Interface, Short};
                                 let mut arguments = vec![Helper(owner_class)];
@@ -1655,7 +1672,7 @@ impl Program {
                             (0x8b, 3, 12, 1 | 2) => {
                                 Op::virtual_reason(MethodType::CryptoException, token)
                             }
-                            (0x8d, 6, 12, 1) => Op::Raise(ExceptionClass::Crypto),
+                            (0x8d, 6, 12, 1) => Op::Native(Native::Raise(ExceptionClass::Crypto)),
                             _ => return Err(Error::Unsupported),
                         }
                     } else if opcode == 0x8b
@@ -1663,10 +1680,10 @@ impl Program {
                         && (local || (package == framework && class == 3))
                         && matches!(applet_callback, Some(4 | 6 | 7))
                     {
-                        Op::VirtualApplet {
+                        Op::Native(Native::VirtualApplet {
                             token: applet_callback.ok_or(Error::Encoding)?,
                             local,
-                        }
+                        })
                     } else if (opcode, kind) == (0x8b, 3)
                         && interfaces.class_imports.contains_key(&owner_class)
                     {
@@ -1746,15 +1763,17 @@ impl Program {
                                 )?;
                                 Op::virtual_reason(owner, token)
                             }
-                            (0x8d, 8, 4) => Op::GetShareable(u16::from_be_bytes([framework, 2])),
-                            (0x8d, 4, 1) => Op::Raise(ExceptionClass::Card),
-                            (0x8d, 5, 1) => Op::Raise(ExceptionClass::CardRuntime),
-                            (0x8d, 7, 1) => Op::Raise(ExceptionClass::Iso),
-                            (0x8d, 11, 1) => Op::Raise(ExceptionClass::Pin),
-                            (0x8d, 12, 1) => Op::Raise(ExceptionClass::ApduError),
-                            (0x8d, 13, 1) => Op::Raise(ExceptionClass::System),
-                            (0x8d, 14, 1) => Op::Raise(ExceptionClass::Transaction),
-                            (0x8d, 15, 2) => Op::Raise(ExceptionClass::User),
+                            (0x8d, 8, 4) => {
+                                Op::Native(Native::GetShareable(u16::from_be_bytes([framework, 2])))
+                            }
+                            (0x8d, 4, 1) => Op::Native(Native::Raise(ExceptionClass::Card)),
+                            (0x8d, 5, 1) => Op::Native(Native::Raise(ExceptionClass::CardRuntime)),
+                            (0x8d, 7, 1) => Op::Native(Native::Raise(ExceptionClass::Iso)),
+                            (0x8d, 11, 1) => Op::Native(Native::Raise(ExceptionClass::Pin)),
+                            (0x8d, 12, 1) => Op::Native(Native::Raise(ExceptionClass::ApduError)),
+                            (0x8d, 13, 1) => Op::Native(Native::Raise(ExceptionClass::System)),
+                            (0x8d, 14, 1) => Op::Native(Native::Raise(ExceptionClass::Transaction)),
+                            (0x8d, 15, 2) => Op::Native(Native::Raise(ExceptionClass::User)),
                             (0x8d, 8, token @ 12..=15) => Op::NewArray {
                                 transient: true,
                                 kind: match token {
@@ -1764,14 +1783,14 @@ impl Program {
                                     _ => ArrayKind::Short,
                                 },
                             },
-                            (0x8d, 10, 0) => Op::InBlockSize,
-                            (0x8d, 10, 1) => Op::OutBlockSize,
-                            (0x8d, 10, 2) => Op::Protocol,
-                            (0x8d, 10, 3) => Op::WaitExtension,
-                            (0x8d, 10, 4) => Op::CurrentApdu,
-                            (0x8d, 10, 5) => Op::CurrentBuffer,
-                            (0x8d, 10, 6) => Op::ClaChannel,
-                            _ => Op::Call([class, token]),
+                            (0x8d, 10, 0) => Op::Native(Native::InBlockSize),
+                            (0x8d, 10, 1) => Op::Native(Native::OutBlockSize),
+                            (0x8d, 10, 2) => Op::Native(Native::Protocol),
+                            (0x8d, 10, 3) => Op::Native(Native::WaitExtension),
+                            (0x8d, 10, 4) => Op::Native(Native::CurrentApdu),
+                            (0x8d, 10, 5) => Op::Native(Native::CurrentBuffer),
+                            (0x8d, 10, 6) => Op::Native(Native::ClaChannel),
+                            _ => Op::Native(Native::framework(class, token)?),
                         }
                     }
                 }
@@ -1795,7 +1814,7 @@ impl Program {
             // in the decoder, where the array type is also available.
             if matches!(opcode, 0x7b..=0x8d | 0x8f | 0x91 | 0xa9..=0xb8) {
                 let operand = start + 1;
-                reference(method.len() - code.len() + operand, pc - operand)?;
+                reference(method.len() - code.len() + operand, instruction.args.len())?;
             }
             ops.push(op);
         }

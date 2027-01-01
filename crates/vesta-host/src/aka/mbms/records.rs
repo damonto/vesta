@@ -1,5 +1,5 @@
 //! TS 31.102 §§4.2.80 and 4.2.81. Only identifiers and counters are published in EFs.
-use super::{mikey::Ids, STORE};
+use super::mikey::Ids;
 use crate::der::{next, wrap, Result};
 use vesta_card::{CardProfile, Sw};
 
@@ -127,12 +127,12 @@ pub(super) struct RecordEdit {
     bytes: Vec<u8>,
 }
 impl RecordEdit {
-    pub fn apply(self, profile: &mut CardProfile, path: &[u8]) -> Result<()> {
+    pub fn apply(self, profile: &mut CardProfile, path: &[u8]) -> crate::storage::Result<()> {
         profile
             .image
             .contents_mut(path, self.fid)
             .and_then(|contents| contents.get_mut(self.offset..self.offset + self.bytes.len()))
-            .ok_or(STORE)?
+            .ok_or("cannot update the selected MBMS record")?
             .copy_from_slice(&self.bytes);
         Ok(())
     }

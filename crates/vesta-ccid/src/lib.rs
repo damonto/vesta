@@ -1,11 +1,13 @@
 //! Single-slot USB CCID reader and contact-protocol transport.
 mod atr;
 pub mod deferred;
+mod delivery;
 pub mod descriptors;
 mod pin;
 mod t0;
 mod voltage;
 
+pub use delivery::PendingResponse;
 pub use pin::ReaderPin;
 use std::sync::Arc;
 pub use t0::T0Transport;

@@ -1,5 +1,6 @@
 //! Installed Profile metadata, registration checks and public lookups.
 use super::*;
+use directory::Registration;
 
 /// Canonical DER contents of a ServiceDescription named bit list (SGP.22).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +67,9 @@ pub struct ProfileDetails {
 
 pub struct CardProfile {
     pub details: ProfileDetails,
-    pub image: InstalledProfile,
+    /// Convert a newly installed image with `installed.into()`. Accessing its
+    /// files or applets materializes the image if it was parked during recovery.
+    pub image: vesta_profile::ProfileImage,
     pub isdp_aid: Vec<u8>,
     /// Profile name (92). A v2 ES6 deletion removes the object, even if it was empty.
     pub name: Option<String>,
@@ -95,7 +98,7 @@ impl CardProfile {
     }
 
     pub fn wire_iccid(&self) -> [u8; 10] {
-        vesta_profile::swap_iccid_nibbles(self.image.iccid)
+        vesta_profile::swap_iccid_nibbles(self.image.iccid())
     }
 }
 
@@ -105,13 +108,15 @@ impl Card {
         self.profiles.len()
     }
 
-    pub fn profiles(&self) -> &[CardProfile] {
-        self.profiles.shared_entries()
+    /// View Profiles in installation order. Use `profiles().iter()` to visit
+    /// entries or `profile_by_iccid()` to look up one Profile directly.
+    pub fn profiles(&self) -> &Profiles {
+        &self.profiles
     }
 
     /// Look up an installed Profile by its on-wire ICCID.
     pub fn profile_by_iccid(&self, id: &[u8; 10]) -> Option<&CardProfile> {
-        Some(&self.profiles.shared_entries()[self.profiles.by_iccid(id)?])
+        self.profiles().get(self.profiles.by_iccid(id)?)
     }
 
     /// Enabled Profile on a logical port, without changing the selected port.
@@ -155,17 +160,33 @@ impl Card {
 
     pub fn add_profile(&mut self, profile: CardProfile) -> Result<()> {
         let pins = pin::PinSet::load(&profile.image).map_err(|_| Sw::DATA)?;
-        self.register_profile(profile, pins)
+        self.register_profile(profile, pins, Registration::Installed)
     }
 
     /// Register a Profile with the PIN state prepared during installation.
     pub fn add_profile_with_pin_state(&mut self, profile: CardProfile, state: &[u8]) -> Result<()> {
-        let mut pins = pin::PinSet::validated(&profile.image).map_err(|_| Sw::DATA)?;
-        pins.restore(state)?;
-        self.register_profile(profile, pins)
+        let pins = pin::PinSet::from_snapshot(&profile.image, state)?;
+        self.register_profile(profile, pins, Registration::Installed)
     }
 
-    fn register_profile(&mut self, profile: CardProfile, pins: pin::PinSet) -> Result<()> {
+    /// Register committed PINs and identity. For a disabled Profile, the host can
+    /// supply a loader bound to the same validated package, journal and overlays.
+    pub fn restore_profile(
+        &mut self,
+        profile: CardProfile,
+        state: &[u8],
+        reload: Option<vesta_profile::ReloadProfile>,
+    ) -> Result<()> {
+        let pins = pin::PinSet::from_snapshot(&profile.image, state)?;
+        self.register_profile(profile, pins, Registration::Restored(reload))
+    }
+
+    fn register_profile(
+        &mut self,
+        profile: CardProfile,
+        pins: pin::PinSet,
+        source: Registration,
+    ) -> Result<()> {
         Self::validate_profile_aids(&profile.image, &profile.isdp_aid)?;
         // All installation paths must produce encodable ProfileInfo (§5.7.15),
         // including native callers that do not use ES8+.StoreMetadata.
@@ -232,8 +253,8 @@ impl Card {
             app.append_remote_ids(&mut ids);
         }
         if !ids.is_empty() {
-            for app in self.profiles.iter().flat_map(|p| &p.image.applets) {
-                app.append_remote_ids(&mut ids);
+            for peer in self.profiles.iter() {
+                peer.image.append_remote_ids(&mut ids);
             }
             ids.sort_unstable();
             if ids.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -246,7 +267,7 @@ impl Card {
             profile.isdp_aid,
             profile.enabled
         );
-        self.profiles.push(profile, pins);
+        self.profiles.push(profile, pins, source);
         Ok(())
     }
 }

@@ -4,6 +4,7 @@ mod array_logic;
 pub(crate) mod basic_service;
 mod ber_tag;
 pub(crate) mod big_number;
+pub(crate) mod bytecode;
 mod checksum;
 pub(super) mod cipher;
 mod counter;
@@ -27,6 +28,7 @@ mod library;
 pub(crate) mod library_fields;
 mod link;
 mod math;
+mod native;
 mod one_shot_crypto;
 pub(super) mod package_arrays;
 pub(crate) mod package_graph;
@@ -71,6 +73,7 @@ pub(super) use library::{
 };
 pub(crate) use library_fields::{Field as BoundLibraryField, LibraryFields};
 use math::MathMethod;
+use native::Native;
 use pin::{OwnerPin, PinMethod, MAX_PINS};
 use resources::ResourceMethod;
 use security::OneShotKind;
@@ -79,26 +82,11 @@ pub(crate) use transaction::{BackupReferences, Transaction};
 
 #[derive(Clone)]
 enum Op {
-    Raise(ExceptionClass),
-    UnavailableSharedDomainKey(u16),
-    UnavailableCryptoFactory {
-        result: u16,
-    },
-    UnavailableKeyPairConstructor {
-        class: u16,
-        from_keys: bool,
-    },
-    ConstructReasonException(u16),
-    FrameworkReason {
-        owner: MethodType,
-        write: bool,
-        virtual_call: bool,
-    },
+    Native(Native),
     Throw,
     Null,
     Push(i16),
     Integer(IntegerOp),
-    Intx(integer::Intx),
     Load(usize, bool),
     Store(usize, bool),
     TypeCheck {
@@ -141,7 +129,6 @@ enum Op {
         write: bool,
     },
     New,
-    NewPin,
     NewObject,
     NewHelper {
         class: u16,
@@ -155,13 +142,6 @@ enum Op {
         method: Option<Shared<ScalarMethod>>,
         protected: bool,
     },
-    TagObject(ber_tag::object_api::Call),
-    TlvObject(u16, ber_tag::primitive::Method, Option<u8>),
-    ConstructPin,
-    ConstructAid(u16),
-    BuildOwnerPin,
-    Pin(PinMethod, MethodType),
-    PinSuper(PinMethod, MethodType),
     Stack(StackOp),
     Construct,
     InvokeInternal(usize, MethodSignature),
@@ -181,19 +161,6 @@ enum Op {
         dispatch: EqualsDispatch,
     },
     InvokeInterface(u16, u8, MethodSignature),
-    InvokeMulti {
-        token: u8,
-        receiver: MethodType,
-    },
-    AppletInstall,
-    AppletShareable {
-        receiver: MethodType,
-        virtual_call: bool,
-    },
-    VirtualApplet {
-        token: u8,
-        local: bool,
-    },
     Binary(ShortOp),
     Negate,
     Increment(usize, i16),
@@ -203,58 +170,6 @@ enum Op {
     Jsr(usize),
     Ret(usize),
     Test(u8, usize),
-    Security(SecurityMethod, Option<MethodType>, (u16, u8)),
-    Math(MathMethod),
-    AssertResult(sensitive::Method),
-    GetShareable(u16),
-    Counter(u16, counter::Method),
-    Duration(u16, duration::Method),
-    Uptime(u16),
-    SecretKey(u16, secret_key::Method, u8),
-    Cipher(cipher::Call),
-    Signature(u16, signature::Method, u8),
-    Rmi(u16, rmi::Method, Option<u8>),
-    BasicService(u16, basic_service::Method, Option<u8>),
-    Dispatcher(u16, dispatcher::Method),
-    BigNumber(u16, big_number::Method),
-    Resource(ResourceMethod),
-    String(string::Method),
-    ArrayLogic(array_logic::Method),
-    BerTag(ber_tag::Method),
-    CurrentApdu,
-    CurrentBuffer,
-    UiccVolatileArray,
-    PrioritizedHandlerAvailable,
-    TerminalProfile(terminal_profile::Method),
-    SuspendUtil(suspend::Method),
-    Handler(handler::Call),
-    Registry(u16, registry::Method),
-    SuciRegistry {
-        package: u8,
-        explicit: bool,
-        register: bool,
-    },
-    Geo(geo::Call),
-    FileView(u16, file_view::Method),
-    ReselectingApplet,
-    CardState,
-    DenyCardLifecycleChange,
-    GpSecureChannel(u16),
-    GpSecure(gp_secure::Method, u16),
-    LookupGpEntry(u16),
-    GpRegistry(u16, gp_registry::Method),
-    LookupCvm(u16),
-    LookupGlobalService(u16),
-    SetAtrHistBytes,
-    CardContentState,
-    SetCardContentState,
-    ClaChannel,
-    InspectCla(util::ClaMethod),
-    Protocol,
-    InBlockSize,
-    OutBlockSize,
-    WaitExtension,
-    Call([u8; 2]),
     Return(Option<MethodType>),
 }
 
@@ -266,11 +181,11 @@ enum EqualsDispatch {
 
 impl Op {
     fn virtual_reason(owner: MethodType, token: u8) -> Self {
-        Self::FrameworkReason {
+        Self::Native(Native::FrameworkReason {
             owner,
             write: token == 2,
             virtual_call: true,
-        }
+        })
     }
 
     // A null receiver throws before a framework method can inspect its arguments
@@ -280,10 +195,6 @@ impl Op {
             Self::Field { implicit: true, .. } => {
                 return locals.first().copied().flatten();
             }
-            Self::TlvObject(owner, method, _) if *method != ber_tag::primitive::Method::Factory => {
-                1 + method.arguments(*owner).len()
-            }
-            Self::TagObject(call) if !call.is_factory() => 1 + call.arguments().len(),
             Self::Field { write, .. } => 1 + usize::from(*write),
             Self::ConstructLibrary { method, .. } => {
                 method.as_ref().map_or(1, |m| m.signature.arguments.len())
@@ -297,42 +208,8 @@ impl Op {
             Self::InvokeInternal(_, sig) if sig.invocation != Invocation::Static => {
                 sig.arguments.len()
             }
-            Self::AppletShareable { .. } => 3,
-            Self::VirtualApplet { token, .. } => 1 + usize::from(*token == 7),
-            Self::Resource(method) if !matches!(method, ResourceMethod::Instance) => {
-                method.arguments().len()
-            }
-            Self::Counter(owner, method) if *method != counter::Method::Instance => {
-                method.arguments(*owner).len()
-            }
-            Self::Duration(owner, method) if !method.factory() => method.arguments(*owner).len(),
-            Self::GpSecure(m, _) => 1 + m.args().len(),
-            Self::GpRegistry(_, m) => 1 + m.args().len(),
-            Self::Registry(_, m) if *m != registry::Method::Entry => 1 + m.args().len(),
-            Self::Geo(call) if !call.factory() => 1 + call.arity(),
-            Self::FileView(_, method) if !method.factory() => 1 + method.args().len(),
-            Self::Handler(call) if !call.factory() => 1 + call.args().len(),
-            Self::Signature(owner, m, _) if !m.factory() => m.arguments(*owner).len(),
-            Self::Cipher(call) if !call.factory() => 1 + call.arity(),
-            Self::SecretKey(_, method, _) if !method.builds() => 1 + method.args().len(),
-            Self::Rmi(_, method, _) if method.has_receiver() => method.arity(),
-            Self::BasicService(_, method, _) => 1 + method.arity(),
-            Self::Dispatcher(_, method) => 1 + method.arity(),
-            Self::BigNumber(owner, method) => 1 + method.arguments(*owner).len(),
-            Self::Pin(method, _) => 1 + method.arguments().len(),
-            Self::Security(method, _, _) if !method.is_static() => method.arguments().len(),
-            Self::FrameworkReason { write, .. } => 1 + usize::from(*write),
-            Self::InvokeMulti { .. } | Self::Equals { .. } => 2,
-            Self::Call([3, 2]) => 4, // register(byte[], short, byte)
-            Self::Call([3, 0 | 1 | 3 | 4 | 6]) => 1,
-            Self::Call([10, 1 | 2 | 6 | 7 | 10..=17]) => 1,
-            Self::Call([10, 3 | 9]) => 2,
-            Self::Call([10, 4 | 8]) => 3,
-            Self::Call([10, 5]) => 4,
-            Self::Call([6, 1]) => 2,
-            Self::Call([6, 2 | 4]) => 4,
-            Self::Call([6, 3]) => 3,
-            Self::Call([6, 5]) => 5,
+            Self::Native(call) => call.receiver_arity()?,
+            Self::Equals { .. } => 2,
             _ => return None,
         };
         stack

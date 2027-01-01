@@ -1,6 +1,5 @@
 //! SCP03 PUT KEY version changes. The caller's APDU transaction covers both
 //! versions. Moving equal-width slots leaves the Profile allocation unchanged.
-use super::map_storage_error;
 use crate::storage::access::registry as registry_records;
 use crate::storage::schema::expect_one;
 use crate::storage::{fields, OptionalRecord, Store};
@@ -25,12 +24,12 @@ impl Slots {
     ) -> Result<Self> {
         let initial = domain.scp03_key_slots(version).ok_or(Sw::DATA)?;
         let id = fields![iccid, domain.aid, version];
-        let managed = map_storage_error(db.query_row(
+        let managed = db.card_result(db.query_row(
             registry_records::HAS_SCP03_MANAGED_VERSIONS,
             id,
             |row| row.get::<_, bool>(0),
         ))?;
-        let row = map_storage_error(
+        let row = db.card_result(
             db.query_row(registry_records::READ_SCP03_KEYSETS, id, |row| {
                 Ok((
                     row.get::<_, u8>(0)?,
@@ -77,10 +76,10 @@ impl Slots {
             } else {
                 registry_records::REMOVE_SCP03_INCOMPLETE
             };
-            map_storage_error(db.execute(delete, id).and_then(expect_one))?;
+            db.card_result(db.execute(delete, id).and_then(expect_one))?;
         }
         if self.mask == 7 {
-            map_storage_error(
+            db.card_result(
                 db.execute(
                     registry_records::INSERT_SCP03_KEYSETS,
                     fields![iccid, aid, version, self.keys.as_slice()],
@@ -88,7 +87,7 @@ impl Slots {
                 .and_then(expect_one),
             )?;
         } else if self.mask != 0 {
-            map_storage_error(
+            db.card_result(
                 db.execute(
                     registry_records::INSERT_SCP03_INCOMPLETE,
                     fields![iccid, aid, version, self.mask, self.keys.as_slice()],
@@ -97,7 +96,7 @@ impl Slots {
             )?;
         }
         if self.has_factory {
-            map_storage_error(
+            db.card_result(
                 db.execute(registry_records::INSERT_SCP03_MANAGED_VERSIONS, id)
                     .and_then(expect_one),
             )?;
@@ -116,7 +115,7 @@ pub(super) fn apply(
     keys: &[u8],
 ) -> Result<()> {
     if db.is_autocommit() {
-        return Err(Sw(0x6581));
+        return Err(db.card_error("SCP03 key move outside a card transaction"));
     }
     if previous == version
         || !matches!(width, 16 | 24 | 32)

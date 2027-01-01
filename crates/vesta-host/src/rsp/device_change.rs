@@ -1,7 +1,7 @@
 //! SGP.22 §§5.7.26–29. Device Change and Profile Recovery on the old eUICC.
 use super::notifications::{clear_subscriptions, ordered_management_notification};
 use crate::{
-    backend::{map_storage_error, Backend},
+    backend::Backend,
     der::{uint, wrap},
     identity::{ephemeral, verify},
 };
@@ -73,9 +73,9 @@ impl Backend<'_> {
                 })
             },
             |iccid, last_address| {
-                ordered_management_notification(self.db, self.identity, iccid, 16, last_address)
-                    .map_err(|_| Sw(0x6581))?;
-                map_storage_error(clear_subscriptions(self.db, iccid))
+                ordered_management_notification(&self.tx, self.identity, iccid, 16, last_address)
+                    .map_err(|e| self.tx.card_error(e))?;
+                self.tx.card_result(clear_subscriptions(&self.tx, iccid))
             },
         )?;
         if result.retry {

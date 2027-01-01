@@ -2,7 +2,7 @@
 use crate::storage::access::credentials as credential_records;
 pub(crate) mod local;
 
-use super::{run_aka, Context, STORE};
+use super::{run_aka, Context};
 use crate::der::{next, wrap, Result};
 use crate::storage::{fields, OptionalRecord, Store};
 use hmac::{Hmac, KeyInit, Mac};
@@ -97,11 +97,11 @@ fn bootstrap(
             credential_records::SAVE_GBA_BOOTSTRAP,
             fields![profile.wire_iccid(), aid, rand, key.as_slice()],
         )
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
         let bp = profile
             .image
             .contents_mut(&files.directory, files.bootstrap)
-            .ok_or(STORE)?;
+            .ok_or_else(|| db.card_error("cannot update the selected GBA bootstrap file"))?;
         bp.fill(0xff);
         bp[0] = 16;
         bp[1..17].copy_from_slice(rand);
@@ -168,7 +168,9 @@ pub(crate) fn native_naf_key(
     let Ok(expires) = expiry.parse::<x509_cert::der::DateTime>() else {
         return Ok(None);
     };
-    let now = std::time::UNIX_EPOCH.elapsed().map_err(|_| STORE)?;
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_err(|e| db.card_error(e))?;
     if expires.unix_duration() <= now {
         return Ok(None);
     }
@@ -179,7 +181,7 @@ pub(crate) fn native_naf_key(
             |row| row.get::<_, [u8; 32]>(0).map(Zeroizing::new),
         )
         .optional()
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     let Some(ks) = ks else { return Ok(None) };
     Ok(Some(NativeNafKey {
         btid: btid.to_vec(),
@@ -190,6 +192,12 @@ pub(crate) fn native_naf_key(
 pub(crate) struct NativeNafKey {
     pub(crate) btid: Vec<u8>,
     pub(crate) key: Zeroizing<Vec<u8>>,
+}
+
+pub(super) fn naf_record_index(db: &Store, number: usize) -> Result<usize> {
+    number
+        .checked_sub(1)
+        .ok_or_else(|| db.card_error("stored GBA NAF record number is zero"))
 }
 
 /// Reuse the NAF's current record, then a free record, then the least recently used.
@@ -214,11 +222,13 @@ fn record_index(
     // A personalized record without private key history is the oldest.
     let mut ages = vec![0i64; records.len()];
     let stmt = db.request(credential_records::READ_GBA_NAF_BY_ICCID_AID);
-    let rows = stmt.query(fields![iccid, aid]).map_err(|_| STORE)?;
+    let rows = stmt
+        .query(fields![iccid, aid])
+        .map_err(|e| db.card_error(e))?;
     for row in rows {
-        let n: usize = row.get(0).map_err(|_| STORE)?;
+        let n: usize = row.get(0).map_err(|e| db.card_error(e))?;
         if let Some(age) = n.checked_sub(1).and_then(|i| ages.get_mut(i)) {
-            *age = row.get(1).map_err(|_| STORE)?;
+            *age = row.get(1).map_err(|e| db.card_error(e))?;
         }
     }
     ages.iter()
@@ -261,7 +271,7 @@ fn derive(
             },
         )
         .optional()
-        .map_err(|_| STORE)?
+        .map_err(|e| db.card_error(e))?
         .ok_or(Sw::CONDITIONS)?;
     let mut bp = profile
         .image
@@ -300,7 +310,7 @@ fn derive(
         credential_records::REMOVE_GBA_NAF,
         fields![iccid, aid, naf, index + 1],
     )
-    .map_err(|_| STORE)?;
+    .map_err(|e| db.card_error(e))?;
     // EF.GBANL can be edited independently. A previous entry for this NAF
     // can occupy another slot and must be retired before installing its key.
     crate::storage::schema::execute_one(
@@ -308,14 +318,12 @@ fn derive(
         credential_records::INSERT_GBA_NAF,
         fields![iccid, aid, index + 1, naf, btid, internal.as_slice()],
     )
-    .map_err(|_| STORE)?;
+    .map_err(|e| db.card_error(e))?;
     let slot = profile
         .image
         .contents_mut(&files.directory, files.list)
-        .ok_or(STORE)?
-        .chunks_exact_mut(width)
-        .nth(index)
-        .ok_or(STORE)?;
+        .and_then(|data| data.chunks_exact_mut(width).nth(index))
+        .ok_or_else(|| db.card_error("cannot update the selected GBA NAF record"))?;
     slot.fill(0xff);
     slot[..record.len()].copy_from_slice(&record);
     Ok(wrap(0xdb, &external))

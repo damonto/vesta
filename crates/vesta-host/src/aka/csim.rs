@@ -71,7 +71,7 @@ pub(crate) fn chap(
         return Err(Sw::LENGTH);
     }
     let key = index.map_or(CsimPacketKey::Hrpd, CsimPacketKey::Simple);
-    let stored = crate::backend::map_storage_error(crate::csim_packet::read(
+    let stored = db.card_result(crate::csim_packet::read(
         db,
         &profile.wire_iccid(),
         aid,

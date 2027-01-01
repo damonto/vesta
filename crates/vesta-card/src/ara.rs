@@ -287,7 +287,7 @@ impl Card {
                 // selection on the owning port before the override takes effect.
                 if channel.applet.is_some() {
                     let selected = channel.applet;
-                    if channel.t0_waiting.is_some() {
+                    if channel.response.awaiting_applet() {
                         self.interrupt_t0();
                     }
                     self.port.channels.set(i, Channel::default());
@@ -300,9 +300,8 @@ impl Card {
                 };
                 if ara.card_wide && policy.is_some() {
                     ara.device.invalidate();
-                    if !channel.pending.is_empty() {
-                        channel.pending.clear();
-                        channel.response_lost = true;
+                    if channel.response.buffered_len() != 0 {
+                        channel.response.mark_lost();
                     }
                 } else {
                     **channel = Channel::default();

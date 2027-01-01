@@ -16,7 +16,7 @@ use crate::crypto::{certificate::X509, ec::PrivateKey};
 #[cfg(test)]
 use crate::identity::Identity;
 use crate::{
-    backend::{map_storage_error, Backend},
+    backend::Backend,
     der::{end, header, take, wrap},
     download::Download,
     identity::{CardSigner, Server},
@@ -145,7 +145,7 @@ impl Backend<'_> {
 impl vesta_card::RspBackend for Backend<'_> {
     fn begin_memory_reset(&mut self, mask: u8) -> Result<()> {
         let result = self.stage_memory_reset(mask);
-        self.storage_result(result)
+        self.storage(result)
     }
 
     fn discard_session(&mut self) {
@@ -153,7 +153,7 @@ impl vesta_card::RspBackend for Backend<'_> {
     }
 
     fn persist_metadata(&mut self, profile: &CardProfile) -> Result<()> {
-        self.storage_result(map_storage_error(save_metadata(self.db, profile)))
+        self.storage(save_metadata(&self.tx, profile))
     }
 
     fn verify_device_change(
@@ -171,16 +171,14 @@ impl vesta_card::RspBackend for Backend<'_> {
         if self.session.download.is_some() {
             return Err(Sw::CONDITIONS);
         }
-        let result = self.confirm_device_change(card, value);
-        self.storage_result(result)
+        self.confirm_device_change(card, value)
     }
 
     fn load_rpm_package(&mut self, card: &mut vesta_card::Card, value: &[u8]) -> Result<Vec<u8>> {
         if !vesta_card::RSP_V3 {
             return Err(Sw::UNKNOWN);
         }
-        let result = self.process_rpm(card, value);
-        self.storage_result(result)
+        self.process_rpm(card, value)
     }
 
     fn exchange(&mut self, raw: &[u8]) -> Result<Vec<u8>> {
@@ -244,7 +242,7 @@ impl vesta_card::RspBackend for Backend<'_> {
                 *self.session = Session::default();
             }
         }
-        self.storage_result(r)
+        r
     }
 }
 

@@ -35,7 +35,7 @@ pub(crate) use ports::enabled_profiles;
 
 pub(crate) fn sync(
     card: &Card,
-    db: &Store,
+    db: &Transaction<'_>,
     previously_enabled: &[(u8, [u8; 10], u8)],
     identity: Option<&Identity>,
 ) -> Result<(), Error> {
@@ -45,10 +45,7 @@ pub(crate) fn sync(
     rfm_chain::save(db, card)?;
     // Release the previous port assignments before writing replacements.
     ports::sync(card, db, previously_enabled, identity)?;
-    for p in card.touched_profiles() {
-        profiles::save(db, p)?;
-    }
-    profiles::save_pins(db, card)?;
+    profiles::save(db, card)?;
     for id in card.removed_profiles() {
         if !card.rpm_events().contains(&(*id, 2)) {
             rsp::management_notification(db, identity, id, 16)?;

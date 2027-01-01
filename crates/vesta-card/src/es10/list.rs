@@ -122,10 +122,10 @@ impl Card {
         // §5.7.15 ICCID and ISD-P AID select at most one entry. Preserve
         // installation order for class, owner and unfiltered requests.
         let entries = match criterion {
-            Some((tag @ (0x5a | 0x4f), id)) => self
-                .profile_index(tag, id)
-                .map_or(&[][..], |i| core::slice::from_ref(&self.profiles[i])),
-            _ => self.profiles(),
+            Some((tag @ (0x5a | 0x4f), id)) => {
+                self.profile_index(tag, id).map_or(0..0, |i| i..i + 1)
+            }
+            _ => 0..self.profiles.len(),
         };
         // The outer BF2D length must fit the three long-form octets
         // supported by the card. GET RESPONSE can span many APDUs.
@@ -136,7 +136,8 @@ impl Card {
         };
         let mut list = Vec::new();
         let mut fields = Vec::new();
-        for entry in entries {
+        for i in entries {
+            let entry = &self.profiles[i];
             if let Some((oid, ci)) = manager {
                 let owner = criterion.and_then(|(tag, value)| (tag == 0x80).then_some(value));
                 if !entry
@@ -211,9 +212,7 @@ impl Card {
                 write_tlv(&mut fields, 0xb6, &config);
             }
             if include(0xb7, false) {
-                if let Some(owner) = &entry.details.owner {
-                    write_tlv(&mut fields, 0xb7, owner);
-                } else if let Some(owner) = policy::public_profile_owner(&entry.image) {
+                if let Some(owner) = self.profiles.info_owner(i) {
                     write_tlv(&mut fields, 0xb7, &owner);
                 }
             }

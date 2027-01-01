@@ -17,7 +17,7 @@ impl Directory {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct EntryState {
     pub(crate) deleted: bool,
     pub(super) dirty: bool,
@@ -25,7 +25,7 @@ pub(crate) struct EntryState {
     created: Option<alloc::boxed::Box<CreatedEntry>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct CreatedEntry {
     parameters: Vec<u8>,
     compact_rule: Option<Vec<u8>>,

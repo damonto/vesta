@@ -4,7 +4,6 @@ mod counter;
 use vesta_card::sms_pp::{assembled_tpdu, Segment};
 mod push;
 pub(crate) mod submit;
-use crate::backend::map_storage_error;
 use crate::storage::{fields, OptionalRecord, Store};
 
 use vesta_card::{Result, SmsPpDownload, Sw};
@@ -97,7 +96,7 @@ pub(crate) fn secured(
         let tpdu = zeroize::Zeroizing::new(assembled_tpdu(&message, &[0x70, 0], &deciphered)?);
         let list = zeroize::Zeroizing::new(message.envelope_with_tpdu(&tpdu)?);
         let domain_aid = domain.aid.to_vec();
-        return map_storage_error(db.with_savepoint(
+        return db.card_result(db.with_savepoint(
             || {
                 let status = accept_command(db, &iccid, &domain_aid, minimum, &command, &verified)?;
                 if status != 0 {
@@ -303,8 +302,8 @@ pub(crate) fn deliver(
     let key = fields![iccid, aid, sender, reference];
     // Keep a group's older parts while newer parts are still arriving. Only
     // new parts extend its lifetime, so duplicate retries stay idempotent.
-    map_storage_error(db.execute(message_records::REMOVE_CAT_SMS_PARTS, fields![iccid, aid]))?;
-    let existing: Option<(u8, u8, u8, usize)> = map_storage_error(
+    db.card_result(db.execute(message_records::REMOVE_CAT_SMS_PARTS, fields![iccid, aid]))?;
+    let existing: Option<(u8, u8, u8, usize)> = db.card_result(
         db.query_row(message_records::READ_CAT_SMS_PARTS, key, |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
@@ -317,7 +316,7 @@ pub(crate) fn deliver(
         }
         count
     } else {
-        let count: usize = map_storage_error(db.query_row(
+        let count: usize = db.card_result(db.query_row(
             message_records::COUNT_CAT_SMS_PARTS,
             fields![iccid, aid],
             |row| row.get(0),
@@ -327,7 +326,7 @@ pub(crate) fn deliver(
         }
         0
     };
-    let previous: Option<(Vec<u8>, bool)> = map_storage_error(
+    let previous: Option<(Vec<u8>, bool)> = db.card_result(
         db.query_row(
             message_records::READ_CAT_SMS_PARTS_BY_SEQ_REF_SENDER_ICCID,
             fields![iccid, aid, sender, reference, seq],
@@ -341,7 +340,7 @@ pub(crate) fn deliver(
             .ok_or(Sw::DATA);
     }
     if count + 1 < usize::from(total) {
-        map_storage_error(crate::storage::schema::execute_one(
+        db.card_result(crate::storage::schema::execute_one(
             db,
             message_records::INSERT_CAT_SMS_PARTS,
             fields![
@@ -362,16 +361,13 @@ pub(crate) fn deliver(
     // Keep the completing segment out of durable storage until accepted. A
     // busy applet can decline and be retried with precisely the same segment.
     let statement = db.request(message_records::READ_CAT_SMS_PARTS_BY_REF_SENDER_ICCID_AID);
-    let mut rows = map_storage_error(statement.query(key))?;
+    let mut rows = db.card_result(statement.query(key))?;
     let (data, secured) = segment.assemble(|number| {
         let row = rows.next().ok_or(Sw::DATA)?;
-        if map_storage_error(row.get::<_, u8>(0))? != number {
+        if db.card_result(row.get::<_, u8>(0))? != number {
             return Err(Sw::DATA);
         }
-        Ok((
-            map_storage_error(row.get(1))?,
-            map_storage_error(row.get(2))?,
-        ))
+        Ok((db.card_result(row.get(1))?, db.card_result(row.get(2))?))
     })?;
     if secured {
         // The receiver retires the group after dispatch, keeping prior segments
@@ -382,7 +378,7 @@ pub(crate) fn deliver(
         let tpdu = assembled_tpdu(&message, retained, &data)?;
         deliver(&message.envelope_with_tpdu(&tpdu)?)?;
     } else if !message.from_record {
-        map_storage_error(crate::storage::schema::execute_one(
+        db.card_result(crate::storage::schema::execute_one(
             db,
             message_records::SAVE_CAT_SMS_ASSEMBLED,
             fields![iccid, aid, sender, pid, dcs, data, retained],
@@ -412,19 +408,19 @@ pub(crate) fn finish_group(
 fn retire_parts(db: &Store, key: impl crate::storage::Arguments, total: u8) -> Result<()> {
     // The completing segment is held in memory. All preceding parts must be
     // retired in the same APDU transaction as delivery to the recipient.
-    let changed = map_storage_error(db.execute(
+    let changed = db.card_result(db.execute(
         message_records::REMOVE_CAT_SMS_PARTS_BY_REF_SENDER_ICCID_AID,
         key,
     ))?;
     if changed + 1 == usize::from(total) {
         Ok(())
     } else {
-        Err(Sw(0x6581))
+        Err(db.card_error("inconsistent message records"))
     }
 }
 
 fn store_single(db: &Store, iccid: &[u8; 10], aid: &[u8], envelope: &[u8]) -> Result<()> {
-    map_storage_error(crate::storage::schema::execute_one(
+    db.card_result(crate::storage::schema::execute_one(
         db,
         message_records::SAVE_CAT_SMS_PP,
         fields![iccid, aid, envelope],

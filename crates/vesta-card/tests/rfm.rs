@@ -2051,7 +2051,7 @@ fn card_from_gfm_upp(package: &[u8]) -> vesta_card::Card {
     let image = vesta_profile::install(package).unwrap();
     let mut card = vesta_card::Card::new(vesta_card::Eid::EXAMPLE);
     card.add_profile(vesta_card::CardProfile {
-        image,
+        image: image.into(),
         enabled: true,
         class: 2,
         name: Some(String::new()),

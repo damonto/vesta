@@ -3,34 +3,38 @@ use crate::runtime::Host;
 use crate::storage::access::card as card_records;
 use crate::storage::{fields, OptionalRecord, Transaction};
 use crate::{backend, storage::schema, Error};
-use vesta_card::Sw;
 
 fn clear(tx: &Transaction<'_>) -> crate::storage::Result<()> {
     schema::execute_one(tx, card_records::REMOVE_PENDING_MEMORY_RESET, [])
 }
 
 impl backend::Backend<'_> {
-    pub(crate) fn stage_memory_reset(&mut self, mask: u8) -> vesta_card::Result<()> {
-        let tx = self.transaction.take().ok_or(Sw(0x6581))?;
-        backend::map_storage_error(schema::execute_one(
-            &tx,
+    pub(crate) fn stage_memory_reset(&mut self, mask: u8) -> crate::storage::Result<()> {
+        schema::execute_one(
+            &self.tx,
             card_records::INSERT_PENDING_MEMORY_RESET,
             fields![self.port, mask],
-        ))?;
-        backend::map_storage_error(tx.commit())?;
+        )?;
+        self.tx.checkpoint()?;
         // The marker disappears in the same commit as the deletion notifications,
         // directory, port assignments and restored discovery configuration.
-        let tx = backend::map_storage_error(self.db.transaction())?;
-        backend::map_storage_error(clear(&tx))?;
-        self.transaction = Some(tx);
-        Ok(())
+        clear(&self.tx)
     }
 }
 
 impl Host {
     /// Reported errors cancel an accepted reset. Process loss leaves the
     /// marker committed so that opening the card resumes it.
-    pub(crate) fn cancel_memory_reset(&mut self) -> crate::storage::Result<()> {
+    pub(super) fn cancel_reset_after_error(&self, cause: Error) -> Error {
+        match self.cancel_memory_reset() {
+            Ok(()) => cause,
+            Err(cleanup) => {
+                format!("{cause} (could not cancel pending memory reset: {cleanup})").into()
+            }
+        }
+    }
+
+    fn cancel_memory_reset(&self) -> crate::storage::Result<()> {
         // A cleanup failure must not revive the failed reset on a later open.
         // Commit an empty selection before attempting to delete the marker.
         let tx = self.db.transaction()?;
@@ -57,17 +61,11 @@ impl Host {
             self.card
                 .select_port(port)
                 .map_err(|_| "invalid pending memory reset port")?;
-            let result = self.card_transaction(|card, handler| {
+            self.card_transaction(|card, handler| {
                 card.apply_memory_reset(mask);
-                handler.storage_failed = handler
-                    .transaction
-                    .as_ref()
-                    .is_none_or(|tx| clear(tx).is_err());
-            });
-            if let Err(error) = result {
-                self.cancel_memory_reset()?;
-                return Err(error);
-            }
+                let _ = handler.tx.card_result(clear(&handler.tx));
+            })
+            .map_err(|error| self.cancel_reset_after_error(error))?;
             self.card.select_port(0).map_err(|_| "missing basic port")?;
         }
         Ok(())

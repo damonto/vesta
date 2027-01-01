@@ -298,7 +298,11 @@ fn group_lock_updates_only_the_subtree_and_clears_locked_domain_channels() {
             .unwrap()
             .secure = Some(alloc::boxed::Box::new(Authenticated));
     }
-    card.port.channels[1].as_mut().unwrap().pending = [1, 2, 3].into();
+    card.port.channels[1]
+        .as_mut()
+        .unwrap()
+        .response
+        .buffer(0, alloc::vec![1, 2, 3]);
     let states = |card: &Card| {
         card.profiles[0]
             .image
@@ -334,7 +338,7 @@ fn group_lock_updates_only_the_subtree_and_clears_locked_domain_channels() {
         assert_eq!(card.profiles[0].details.size, size + 24);
     }
     let channel = card.port.channels[1].as_ref().unwrap();
-    assert!(channel.pending.is_empty());
+    assert!(!channel.response.pending());
     assert!(channel.domain.as_ref().unwrap().secure.is_none());
     for _ in 0..2 {
         assert_eq!(group(&mut card, 0x55), success);

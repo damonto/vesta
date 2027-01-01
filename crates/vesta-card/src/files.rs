@@ -199,7 +199,7 @@ impl TerminalSelection {
                 ch.binary_offset = 0;
                 ch.record = None;
                 ch.object = None;
-                ch.pending.clear();
+                ch.response.clear_buffer();
                 if removed_adf {
                     ch.aid.clear();
                     ch.mobile_ip = None;
@@ -934,7 +934,7 @@ pub(super) fn selected_profile_file<'a>(
     sfi: u8,
 ) -> Result<(&'a mut CardProfile, &'a pin::PinSet, u16)> {
     let active = profiles.active_with_pins(port);
-    let fid = selected_fid(active.as_ref().map(|(p, _)| &p.image), ch, sfi)?;
+    let fid = selected_fid(active.as_ref().map(|(p, _)| &*p.image), ch, sfi)?;
     let (profile, pins) = active.ok_or(Sw::NOT_FOUND)?;
     Ok((profile, pins, fid))
 }

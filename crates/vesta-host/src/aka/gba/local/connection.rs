@@ -1,11 +1,10 @@
 //! ETSI TS 102 484 §7.3 strong-GBA APDU connections.
-use super::{hmac, payload, STORE};
-use crate::storage::access::credentials as credential_records;
-use crate::storage::{fields, OptionalRecord, Store};
+use super::{hmac, payload};
+use crate::storage::access::credentials::GbaBinding;
+use crate::storage::{Store, Transaction};
 use crate::{
     der::{end, next, single, wrap, Result},
     identity::crypto,
-    storage::schema::execute_one,
 };
 use vesta_card::{CardProfile, EstablishedConnection, GbaConnection, Sw};
 use zeroize::Zeroizing;
@@ -25,16 +24,17 @@ struct Session {
 
 pub(crate) fn live(db: &Store, profile: &CardProfile, aid: &[u8], id: &[u8; 16]) -> Result<bool> {
     let applet = profile.image.applets.iter().any(|app| app.aid() == aid);
-    db.query_row(
-        credential_records::HAS_GBA_ACTIVE_MASTER,
-        fields![profile.wire_iccid(), aid, id, applet],
-        |row| row.get(0),
-    )
-    .map_err(|_| STORE)
+    db.has_gba_master(GbaBinding {
+        iccid: profile.wire_iccid(),
+        endpoint: aid,
+        id,
+        require_applet: applet,
+    })
+    .map_err(|e| db.card_error(e))
 }
 
 pub(crate) fn begin(
-    db: &Store,
+    db: &Transaction<'_>,
     profile: &CardProfile,
     aid: &[u8],
     request: &[u8],
@@ -52,27 +52,25 @@ pub(crate) fn begin(
     end(fields)?;
     let suite = payload::Protection::choose(algorithms)?;
     let applet = profile.image.applets.iter().any(|app| app.aid() == aid);
-    let (psk, connections, limit) = db
-        .query_row(
-            credential_records::READ_GBA_ACTIVE_MASTER,
-            fields![profile.wire_iccid(), aid, master_id, applet],
-            |row| {
-                Ok((
-                    Zeroizing::new(row.get::<_, [u8; 32]>(0)?),
-                    row.get::<_, u32>(1)?,
-                    row.get::<_, [u8; 16]>(2)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|_| STORE)?
+    let master = db
+        .active_gba_master(GbaBinding {
+            iccid: profile.wire_iccid(),
+            endpoint: aid,
+            id: &master_id,
+            require_applet: applet,
+        })
+        .map_err(|e| db.card_error(e))?
         .ok_or(EXPIRED)?;
-    if connections <= 1 {
-        execute_one(db, credential_records::REMOVE_GBA_MASTER_SA, [master_id])
-            .map_err(|_| STORE)?;
+    if master.connections <= 1 {
+        db.expire_gba_master(&master_id)
+            .map_err(|e| db.card_error(e))?;
         return Err(EXPIRED);
     }
-    let limit = u64::from_be_bytes(limit[8..].try_into().map_err(|_| STORE)?);
+    let limit = u64::from_be_bytes(
+        master.counter_limit[8..]
+            .try_into()
+            .map_err(|e| db.card_error(e))?,
+    );
     if limit < 2 {
         return Err(EXPIRED);
     }
@@ -80,7 +78,7 @@ pub(crate) fn begin(
     let mut nonce = [0u8; 16];
     crypto(getrandom::fill(&mut id))?;
     crypto(getrandom::fill(&mut nonce))?;
-    let master = hmac(psk.as_slice(), &master_id)?;
+    let master = hmac(master.key.as_slice(), &master_id)?;
     // §11 Kexp: 128 bits for K_MAC, then 336 bits for the traffic keys.
     let seed = [nonce, terminal_nonce].concat();
     let t1 = hmac(&master, &[seed.as_slice(), &[1]].concat())?;
@@ -116,12 +114,8 @@ pub(crate) fn begin(
         ]
         .concat(),
     );
-    execute_one(
-        db,
-        credential_records::SET_GBA_MASTER_SA_CONNECTIONS,
-        [master_id],
-    )
-    .map_err(|_| STORE)?;
+    db.consume_gba_connection(&master_id)
+        .map_err(|e| db.card_error(e))?;
     Ok((
         Box::new(Session {
             master_id,

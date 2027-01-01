@@ -44,7 +44,7 @@ fn card_with(der: &[u8], transport: ApduTransport) -> Card {
             size: image.file_tree().file_growth(),
             ..Default::default()
         },
-        image,
+        image: image.into(),
         enabled: true,
         class: 2,
         name: Some("Test USIM".into()),

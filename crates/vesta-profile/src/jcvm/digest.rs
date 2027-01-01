@@ -163,7 +163,7 @@ impl InitialDigest {
 #[cfg(test)]
 mod tests {
     use crate::jcvm::{security::SecurityMethod, ExceptionClass};
-    use crate::jcvm::{Op, Program, StackOp};
+    use crate::jcvm::{Native, Op, Program, StackOp};
     use alloc::vec;
     use sha2::{Digest, Sha256};
 
@@ -183,33 +183,33 @@ mod tests {
             ops: vec![
                 Op::Push(4),
                 Op::Push(0),
-                Op::Security(SecurityMethod::NewDigest, None, (0, 0)),
+                Op::Native(Native::Security(SecurityMethod::NewDigest, None, (0, 0))),
                 Op::Store(2, true),
-                Op::Call([8, 1]),
+                Op::Native(Native::System(1)),
                 Op::Load(2, true),
-                Op::CurrentBuffer,
+                Op::Native(Native::CurrentBuffer),
                 Op::Push(0),
                 Op::Push(1),
-                Op::Security(SecurityMethod::UpdateDigest, None, (0, 5)),
+                Op::Native(Native::Security(SecurityMethod::UpdateDigest, None, (0, 5))),
                 Op::Push(4),
                 Op::Push(0),
-                Op::Security(SecurityMethod::NewDigest, None, (0, 0)),
-                Op::Call([8, 0]),
+                Op::Native(Native::Security(SecurityMethod::NewDigest, None, (0, 0))),
+                Op::Native(Native::System(0)),
                 Op::Test(0x66, 17), // ifnull
                 Op::Push(0x6985),
-                Op::Raise(ExceptionClass::Iso),
+                Op::Native(Native::Raise(ExceptionClass::Iso)),
                 Op::Load(2, true),
-                Op::CurrentBuffer,
+                Op::Native(Native::CurrentBuffer),
                 Op::Push(0),
                 Op::Push(0),
-                Op::CurrentBuffer,
+                Op::Native(Native::CurrentBuffer),
                 Op::Push(0),
-                Op::Security(SecurityMethod::FinalDigest, None, (0, 1)),
+                Op::Native(Native::Security(SecurityMethod::FinalDigest, None, (0, 1))),
                 Op::Stack(StackOp::Pop(1)),
                 Op::Load(1, true),
                 Op::Push(0),
                 Op::Push(32),
-                Op::Call([10, 8]),
+                Op::Native(Native::Apdu(8)),
                 Op::Return(None),
             ],
         };

@@ -60,7 +60,7 @@ fn fixture_profile(
     rules: u8,
 ) -> CardProfile {
     CardProfile {
-        image: vesta_profile::install(upp).unwrap(),
+        image: vesta_profile::install(upp).unwrap().into(),
         details: ProfileDetails {
             policy: ProfilePolicyRules::from_mask(rules).unwrap(),
             ..Default::default()
@@ -962,49 +962,67 @@ fn deleting_a_disabled_profile_during_test_mode_depends_on_rsp_edition() {
 #[test]
 fn profile_info_derives_an_owner_only_from_public_files_in_one_usim() {
     let upp = load_fixture();
-    let query = |digits: u8, services: u8, protected: Option<u16>, metadata: bool| {
-        let mut profile = new_profile(&upp, 1, 2, false, 0);
-        let image = &mut profile.image;
-        let path = image
-            .directories()
-            .find(|d| {
-                d.is_application() && d.application.starts_with(&[0xa0, 0, 0, 0, 0x87, 0x10, 2])
-            })
-            .unwrap()
-            .path
-            .clone();
-        let arr = image.entry(&path, 0x6f06).unwrap();
-        let size = usize::from(u16::from_be_bytes([arr.descriptor[2], arr.descriptor[3]]));
-        let records = image.contents_mut(&path, 0x6f06).unwrap();
-        for (record, rule) in records.chunks_exact_mut(size).zip([
-            &[0x80, 1, 1, 0x90, 0][..],                     // READ ALWAYS
-            &[0x80, 1, 1, 0xa4, 6, 0x83, 1, 1, 0x95, 1, 8], // READ PIN1
-        ]) {
-            record.fill(0xff);
-            record[..rule.len()].copy_from_slice(rule);
-        }
-        for fid in [0x6f07, 0x6fad, 0x6f38, 0x6f3e, 0x6f3f] {
-            let index = image.file_tree().entry_index(&path, fid).unwrap();
-            image.files[index].arr = vec![if protected == Some(fid) { 2 } else { 1 }];
-        }
-        image.contents_mut(&path, 0x6f07).unwrap()[..5]
-            .copy_from_slice(&[8, 0x29, 0x64, 0x18, 0x73]);
-        image.contents_mut(&path, 0x6fad).unwrap()[3] = digits;
-        image.contents_mut(&path, 0x6f38).unwrap()[2] = services;
-        image.contents_mut(&path, 0x6f3e).unwrap().fill(0x31);
-        image.contents_mut(&path, 0x6f3f).unwrap().fill(0x32);
+    let restored_card = |digits: u8, services: u8, protected: Option<u16>, metadata: bool| {
+        let configure = move |image: &mut vesta_profile::InstalledProfile| {
+            let path = image
+                .directories()
+                .find(|d| {
+                    d.is_application() && d.application.starts_with(&[0xa0, 0, 0, 0, 0x87, 0x10, 2])
+                })
+                .unwrap()
+                .path
+                .clone();
+            let arr = image.entry(&path, 0x6f06).unwrap();
+            let size = usize::from(u16::from_be_bytes([arr.descriptor[2], arr.descriptor[3]]));
+            let records = image.contents_mut(&path, 0x6f06).unwrap();
+            for (record, rule) in records.chunks_exact_mut(size).zip([
+                &[0x80, 1, 3, 0x90, 0][..],                     // READ and UPDATE ALWAYS
+                &[0x80, 1, 1, 0xa4, 6, 0x83, 1, 1, 0x95, 1, 8], // READ PIN1
+            ]) {
+                record.fill(0xff);
+                record[..rule.len()].copy_from_slice(rule);
+            }
+            for fid in [0x6f07, 0x6fad, 0x6f38, 0x6f3e, 0x6f3f] {
+                let index = image.file_tree().entry_index(&path, fid).unwrap();
+                image.files[index].arr = vec![if protected == Some(fid) { 2 } else { 1 }];
+            }
+            image.contents_mut(&path, 0x6f07).unwrap()[..5]
+                .copy_from_slice(&[8, 0x29, 0x64, 0x18, 0x73]);
+            image.contents_mut(&path, 0x6fad).unwrap()[3] = digits;
+            image.contents_mut(&path, 0x6f38).unwrap()[2] = services;
+            image.contents_mut(&path, 0x6f3e).unwrap().fill(0x31);
+            image.contents_mut(&path, 0x6f3f).unwrap().fill(0x32);
+        };
+        let mut profile = fixture_profile(&upp, 1, 2, false, 0);
+        configure(&mut profile.image);
         if metadata {
             profile.details.owner = Some(vec![0x80, 3, 0x21, 0xf3, 0x54]);
         }
+        let pins = Card::initial_pin_state(&profile.image).unwrap();
+        let package = upp.clone();
+        let reload = Box::new(move || {
+            let mut image = vesta_profile::install(&package).unwrap();
+            configure(&mut image);
+            Box::new(image)
+        });
         let mut card = Card::new(vesta_card::Eid::EXAMPLE);
-        card.add_profile(profile).unwrap();
+        card.restore_profile(profile, &pins, Some(reload)).unwrap();
         card.power_on();
         assert_eq!(
             card.transmit(&[0x80, 0xaa, 0, 0, 5, 0xa9, 3, 0x83, 1, 7]),
             [0x90, 0]
         );
         select(&mut card);
-        store(&mut card, 0x2d, &[0x5c, 1, 0xb7])
+        card
+    };
+    let info = |card: &mut Card| store(card, 0x2d, &[0x5c, 1, 0xb7]);
+    let query = |digits, services, protected, metadata| {
+        let mut card = restored_card(digits, services, protected, metadata);
+        let response = info(&mut card);
+        assert!(!card.profiles()[0].image.is_resident());
+        card.profiles()[0].image.materialize();
+        assert_eq!(info(&mut card), response);
+        response
     };
     let expected = |owner: &[u8]| {
         let mut field = vec![];
@@ -1036,6 +1054,21 @@ fn profile_info_derives_an_owner_only_from_public_files_in_one_usim() {
         query(3, 3, Some(0x6f07), true),
         expected(&[0x80, 3, 0x21, 0xf3, 0x54])
     );
+
+    let mut card = restored_card(2, 0, None, false);
+    manage(&mut card, 0x31, 1, 0);
+    let usim = card.profiles()[0]
+        .image
+        .application_aids()
+        .find(|aid| aid.starts_with(vesta_profile::IMSI_USIM_PREFIX))
+        .unwrap();
+    let mut select_usim = vec![0, 0xa4, 4, 0x0c, usim.len() as u8];
+    select_usim.extend_from_slice(usim);
+    assert_eq!(card.transmit(&select_usim), [0x90, 0]);
+    assert_eq!(card.transmit(&[0, 0xa4, 0, 0x0c, 2, 0x6f, 0xad]), [0x90, 0]);
+    assert_eq!(card.transmit(&[0, 0xd6, 0, 3, 1, 3]), [0x90, 0]);
+    select(&mut card);
+    assert_eq!(info(&mut card), expected(&[0x80, 3, 0x42, 0x36, 0x18]));
 }
 
 #[test]

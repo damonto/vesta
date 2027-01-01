@@ -638,9 +638,6 @@ impl InstalledProfile {
             Applet::finish_registry(&mut self.applets);
             let applet = self.applets.last_mut().ok_or(Error::Encoding)?;
             applet.provider = provider.map(Vec::from);
-            if installation.mode.is_live() {
-                applet.dirty.set(true);
-            }
             if applet.card_reset {
                 self.transfer_reset_from_issuer(aid, channel.is_none());
             }

@@ -1,6 +1,6 @@
 //! TS 102 484 §§5.1.4, 7.2 and 7.5. Master associations survive card resets.
 //! The parent row and MSA_ID suffice to reconstruct MS without storing a second secret.
-use super::{hmac, Identifier, STORE};
+use super::{hmac, Identifier};
 use crate::der::{end, next, single, take, wrap, Result};
 use crate::storage::access::credentials as credential_records;
 use crate::storage::schema::execute_one;
@@ -28,18 +28,22 @@ pub(crate) fn manage(
 
 pub(crate) fn endpoints(db: &Store, profile: &vesta_card::CardProfile) -> Result<Vec<Vec<u8>>> {
     let stmt = db.request(credential_records::READ_GBA_LOCAL_KEY);
-    let rows = stmt.query([profile.wire_iccid()]).map_err(|_| STORE)?;
+    let rows = stmt
+        .query([profile.wire_iccid()])
+        .map_err(|e| db.card_error(e))?;
     let mut aids = std::collections::BTreeSet::new();
     for row in rows {
-        let id = row.get::<_, Vec<u8>>(0).map_err(|_| STORE)?;
-        let aid = Identifier::body(&id).map_err(|_| STORE)?.card_app;
+        let id = row.get::<_, Vec<u8>>(0).map_err(|e| db.card_error(e))?;
+        let aid = Identifier::body(&id)
+            .map_err(|_| db.card_error("invalid stored GBA identifier"))?
+            .card_app;
         if profile
             .image
             .adf(aid)
             .is_some_and(|adf| adf.is_provisioned())
             || row
                 .get::<_, Option<Vec<u8>>>(1)
-                .map_err(|_| STORE)?
+                .map_err(|e| db.card_error(e))?
                 .as_deref()
                 == Some(aid)
                 && profile
@@ -79,13 +83,14 @@ pub(super) fn endpoint_keys(
     aid: &[u8],
 ) -> Result<Vec<i64>> {
     let stmt = db.request(credential_records::READ_GBA_LOCAL_KEY_BY_ICCID_PARENT_LAST_USE);
-    let rows = stmt.query([iccid]).map_err(|_| STORE)?;
+    let rows = stmt.query([iccid]).map_err(|e| db.card_error(e))?;
     let mut result = Vec::new();
     for row in rows {
-        let identifier: Vec<u8> = row.get(1).map_err(|_| STORE)?;
-        let id = Identifier::body(&identifier).map_err(|_| STORE)?;
+        let identifier: Vec<u8> = row.get(1).map_err(|e| db.card_error(e))?;
+        let id = Identifier::body(&identifier)
+            .map_err(|_| db.card_error("invalid stored GBA identifier"))?;
         if (id.card_app, id.terminal, id.terminal_app) == (aid, terminal, terminal_app) {
-            result.push(row.get(0).map_err(|_| STORE)?);
+            result.push(row.get(0).map_err(|e| db.card_error(e))?);
         }
     }
     Ok(result)
@@ -100,9 +105,9 @@ pub(super) fn retire(db: &Store, parents: &[i64]) -> Result<()> {
             credential_records::INSERT_GBA_RETIRED_ENDPOINT_KEY,
             [parent],
         )
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
         db.execute(credential_records::REMOVE_GBA_MASTER_SA_BY_PARENT, [parent])
-            .map_err(|_| STORE)?;
+            .map_err(|e| db.card_error(e))?;
     }
     Ok(())
 }
@@ -130,7 +135,7 @@ fn establish(db: &Store, profile: &CardProfile, aid: &[u8], mut fields: &[u8]) -
                 fields![parent, aid],
                 |r| r.get::<_, bool>(0),
             )
-            .map_err(|_| STORE)?
+            .map_err(|e| db.card_error(e))?
     {
         return Err(DECLINED);
     }
@@ -142,7 +147,7 @@ fn establish(db: &Store, profile: &CardProfile, aid: &[u8], mut fields: &[u8]) -
             [parent],
             |row| row.get(0),
         )
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     let remaining = u16::from_be_bytes([limit[2], limit[3]]).saturating_sub(1);
     if remaining == 0 {
         // §5.1.4.5: reaching the limit expires the key and all of its SAs.
@@ -151,11 +156,11 @@ fn establish(db: &Store, profile: &CardProfile, aid: &[u8], mut fields: &[u8]) -
             credential_records::REMOVE_GBA_LOCAL_KEY_BY_LAST_USE,
             [parent],
         )
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
         return Err(EXPIRED);
     }
     limit[2..4].copy_from_slice(&remaining.to_be_bytes());
-    let connections = u32::from_be_bytes(limit[4..8].try_into().map_err(|_| STORE)?);
+    let connections = u32::from_be_bytes(limit[4..8].try_into().map_err(|e| db.card_error(e))?);
     if connections == 0 {
         return Err(EXPIRED);
     }
@@ -166,13 +171,13 @@ fn establish(db: &Store, profile: &CardProfile, aid: &[u8], mut fields: &[u8]) -
         credential_records::INSERT_GBA_MASTER_SA,
         fields![id, parent, aid, connections],
     )
-    .map_err(|_| STORE)?;
+    .map_err(|e| db.card_error(e))?;
     execute_one(
         db,
         credential_records::SET_GBA_LOCAL_KEY_COUNTER_LIMIT,
         fields![limit, parent],
     )
-    .map_err(|_| STORE)?;
+    .map_err(|e| db.card_error(e))?;
     Ok(wrap(0x73, &[wrap(0x87, &[0x81]), wrap(0x88, &id)].concat()))
 }
 
@@ -190,13 +195,14 @@ fn terminate(db: &Store, iccid: &[u8; 10], aid: &[u8], mut fields: &[u8]) -> Res
             |r| r.get::<_, [u8; 32]>(0).map(Zeroizing::new),
         )
         .optional()
-        .map_err(|_| STORE)?;
+        .map_err(|e| db.card_error(e))?;
     if let Some(key) = key {
         let master = hmac(key.as_slice(), id)?;
         if !crate::crypto::equal(&hmac(&master, id)?[..16], mac) {
             return Err(Sw(0x9862));
         }
-        execute_one(db, credential_records::REMOVE_GBA_MASTER_SA, [id]).map_err(|_| STORE)?;
+        execute_one(db, credential_records::REMOVE_GBA_MASTER_SA, [id])
+            .map_err(|e| db.card_error(e))?;
     }
     Ok(Vec::new())
 }

@@ -1,7 +1,7 @@
 //! A Shareable returned by another instance is resolved only in its owner's heap.
 use super::{
-    big_number, counter, duration, AppletEnvironment, ExceptionClass, Exec, Execution, Op, Value,
-    FAULT,
+    big_number, counter, duration, AppletEnvironment, ExceptionClass, Exec, Execution, Native, Op,
+    Value, FAULT,
 };
 use crate::application::StaticGuard;
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -565,29 +565,29 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
             | Op::Store(..)
             | Op::Stack(_)
             | Op::TypeCheck { .. }
-            | Op::Resource(_)
+            | Op::Native(Native::Resource(_))
             | Op::ArrayLength
-            | Op::ArrayLogic(
+            | Op::Native(Native::ArrayLogic(
                 super::array_logic::Method::Compare | super::array_logic::Method::Find
-            )
-            | Op::CurrentApdu
-            | Op::Call([10, 1..=17]) // APDU instance methods
-            | Op::UiccVolatileArray
-            | Op::CurrentBuffer
+            ))
+            | Op::Native(Native::CurrentApdu)
+            | Op::Native(Native::Apdu(1..=17)) // APDU instance methods
+            | Op::Native(Native::UiccVolatileArray)
+            | Op::Native(Native::CurrentBuffer)
             | Op::ByteLoad
             | Op::ByteStore
             | Op::ArrayWord { .. }
-            | Op::Intx(
+            | Op::Native(Native::Intx(
                 super::integer::Intx::FromBytes
                     | super::integer::Intx::FromShorts
                     | super::integer::Intx::Get
-            )
+            ))
             | Op::Integer(_)
             | Op::Binary(_)
             | Op::InvokeInternal(..)
             | Op::LibraryField { .. }
-            | Op::AppletInstall
-            | Op::AppletShareable { .. }
+            | Op::Native(Native::AppletInstall)
+            | Op::Native(Native::AppletShareable { .. })
             | Op::InvokeHelperVirtual(..)
             | Op::Increment(..)
             | Op::Narrow
@@ -597,47 +597,47 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
             | Op::Ret(_)
             | Op::Jump(_)
             | Op::Test(..)
-            | Op::AssertResult(_)
-            | Op::GpSecureChannel(_)
-            | Op::GpSecure(..)
-            | Op::LookupGpEntry(_)
-            | Op::GpRegistry(..)
-            | Op::LookupCvm(_)
-            | Op::LookupGlobalService(_)
-            | Op::SetAtrHistBytes
-            | Op::UnavailableSharedDomainKey(_)
-            | Op::UnavailableCryptoFactory { .. }
-            | Op::Cipher(_)
-            | Op::Signature(..)
-            | Op::Raise(_)
+            | Op::Native(Native::AssertResult(_))
+            | Op::Native(Native::GpSecureChannel(_))
+            | Op::Native(Native::GpSecure(..))
+            | Op::Native(Native::LookupGpEntry(_))
+            | Op::Native(Native::GpRegistry(..))
+            | Op::Native(Native::LookupCvm(_))
+            | Op::Native(Native::LookupGlobalService(_))
+            | Op::Native(Native::SetAtrHistBytes)
+            | Op::Native(Native::UnavailableSharedDomainKey(_))
+            | Op::Native(Native::UnavailableCryptoFactory { .. })
+            | Op::Native(Native::Cipher(_))
+            | Op::Native(Native::Signature(..))
+            | Op::Native(Native::Raise(_))
             | Op::Return(_)
-            | Op::Protocol
-            | Op::WaitExtension
-            | Op::InBlockSize
-            | Op::OutBlockSize
-            | Op::BigNumber(
+            | Op::Native(Native::Protocol)
+            | Op::Native(Native::WaitExtension)
+            | Op::Native(Native::InBlockSize)
+            | Op::Native(Native::OutBlockSize)
+            | Op::Native(Native::BigNumber(
                 _,
                 big_number::Method::CompareObject
                     | big_number::Method::CompareBytes
                     | big_number::Method::Length,
-            )
-            | Op::Counter(
+            ))
+            | Op::Native(Native::Counter(
                 _,
                 counter::Method::Memory
                     | counter::Method::Size
                     | counter::Method::Maximum
                     | counter::Method::CompareBytes
                     | counter::Method::CompareObject,
-            )
-            | Op::Duration(
+            ))
+            | Op::Native(Native::Duration(
                 _,
                 duration::Method::Memory
                     | duration::Method::Negative
                     | duration::Method::Compare
                     | duration::Method::CompareAmount
                     | duration::Method::Length,
-            )
-            | Op::BerTag(
+            ))
+            | Op::Native(Native::BerTag(
                 super::ber_tag::Method::Size
                     | super::ber_tag::Method::Number
                     | super::ber_tag::Method::Constructed
@@ -650,8 +650,8 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
                             | super::ber_tag::value::Method::Find
                             | super::ber_tag::value::Method::FindNext,
                     ),
-            )
-            | Op::String(
+            ))
+            | Op::Native(Native::String(
                 super::string::Method::Count
                     | super::string::Method::Offset
                     | super::string::Method::StartsWith
@@ -661,17 +661,17 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
                     | super::string::Method::ParseBoolean
                     | super::string::Method::Check
                     | super::string::Method::ParseShort,
-            )
-            | Op::Math(super::MathMethod::IsBcd | super::MathMethod::Maximum)
-            | Op::Pin(
+            ))
+            | Op::Native(Native::Math(super::MathMethod::IsBcd | super::MathMethod::Maximum))
+            | Op::Native(Native::Pin(
                 super::PinMethod::Limit | super::PinMethod::Remaining | super::PinMethod::Validated,
                 _
-            )
-            | Op::InspectCla(_)
-            | Op::FrameworkReason { write: false, .. }
-            | Op::ClaChannel
-            | Op::Call([22, 1 | 2]) // SensitiveArrays property and platform capability queries
-            | Op::Call([8, 0..=3 | 5..=11 | 16 | 17 | 19..=22 | 24 | 25] | [6, 1..=5] | [16, 0 | 4 | 5])
+            ))
+            | Op::Native(Native::InspectCla(_))
+            | Op::Native(Native::FrameworkReason { write: false, .. })
+            | Op::Native(Native::ClaChannel)
+            | Op::Native(Native::SensitiveArrays(1 | 2)) // SensitiveArrays property and platform capability queries
+            | Op::Native(Native::System(0..=3 | 5..=11 | 16 | 17 | 19..=22 | 24 | 25)) | Op::Native(Native::Aid(1..=5)) | Op::Native(Native::Util(0 | 4 | 5))
             | Op::Equals {
                 dispatch: super::EqualsDispatch::Super,
                 ..
@@ -684,8 +684,8 @@ pub(super) fn peer_instruction(op: &Op) -> bool {
             | Op::Field { write: false, .. }
             | Op::Field { ty: super::FieldType::Helper(_) | super::FieldType::Object, .. }
     ) || matches!(op, Op::InvokeLibrary(method) | Op::InvokeLibraryVirtual(method, ..) if method.programs[method.entry].peer_callable)
-        || matches!(op, Op::Security(method, _, _) if method.peer_callable())
-        || matches!(op, Op::TagObject(call) if call.reads_object())
+        || matches!(op, Op::Native(Native::Security(method, _, _)) if method.peer_callable())
+        || matches!(op, Op::Native(Native::TagObject(call)) if call.reads_object())
         || matches!(op, Op::StaticField { ty, write: false, .. } if ty.array_kind().is_some())
         || matches!(op, Op::Field { ty, .. } | Op::StaticField { ty, .. } if !ty.reference())
 }
@@ -770,19 +770,19 @@ impl super::Program {
             for op in &method.ops {
                 let target = match op {
                     Op::InvokeInternal(target, _) => *target,
-                    Op::AppletShareable {
+                    Op::Native(Native::AppletShareable {
                         virtual_call: true, ..
-                    } => {
+                    }) => {
                         let Some(target) = shareable_getter else {
                             continue;
                         };
                         target
                     }
-                    Op::FrameworkReason {
+                    Op::Native(Native::FrameworkReason {
                         owner,
                         write: false,
                         virtual_call: true,
-                    } => {
+                    }) => {
                         use super::MethodType;
                         let MethodType::Helper(class) = owner else {
                             for &(ty, slot) in &reason_slots {
@@ -892,41 +892,49 @@ impl Execution<'_> {
             Op::ArrayLength | Op::TypeCheck { .. } | Op::Throw => 1,
             Op::ByteLoad | Op::ArrayWord { write: false, .. } | Op::Equals { .. } => 2,
             Op::ByteStore | Op::ArrayWord { write: true, .. } => 3,
-            Op::GpSecure(method, _) => 1 + method.args().len(),
-            Op::GpRegistry(_, method) => 1 + method.args().len(),
-            Op::ArrayLogic(method) => method.arguments().len(),
-            Op::Intx(method) => method.arguments().len(),
-            Op::ConstructAid(_) | Op::Call([3, 2] | [10, 5]) => 4,
-            Op::Call([6, 3] | [8, 22]) => 3,
-            Op::Call([6, 5]) => 5,
-            Op::TagObject(call) => call.arguments().len() + usize::from(!call.is_factory()),
-            Op::TlvObject(owner, method, _) => {
+            Op::Native(Native::GpSecure(method, _)) => 1 + method.args().len(),
+            Op::Native(Native::GpRegistry(_, method)) => 1 + method.args().len(),
+            Op::Native(Native::ArrayLogic(method)) => method.arguments().len(),
+            Op::Native(Native::Intx(method)) => method.arguments().len(),
+            Op::Native(Native::ConstructAid(_))
+            | Op::Native(Native::Applet(2))
+            | Op::Native(Native::Apdu(5)) => 4,
+            Op::Native(Native::Aid(3)) | Op::Native(Native::System(22)) => 3,
+            Op::Native(Native::Aid(5)) => 5,
+            Op::Native(Native::TagObject(call)) => {
+                call.arguments().len() + usize::from(!call.is_factory())
+            }
+            Op::Native(Native::TlvObject(owner, method, _)) => {
                 method.arguments(*owner).len()
                     + usize::from(*method != super::ber_tag::primitive::Method::Factory)
             }
-            Op::FileView(_, method) => method.args().len() + usize::from(!method.factory()),
-            Op::Handler(call) => call.args().len() + usize::from(!call.factory()),
-            Op::TerminalProfile(method) => method.arguments().len(),
-            Op::SuspendUtil(method) => method.arguments().len(),
-            Op::Registry(_, method) => {
+            Op::Native(Native::FileView(_, method)) => {
+                method.args().len() + usize::from(!method.factory())
+            }
+            Op::Native(Native::Handler(call)) => call.args().len() + usize::from(!call.factory()),
+            Op::Native(Native::TerminalProfile(method)) => method.arguments().len(),
+            Op::Native(Native::SuspendUtil(method)) => method.arguments().len(),
+            Op::Native(Native::Registry(_, method)) => {
                 method.args().len() + usize::from(*method != super::registry::Method::Entry)
             }
-            Op::Geo(call) => call.arity() + usize::from(!call.factory()),
-            Op::Cipher(call) => call.arity() + usize::from(!call.factory()),
-            Op::Signature(owner, method, _) => method.arguments(*owner).len(),
-            Op::SecretKey(_, method, _) => method.args().len() + usize::from(!method.builds()),
-            Op::Security(method, _, _) => method.arguments().len(),
-            Op::Pin(method, _) => method.arguments().len() + 1,
-            Op::BerTag(method) => method.arguments().len(),
-            Op::String(method) => method.signature().len() - 1,
-            Op::Math(method) => method.arguments().len(),
-            Op::Call([16, token]) => super::util::arity(*token),
-            Op::Call([6, 2 | 4]) => 4, // AID.equals and partialEquals read a byte array
-            Op::SetAtrHistBytes if self.environment.card_reset_privilege => 3,
-            Op::Call([8, 11]) => 3, // lookupAID reads the supplied byte array
-            Op::BigNumber(owner, method) => 1 + method.arguments(*owner).len(),
-            Op::Duration(owner, method) => method.arguments(*owner).len(),
-            Op::Counter(owner, method) => method.arguments(*owner).len(),
+            Op::Native(Native::Geo(call)) => call.arity() + usize::from(!call.factory()),
+            Op::Native(Native::Cipher(call)) => call.arity() + usize::from(!call.factory()),
+            Op::Native(Native::Signature(owner, method, _)) => method.arguments(*owner).len(),
+            Op::Native(Native::SecretKey(_, method, _)) => {
+                method.args().len() + usize::from(!method.builds())
+            }
+            Op::Native(Native::Security(method, _, _)) => method.arguments().len(),
+            Op::Native(Native::Pin(method, _)) => method.arguments().len() + 1,
+            Op::Native(Native::BerTag(method)) => method.arguments().len(),
+            Op::Native(Native::String(method)) => method.signature().len() - 1,
+            Op::Native(Native::Math(method)) => method.arguments().len(),
+            Op::Native(Native::Util(token)) => super::util::arity(*token),
+            Op::Native(Native::Aid(2 | 4)) => 4, // AID.equals and partialEquals read a byte array
+            Op::Native(Native::SetAtrHistBytes) if self.environment.card_reset_privilege => 3,
+            Op::Native(Native::System(11)) => 3, // lookupAID reads the supplied byte array
+            Op::Native(Native::BigNumber(owner, method)) => 1 + method.arguments(*owner).len(),
+            Op::Native(Native::Duration(owner, method)) => method.arguments(*owner).len(),
+            Op::Native(Native::Counter(owner, method)) => method.arguments(*owner).len(),
             _ => return false,
         };
         let Some(args) = stack.len().checked_sub(arity).map(|i| &stack[i..]) else {
@@ -948,10 +956,16 @@ impl Execution<'_> {
             }
             let array = match *arg {
                 Value::Array(id, _) => Some(id),
-                Value::Object(id) if matches!(op, Op::Duration(..) | Op::Counter(..)) => self
-                    .objects
-                    .get(id)
-                    .and_then(super::HeapObject::private_bytes),
+                Value::Object(id)
+                    if matches!(
+                        op,
+                        Op::Native(Native::Duration(..)) | Op::Native(Native::Counter(..))
+                    ) =>
+                {
+                    self.objects
+                        .get(id)
+                        .and_then(super::HeapObject::private_bytes)
+                }
                 _ => None,
             };
             array.and_then(|id| self.arrays.get(id)).is_some_and(|a| {
@@ -2322,13 +2336,15 @@ mod tests {
             program.ops = alloc::vec![op];
             program
         };
-        let read = |owner, virtual_call| Op::FrameworkReason {
-            owner,
-            write: false,
-            virtual_call,
+        let read = |owner, virtual_call| {
+            Op::Native(Native::FrameworkReason {
+                owner,
+                write: false,
+                virtual_call,
+            })
         };
         let mut methods = [
-            method(Op::NewPin),
+            method(Op::Native(Native::NewPin)),
             method(Op::Push(42)),
             method(read(MethodType::CardException, true)),
             method(read(MethodType::Helper(base), true)),
@@ -2337,11 +2353,11 @@ mod tests {
             method(read(MethodType::CardRuntimeException, true)),
             method(read(MethodType::ToolkitException, true)),
             method(read(MethodType::IsoException, true)),
-            method(Op::FrameworkReason {
+            method(Op::Native(Native::FrameworkReason {
                 owner: MethodType::CardException,
                 write: true,
                 virtual_call: true,
-            }),
+            })),
         ];
         Program::link_peer_calls(&mut methods, &table, None).unwrap();
         assert_eq!(
@@ -2928,7 +2944,7 @@ mod tests {
             gp_registry::Method, ArrayKind, ContentState, Entry, HeapArray, InstanceFields, Program,
         };
         let program = Program::link(Entry::Process, &[0, 0x20, 0x7a], &[], 0x80, 0, 0).unwrap();
-        let op = Op::GpRegistry(0, Method::Privileges);
+        let op = Op::Native(Native::GpRegistry(0, Method::Privileges));
         assert!(peer_instruction(&op));
         let mut arrays = alloc::vec![HeapArray {
             kind: ArrayKind::Byte,

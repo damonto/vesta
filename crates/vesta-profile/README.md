@@ -6,7 +6,7 @@ For a staged package, use [interpret_stream](src/stream.rs) with a bounded Profi
 
 `InstalledFile::descriptor` stores the EF descriptor inline. Read it as a slice with `as_slice()`. A basic descriptor contains two bytes and a record descriptor contains four. The [file initializer](src/tree/definition.rs) resolves `FileDescriptor::Inherited` against the target before publishing a linked EF. The current record count is computed by SELECT.
 
-Follow [file placement](src/tree/placement.rs) for directory and template handling. For Java Card applications, start with [instance installation](src/application/installation.rs), [CAP linking](src/cap/link.rs) and [VM entry points](src/jcvm/entrypoints.rs).
+Follow [file placement](src/tree/placement.rs) for directory and template handling. For Java Card applications, start with [instance registration](src/application/installation.rs). Both installation and recovery [link the load files and allocate applet state](src/application/installation/link.rs). Only the [live installer](src/application/installation/installer.rs) runs constructors and personalization callbacks. [CAP linking](src/cap/link.rs) · [VM entry points](src/jcvm/entrypoints.rs)
 
 ## Package acceptance
 
@@ -34,7 +34,7 @@ An instance FCP can override template defaults. The following differences affect
 
 ## Recovery
 
-On reopen, the host relinks the original package, applies committed file updates and GlobalPlatform records, then restores the VM snapshots. Relinking skips applet installers so that secrets and objects created at install time survive a restart. SGP.22 §3.4.3 reserves MF/EF.ENV-CLASSES (`2F07`) for the eUICC. Installation ignores package edits to this file and recovery rejects stored overrides. The same FID under another directory follows ordinary personalization rules. [Recovery implementation](src/recovery.rs) · [Factory file tests](../vesta-host/src/restart_tests/factory_config.rs)
+On reopen, the host relinks the original package and restores the saved file layout. It replays the committed GlobalPlatform journal, restores VM snapshots and applies saved file contents. Relinking skips applet installers so that secrets and objects created at install time survive a restart. SGP.22 §3.4.3 reserves MF/EF.ENV-CLASSES (`2F07`) for the eUICC. Installation ignores package edits to this file and recovery rejects stored overrides. The same FID under another directory follows ordinary personalization rules. [Recovery implementation](src/recovery.rs) · [Factory file tests](../vesta-host/src/restart_tests/factory_config.rs)
 
 ## Test the installer
 

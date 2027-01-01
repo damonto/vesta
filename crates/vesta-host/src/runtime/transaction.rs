@@ -1,13 +1,67 @@
 //! Own the transaction across command execution, persistence and commit.
 use super::{available_profile_space, available_ram, Host};
 use crate::{backend::Backend, rsp, scp::scp81, Error};
+use crate::{
+    identity::Identity,
+    storage::{self, Transaction},
+};
 use vesta_card::Card;
+
+/// Snapshot only the inputs needed to detect resource and assignment changes.
+struct CardChanges {
+    enabled: Vec<(u8, [u8; 10], u8)>,
+    profiles: usize,
+    free: u32,
+}
+
+impl CardChanges {
+    fn capture(card: &Card) -> Self {
+        Self {
+            enabled: storage::enabled_profiles(card),
+            profiles: card.profile_count(),
+            free: card.free_nvm_bytes,
+        }
+    }
+
+    fn commit(
+        self,
+        tx: Transaction<'_>,
+        card: &mut Card,
+        identity: Option<&Identity>,
+        reports_changed: bool,
+    ) -> Result<(), Error> {
+        storage::sync(card, &tx, &self.enabled, identity)?;
+        let recalculate = reports_changed
+            || self.free != card.free_nvm_bytes
+            || self.profiles != card.profile_count()
+            || card.touched_profiles().any(|p| {
+                p.image.resident().is_some_and(|image| {
+                    !image.pending_gp_records().is_empty() || !image.removed_gp_records().is_empty()
+                })
+            });
+        let resources = if recalculate {
+            Some((available_profile_space(&tx, card)?, available_ram(card)?))
+        } else {
+            None
+        };
+        let receipt_available = rsp::receipt_number_available(&tx)?;
+        tx.commit()?;
+
+        // Only acknowledge persisted changes once the commit succeeds.
+        if let Some((nvm, ram)) = resources {
+            card.free_nvm_bytes = nvm;
+            card.free_ram_bytes = ram;
+        }
+        card.installation_receipt_available = receipt_available;
+        card.clear_modified_files();
+        Ok(())
+    }
+}
 
 impl Host {
     pub(super) fn reset_interface(&mut self, target: Option<u8>) -> Result<Vec<u8>, Error> {
         log::debug!("Card reset target_port={target:?}");
-        let previously_enabled = crate::storage::enabled_profiles(&self.card);
-        let old_len = self.card.profile_count();
+        let changes = CardChanges::capture(&self.card);
         let atr = match target {
             Some(port) => {
                 self.card
@@ -47,102 +101,66 @@ impl Host {
         self.card
             .select_port(target.unwrap_or(0))
             .map_err(|_| "invalid logical port")?;
-        crate::storage::sync(&self.card, &tx, &previously_enabled, self.id.as_ref())?;
-        if old_len != self.card.profile_count() {
-            self.card.free_nvm_bytes = available_profile_space(&tx, &self.card)?;
-            self.card.free_ram_bytes = available_ram(&self.card)?;
-        }
-        commit(tx, &mut self.card)?;
-        self.card.clear_modified_files();
+        changes.commit(tx, &mut self.card, self.id.as_ref(), false)?;
         log::debug!("Reset committed ATR={atr:02X?}");
         Ok(atr)
     }
 
     pub(super) fn exchange(&mut self, raw: &[u8]) -> Result<Vec<u8>, Error> {
-        let result = self.card_transaction(|card, handler| card.transmit_with(raw, handler));
-        if let Err(error) = &result {
-            log::debug!(
-                "APDU transaction failed port={} error={error}",
-                self.card.current_port()
-            );
-            // An explicit processing failure rolls back the reset. A power
-            // interruption instead leaves the accepted operation for recovery.
-            self.cancel_memory_reset()?;
-        }
-        result
+        self.card_transaction(|card, handler| card.transmit_with(raw, handler))
+            .map_err(|error| {
+                log::debug!(
+                    "APDU transaction failed port={} error={error}",
+                    self.card.current_port()
+                );
+                self.cancel_reset_after_error(error)
+            })
     }
 
     pub(crate) fn card_transaction<T>(
         &mut self,
         process: impl FnOnce(&mut Card, &mut Backend<'_>) -> T,
     ) -> Result<T, Error> {
-        let old_len = self.card.profile_count();
-        let tx = self.db.transaction()?;
-        let previously_enabled = crate::storage::enabled_profiles(&self.card);
+        let changes = CardChanges::capture(&self.card);
+        let tx = self.db.command_transaction()?;
         log::trace!("Card transaction started port={}", self.card.current_port());
-        let previous_free = self.card.free_nvm_bytes;
         let mut handler = Backend {
             port: self.card.current_port(),
             file_control: self.card.personalization_file_control(),
-            db: &self.db,
-            transaction: Some(tx),
+            tx,
             eid: self.eid,
             info2: self.card.info2(),
             transport: self.card.transport(),
             clock: self.card.clock(),
             session: &mut self.session,
             identity: self.id.as_ref(),
-            installed: None,
-            storage_failed: false,
-            report_storage_changed: false,
+            effects: Default::default(),
             free_nvm_bytes: self.card.free_nvm_bytes,
             free_ram_bytes: self.card.free_ram_bytes,
         };
         let scp81_before = self.card.scp81_checkpoints();
         let reply = process(&mut self.card, &mut handler);
-        if handler.storage_failed {
-            return Err("storage operation failed".into());
-        }
-        if let Some((p, pins)) = handler.installed.take() {
+        let (tx, effects) = handler.into_parts();
+        tx.finish_services()?;
+        if let Some((p, pins)) = effects.installed {
             self.card
                 .add_profile_with_pin_state(p, &pins)
                 .map_err(|_| "profile directory conflict")?;
         }
-        let tx = handler
-            .transaction
-            .take()
-            .ok_or("missing APDU transaction")?;
-        let report_storage_changed = handler.report_storage_changed;
-        drop(handler);
         scp81::recovery::save(&tx, &self.card, &scp81_before)?;
-        crate::storage::sync(&self.card, &tx, &previously_enabled, self.id.as_ref())?;
-        if report_storage_changed
-            || previous_free != self.card.free_nvm_bytes
-            || old_len != self.card.profile_count()
-            || self.card.touched_profiles().any(|p| {
-                !p.image.pending_gp_records().is_empty() || !p.image.removed_gp_records().is_empty()
-            })
-        {
-            self.card.free_nvm_bytes = available_profile_space(&tx, &self.card)?;
-            self.card.free_ram_bytes = available_ram(&self.card)?;
-        }
-        commit(tx, &mut self.card)?;
+        changes.commit(
+            tx,
+            &mut self.card,
+            self.id.as_ref(),
+            effects.report_storage_changed,
+        )?;
         if self.card.is_terminated() {
             self.session.reset_port(self.card.current_port());
         }
-        self.card.clear_modified_files();
         log::trace!(
             "Card transaction committed port={}",
             self.card.current_port()
         );
         Ok(reply)
     }
-}
-
-// Publish receipt availability only after the database accepts the commit.
-fn commit(tx: crate::storage::Transaction<'_>, card: &mut Card) -> Result<(), Error> {
-    let receipt_available = rsp::receipt_number_available(&tx)?;
-    tx.commit()?;
-    card.installation_receipt_available = receipt_available;
-    Ok(())
 }
