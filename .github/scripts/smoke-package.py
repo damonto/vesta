@@ -1,11 +1,13 @@
 """Smoke-test a native release archive or inspect an Apple Silicon build on Linux."""
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -35,17 +37,19 @@ def unpack_package(archive, directory):
 
 
 def check_macos(binary, deployment_target):
-    headers = output("llvm-readobj", "--file-header", "--macho-version-min", binary)
-    expected = {
-        "Format": "Mach-O arm64",
-        "FileType": "Executable (0x2)",
-        "Platform": "macos",
-        "Version": deployment_target,
-    }
-    for field, value in expected.items():
-        found = re.findall(rf"^\s*{field}: (.+)$", headers, re.MULTILINE)
-        if found != [value]:
-            raise RuntimeError(f"Expected Mach-O {field} {value!r}, found {found}")
+    description = output("file", "-b", binary)
+    if not re.match(r"Mach-O 64-bit .*\barm64\b", description) or "executable" not in description:
+        raise RuntimeError(f"Expected an Apple Silicon executable, found {description}")
+    commands = output(shutil.which("otool") or "llvm-otool", "-l", binary)
+    # PLATFORM_MACOS is 1 in the LC_BUILD_VERSION load command.
+    platforms = re.findall(r"^\s*platform\s+(\S+)", commands.lower(), re.MULTILINE)
+    if platforms not in (["1"], ["macos"]):
+        raise RuntimeError(f"Expected a macOS executable, found platforms {platforms}")
+    versions = re.findall(r"^\s*minos\s+(\S+)", commands, re.MULTILINE)
+    if len(versions) != 1:
+        raise RuntimeError(f"Expected one macOS deployment target, found {versions}")
+    if deployment_target and versions[0] != deployment_target:
+        raise RuntimeError(f"Expected macOS {deployment_target}, found {versions}")
 
 
 def check_reader(binary, database):
@@ -88,22 +92,24 @@ def main():
     parser.add_argument("edition", choices=SGP_VERSIONS)
     parser.add_argument("version", help="expected vesta-cli package version")
     parser.add_argument("--inspect-macos", metavar="MIN_VERSION",
-                        help="inspect the packaged Mach-O executable for this deployment target")
+                        help="check the Mach-O deployment target without running the executable")
     args = parser.parse_args()
-    if args.inspect_macos and not args.archive.name.endswith(".tar.gz"):
+    if args.inspect_macos is not None and not args.archive.name.endswith(".tar.gz"):
         parser.error("--inspect-macos expects a macOS .tar.gz package")
+    macos = sys.platform == "darwin" or args.inspect_macos is not None
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         binary = unpack_package(args.archive, work)
         info = (binary.parent / "BUILD-INFO.txt").read_text(encoding="utf-8")
         expected = {f"Version: {args.version}", f"RSP edition: {args.edition}"}
-        if args.inspect_macos:
+        if macos:
             expected.add("Target: aarch64-apple-darwin")
         missing = expected.difference(info.partition("\n\n")[0].splitlines())
         if missing:
             raise RuntimeError(f"BUILD-INFO.txt is missing {sorted(missing)}")
-        if args.inspect_macos:
-            check_macos(binary, args.inspect_macos)
+        if macos:
+            check_macos(binary, args.inspect_macos or os.environ.get("MACOSX_DEPLOYMENT_TARGET"))
+        if args.inspect_macos is not None:
             return
         reported = output(binary, "--version")
         if reported != f"vesta {args.version} (SGP.22 {SGP_VERSIONS[args.edition]})":
