@@ -71,8 +71,9 @@ A device path can be reused after a USB reset. A socket file can survive
 a crashed process. Neither alone establishes which reader serves the card.
 
 1. Before opening QMI, the [socket server](../../crates/vesta-cli/src/uim_remote/local.rs)
-   locks `<rdev>-<slot>.lock` in its runtime directory. A second reader in
-   that directory cannot offer the same device and slot. The server checks
+   locks `<rdev>-<slot>.lock` in `/run/vesta`. Readers use one fixed directory
+   so a second reader cannot take a separate lock for the same device and
+   slot. Clients look for sockets in that same directory. The server checks
    the device number and inode again before processing socket traffic.
 2. A client locates candidate sockets using the device number and slot.
    Verify the directory, socket permissions and peer credentials. Use
@@ -96,7 +97,7 @@ off from one to 30 seconds. A confirmed activation has no idle deadline.
 
 The [server](../../crates/vesta-cli/src/uim_remote/local.rs) accepts up to
 16 local streams from its effective UID or root. It creates
-`<rdev>-<slot>-<nonce>.sock` in `/run/vesta` or `VESTA_SOCKET_DIR`.
+`<rdev>-<slot>-<nonce>.sock` in `/run/vesta`.
 The device number uses 16 lowercase hexadecimal digits, the slot is decimal
 and the random suffix uses 32 hexadecimal digits.
 

@@ -138,11 +138,14 @@ target/debug/vesta serve vesta.redb --uim-remote /dev/cdc-wdm0 \
 ```
 
 The flag takes no path argument. Vesta creates `/run/vesta` with mode
-`0700` and the socket with mode `0600`. To use a different location, set
-`VESTA_SOCKET_DIR` to the same absolute, private directory for the reader
-and the LPA. Run both under the same user and give them access to the same
-device nodes. Leave the `.lock` file in place. The kernel releases its lock
-when Vesta exits.
+`0700` and the socket with mode `0600`. If the reader cannot create
+directories under `/run`, have the service manager create `/run/vesta`
+with mode `0700` and the reader's user as owner.
+
+Run the reader and LPA under the same user and give them access to the
+same device nodes. If either runs in a container, bind-mount the shared
+directory at `/run/vesta` inside it. Leave the `.lock` file in place.
+The kernel releases its lock when Vesta exits.
 
 Wait for `first APDU acknowledged`, then use the LPA to read the EID and
 active ICCID. Verify both before changing the card. The modem has priority

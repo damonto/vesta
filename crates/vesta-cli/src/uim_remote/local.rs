@@ -65,10 +65,7 @@ impl Drop for Server {
 
 impl Server {
     pub fn bind(device: &str, slot: u32, config: LocalManagement) -> io::Result<Self> {
-        let dir = std::env::var_os("VESTA_SOCKET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/run/vesta"));
-        Self::listen(&dir, device, slot, config)
+        Self::listen(Path::new("/run/vesta"), device, slot, config)
     }
 
     pub(super) fn listen(
@@ -78,7 +75,7 @@ impl Server {
         config: LocalManagement,
     ) -> io::Result<Self> {
         let dev = fs::metadata(device)?;
-        if !dev.file_type().is_char_device() || !dir.is_absolute() {
+        if !dev.file_type().is_char_device() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         if let Err(e) = DirBuilder::new().mode(0o700).create(dir) {
