@@ -8,21 +8,34 @@ use vesta_card::{
     der::{end, next},
     Result, Sw,
 };
-use vesta_platform::AesKey;
 use vesta_rsp::download::SecureChannel;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
+/// A resident AES-128 key for [`Bsp`]. Implementations may own a hardware slot.
+pub trait AesKey: Sized {
+    /// Import a new key without overwriting any live key.
+    fn import(key: &[u8; 16]) -> Result<Self>;
+    /// Compute a single CMAC over the concatenated parts.
+    fn cmac(&self, parts: &[&[u8]]) -> Result<[u8; 16]>;
+    fn encrypt_block(&self, block: &mut [u8; 16]) -> Result<()>;
+    /// Decrypt complete blocks in place without removing padding.
+    fn decrypt_cbc(&self, iv: &[u8; 16], data: &mut [u8]) -> Result<()>;
+}
+
+/// The default BSP key, cleared from memory on drop.
 pub struct SoftwareKey(Zeroizing<[u8; 16]>);
+
 impl SoftwareKey {
     pub fn new(key: [u8; 16]) -> Self {
         Self(Zeroizing::new(key))
     }
 }
+
 impl AesKey for SoftwareKey {
-    type Error = Sw;
     fn import(key: &[u8; 16]) -> Result<Self> {
         Ok(Self::new(*key))
     }
+
     fn cmac(&self, parts: &[&[u8]]) -> Result<[u8; 16]> {
         let mut mac = Cmac::<aes::Aes128>::new((&*self.0).into());
         for part in parts {
@@ -30,36 +43,37 @@ impl AesKey for SoftwareKey {
         }
         Ok(mac.finalize().into_bytes().into())
     }
+
     fn encrypt_block(&self, block: &mut [u8; 16]) -> Result<()> {
         aes::Aes128::new((&*self.0).into()).encrypt_block(block.into());
         Ok(())
     }
+
     fn decrypt_cbc(&self, iv: &[u8; 16], data: &mut [u8]) -> Result<()> {
         crate::scp03::cbc(self.0.as_slice(), false, iv, data)
     }
 }
 
+/// Bound Profile Package secure channel with separate encryption and MAC keys.
 pub struct Bsp<K = SoftwareKey> {
     enc: K,
     mac: K,
-    chain: [u8; 16],
+    chain: Zeroizing<[u8; 16]>,
     counter: u64,
 }
-impl<K> Drop for Bsp<K> {
-    fn drop(&mut self) {
-        self.chain.zeroize();
-    }
-}
-impl<K: AesKey<Error = Sw>> Bsp<K> {
-    /// Use when the provider derives keys directly into resident slots.
+
+impl<K: AesKey> Bsp<K> {
+    /// Start a channel with resident encryption and MAC keys.
     pub fn new(enc: K, mac: K, chain: [u8; 16]) -> Self {
         Self {
             enc,
             mac,
-            chain,
+            chain: Zeroizing::new(chain),
             counter: 1,
         }
     }
+
+    /// Derive the session keys from the shared secret and import them into the provider.
     pub fn derive(secret: &[u8], host: &[u8], eid: &[u8; 16]) -> Result<Self> {
         let size = u8::try_from(host.len()).map_err(|_| Sw::DATA)?;
         let kdf = |count: u32| {
@@ -81,14 +95,17 @@ impl<K: AesKey<Error = Sw>> Bsp<K> {
         ))
     }
 }
-impl<K: AesKey<Error = Sw>> SecureChannel for Bsp<K> {
+
+impl<K: AesKey> SecureChannel for Bsp<K> {
     fn open(&mut self, raw: &[u8], expected: u16) -> Result<Zeroizing<Vec<u8>>> {
         let mut input = raw;
         let field = next(&mut input, expected)?;
         end(input)?;
         let n = field.value.len().checked_sub(8).ok_or(Sw::DATA)?;
         let (data, received) = field.value.split_at(n);
-        let mac = self.mac.cmac(&[&self.chain, &raw[..raw.len() - 8]])?;
+        let mac = self
+            .mac
+            .cmac(&[self.chain.as_slice(), &raw[..raw.len() - 8]])?;
         if !bool::from(received.ct_eq(&mac[..8])) {
             return Err(Sw(0x6982));
         }
@@ -112,6 +129,7 @@ impl<K: AesKey<Error = Sw>> SecureChannel for Bsp<K> {
         plain.truncate(padding);
         Ok(plain)
     }
+
     fn replace(&mut self, raw: &[u8]) -> Result<()> {
         let mut s = raw;
         let mut body = next(&mut s, 0xbf26)?.value;
@@ -134,6 +152,7 @@ impl<K: AesKey<Error = Sw>> SecureChannel for Bsp<K> {
         Ok(())
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,12 +160,12 @@ mod tests {
 
     #[test]
     fn replace_validates_all_fields_before_publishing_keys() {
-        let mut state = Bsp {
-            chain: [1; 16],
-            enc: SoftwareKey::import(&[2; 16]).unwrap(),
-            mac: SoftwareKey::import(&[3; 16]).unwrap(),
-            counter: 7,
-        };
+        let mut state = Bsp::new(
+            SoftwareKey::new([2; 16]),
+            SoftwareKey::new([3; 16]),
+            [1; 16],
+        );
+        state.counter = 7;
         let keys = [
             wrap(0x80, &[4; 16]),
             wrap(0x81, &[5; 16]),
@@ -156,13 +175,13 @@ mod tests {
         for invalid in [&keys[..36], &[keys.as_slice(), &[0]].concat()] {
             assert_eq!(state.replace(&wrap(0xbf26, invalid)), Err(Sw::DATA));
             assert_eq!(
-                (state.chain, *state.enc.0, *state.mac.0, state.counter),
+                (*state.chain, *state.enc.0, *state.mac.0, state.counter),
                 ([1; 16], [2; 16], [3; 16], 7)
             );
         }
         state.replace(&wrap(0xbf26, &keys)).unwrap();
         assert_eq!(
-            (state.chain, *state.enc.0, *state.mac.0, state.counter),
+            (*state.chain, *state.enc.0, *state.mac.0, state.counter),
             ([4; 16], [5; 16], [6; 16], 1)
         );
     }

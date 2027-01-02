@@ -9,12 +9,13 @@ Vesta exposes the same persistent card through the [Rust SDK](../../crates/vesta
 | [`vesta-host`](../../crates/vesta-host/README.md) | In-process sessions, factory settings, identities, backend services, redb transactions and recovery |
 | [`vesta-card`](card-api.md) | Power, ports, logical channels, APDU dispatch, profile switching and toolkit state |
 | [`vesta-profile`](../../crates/vesta-profile/README.md) | Profile installation, files, security domains and Java Card applets |
-| `vesta-platform` | Entropy, monotonic time, signing and BSP key operations |
 | `vesta-aka` | Network authentication, sequence numbers and SUCI encoding |
 | `vesta-scp` | BSP, SCP03, SCP11 access rules, SCP80 and optional SCP81 |
 | [`vesta-rsp`](profile-download.md) | Authentication, download admission and delivery, remote profile management (RPM), device change and notifications |
 
 The card and protocol crates use `core` and `alloc`. See the [contributor guide](../../CONTRIBUTING.md#where-to-make-changes) for source entry points.
+
+The [host runtime](../../crates/vesta-host/src/runtime.rs) supplies monotonic time and entropy through `vesta_profile::CardClock` and `vesta_profile::EntropySource`. The [card signer](../../crates/vesta-host/src/identity/card_signers.rs) uses a PEM key or a PKCS#11 token. [BSP](../../crates/vesta-scp/src/bsp.rs) accepts software or hardware keys through `vesta_scp::bsp::AesKey`.
 
 ## Trace an APDU
 

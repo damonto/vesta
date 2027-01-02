@@ -8,7 +8,6 @@ use crate::crypto::{
 };
 use crate::{der, Error};
 use std::{fs, path::Path, sync::Arc};
-use vesta_platform::CryptoProvider;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,8 +30,8 @@ pub(crate) struct CardSigner {
     key: SigningKey,
 }
 
-impl CryptoProvider for SigningKey {
-    type Error = vesta_card::Sw;
+impl SigningKey {
+    /// Sign the SHA-256 digest of the input and return fixed-width ECDSA r || s.
     fn sign(&self, input: &[u8]) -> der::Result<[u8; 64]> {
         let digest = sha256(input);
         let signature = match self {

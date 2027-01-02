@@ -1163,7 +1163,6 @@ dependencies = [
  "vesta-aka",
  "vesta-card",
  "vesta-ccid",
- "vesta-platform",
  "vesta-profile",
  "vesta-rsp",
  "vesta-scp",
@@ -1172,10 +1171,6 @@ dependencies = [
  "x509-cert",
  "zeroize",
 ]
-
-[[package]]
-name = "vesta-platform"
-version = "0.1.0"
 
 [[package]]
 name = "vesta-profile"
@@ -1194,7 +1189,6 @@ dependencies = [
  "shake",
  "sm3",
  "subtle",
- "vesta-platform",
  "zeroize",
 ]
 
@@ -1222,7 +1216,6 @@ dependencies = [
  "sha2",
  "subtle",
  "vesta-card",
- "vesta-platform",
  "vesta-profile",
  "vesta-rsp",
  "zeroize",

@@ -71,7 +71,44 @@ impl ApduTransport {
     }
 }
 
-pub use vesta_platform::CardClock;
+/// Elapsed microseconds since the card's last reset, excluding time suspended.
+#[must_use]
+#[derive(Clone, Copy)]
+pub struct CardClock {
+    ticks: fn() -> u64,
+    origin: u64,
+    offset: u64,
+}
+
+impl CardClock {
+    /// Start at zero using a monotonic source measured in microseconds.
+    pub fn new(ticks: fn() -> u64) -> Self {
+        Self {
+            ticks,
+            origin: ticks(),
+            offset: 0,
+        }
+    }
+
+    /// Return a fresh clock using the same time source.
+    pub fn restart(self) -> Self {
+        Self::new(self.ticks)
+    }
+
+    /// Continue from the saved microsecond count using a fresh time origin.
+    pub fn resume(self, elapsed: u64) -> Self {
+        Self {
+            offset: elapsed,
+            ..self.restart()
+        }
+    }
+
+    /// Return elapsed microseconds, saturating at [`i64::MAX`].
+    pub fn elapsed(self) -> i64 {
+        let since_origin = (self.ticks)().saturating_sub(self.origin);
+        i64::try_from(self.offset.saturating_add(since_origin)).unwrap_or(i64::MAX)
+    }
+}
 
 /// Obtain the complete TS 102 221 FCP template for a physical DF or EF.
 pub trait FileControl {

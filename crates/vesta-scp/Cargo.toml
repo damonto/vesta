@@ -13,7 +13,6 @@ rsp-v3 = ["vesta-card/rsp-v3", "vesta-rsp/rsp-v3"]
 vesta-card.workspace = true
 vesta-profile.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
-vesta-platform.workspace = true
 vesta-rsp.workspace = true
 aes.workspace = true
 cbc.workspace = true

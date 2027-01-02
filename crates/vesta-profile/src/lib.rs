@@ -72,7 +72,13 @@ pub use toolkit_menu::{MenuEntry, MenuTitle, DEFAULT_MENU_TEXT_ATTRIBUTE};
 pub use tree::{
     is_environment_classes, AppletFiles, CreatedFile, Directory, ProfileFiles, WritableFiles,
 };
-pub use vesta_platform::{EntropySource, EntropyUnavailable};
+
+/// Fill the entire buffer with cryptographically secure random bytes or return an error.
+pub type EntropySource = fn(&mut [u8]) -> core::result::Result<(), EntropyUnavailable>;
+
+/// The entropy source failed. Discard the contents of the output buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EntropyUnavailable;
 
 /// Data operation requested through the GlobalPlatform SecureChannel interface.
 #[derive(Clone, Copy, PartialEq, Eq)]

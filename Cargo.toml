@@ -48,7 +48,6 @@ vesta-card = { path = "crates/vesta-card", default-features = false }
 vesta-host = { path = "crates/vesta-host", default-features = false }
 vesta-ccid = { path = "crates/vesta-ccid" }
 vesta-profile = { path = "crates/vesta-profile" }
-vesta-platform = { path = "crates/vesta-platform" }
 vesta-rsp = { path = "crates/vesta-rsp", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 oxilangtag = { version = "0.1.6", default-features = false }
