@@ -89,6 +89,7 @@ pub(super) struct Transport {
     endpoint: Endpoint,
     input: Vec<u8>,
     partial_deadline: Option<Instant>,
+    service: u8,
     cid: Option<u8>,
 }
 
@@ -98,13 +99,18 @@ impl Transport {
         Self::open_at(device, &address, mode)
     }
 
+    pub(super) fn proxy(device: &str, service: u8) -> io::Result<Self> {
+        let address = SocketAddrUnix::new_abstract_name(b"qmi-proxy")?;
+        Self::initialize(Endpoint::proxy(&address)?, device, service)
+    }
+
     pub(super) fn open_at(
         device: &str,
         address: &SocketAddrUnix,
         mode: TransportMode,
     ) -> io::Result<Self> {
         if mode == TransportMode::Direct {
-            return Self::initialize(Endpoint::direct(device)?, device);
+            return Self::initialize(Endpoint::direct(device)?, device, REMOTE);
         }
         let endpoint = match Endpoint::proxy(address) {
             Ok(endpoint) => endpoint,
@@ -129,7 +135,7 @@ impl Transport {
                 ))
             }
         };
-        Self::initialize(endpoint, device)
+        Self::initialize(endpoint, device, REMOTE)
     }
 
     pub(super) fn mode(&self) -> TransportMode {
@@ -141,15 +147,25 @@ impl Transport {
 
     #[cfg(test)]
     pub(super) fn attach(socket: UnixStream, device: &str) -> io::Result<Self> {
-        socket.set_nonblocking(true)?;
-        Self::initialize(Endpoint::Proxy(socket), device)
+        Self::attach_service(socket, device, REMOTE)
     }
 
-    fn initialize(endpoint: Endpoint, device: &str) -> io::Result<Self> {
+    #[cfg(test)]
+    pub(super) fn attach_service(
+        socket: UnixStream,
+        device: &str,
+        service: u8,
+    ) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        Self::initialize(Endpoint::Proxy(socket), device, service)
+    }
+
+    fn initialize(endpoint: Endpoint, device: &str, service: u8) -> io::Result<Self> {
         let mut transport = Self {
             endpoint,
             input: Vec::new(),
             partial_deadline: None,
+            service,
             cid: None,
         };
         match transport.endpoint {
@@ -165,10 +181,15 @@ impl Transport {
                 transport.control(1, CTL_SYNC, &[])?;
             }
         }
-        let reply = transport.control(2, CTL_GET_CLIENT_ID, &[1, 1, 0, REMOTE])?;
-        let &[REMOTE, cid @ 1..=254] = wire::field(&reply, 1)? else {
-            return Err(invalid("modem did not allocate a UIM Remote client"));
+        let reply = transport.control(2, CTL_GET_CLIENT_ID, &[1, 1, 0, service])?;
+        let &[allocated, cid @ 1..=254] = wire::field(&reply, 1)? else {
+            return Err(invalid("modem did not allocate a QMI client"));
         };
+        if allocated != service {
+            return Err(invalid(
+                "modem allocated a client for the wrong QMI service",
+            ));
+        }
         transport.cid = Some(cid);
         Ok(transport)
     }
@@ -184,6 +205,7 @@ impl Transport {
                 && frame.message == message
             {
                 wire::check_result(&frame.body)
+                    .map_err(io::Error::from)
                     .map_err(|e| io::Error::other(format!("QMI CTL {message:#06x}: {e}")))?;
                 return Ok(frame.body);
             }
@@ -267,20 +289,46 @@ impl Transport {
     }
 
     pub(super) fn send(&mut self, txn: u16, message: u16, body: &[u8]) -> io::Result<()> {
-        self.write_frame(REMOTE, self.client_id()?, txn, message, body)
+        self.write_frame(self.service, self.client_id()?, txn, message, body)
+    }
+
+    /// Synchronous service request for clients that do not consume indications.
+    pub(super) fn request(
+        &mut self,
+        last: &mut u16,
+        message: u16,
+        body: &[u8],
+    ) -> Result<Vec<u8>, wire::ReplyError> {
+        let txn = next_transaction(last);
+        self.send(txn, message, body)?;
+        let deadline = Instant::now() + super::REQUEST_TIMEOUT;
+        while let Some(frame) = self.receive(deadline)? {
+            if frame.flags == 2 && frame.transaction == txn && frame.message == message {
+                wire::check_result(&frame.body)?;
+                return Ok(frame.body);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "QMI service {:#04x} request {message:#06x} timed out",
+                self.service
+            ),
+        )
+        .into())
     }
 
     pub(super) fn receive(&mut self, deadline: Instant) -> io::Result<Option<Frame>> {
         let cid = self.client_id()?;
         while let Some(frame) = self.read_frame(deadline)? {
-            if frame.service == REMOTE
+            if frame.service == self.service
                 && (frame.cid == cid || (frame.cid == 255 && frame.flags == 4))
             {
                 return Ok(Some(frame));
             }
             if frame.service == 0 && frame.flags == 2 {
                 let revoked = matches!(frame.message, CTL_REVOKE_CLIENT_ID | CTL_INVALID_CLIENT_ID)
-                    && wire::field(&frame.body, 1)? == [REMOTE, cid];
+                    && wire::field(&frame.body, 1)? == [self.service, cid];
                 if revoked {
                     self.cid = None;
                     return Err(client_invalidated());
@@ -289,6 +337,13 @@ impl Transport {
         }
         Ok(None)
     }
+}
+
+// A shared proxy can retain outstanding transactions after releasing a CID.
+// Keep the sequence across connections and reserve zero for indications.
+pub(super) fn next_transaction(last: &mut u16) -> u16 {
+    *last = last.wrapping_add(1).max(1);
+    *last
 }
 
 fn client_invalidated() -> io::Error {
@@ -301,7 +356,13 @@ fn client_invalidated() -> io::Error {
 impl Drop for Transport {
     fn drop(&mut self) {
         if let Some(cid) = self.cid.take() {
-            let _ = self.write_frame(0, 0, 3, CTL_RELEASE_CLIENT_ID, &[1, 2, 0, REMOTE, cid]);
+            let _ = self.write_frame(
+                0,
+                0,
+                3,
+                CTL_RELEASE_CLIENT_ID,
+                &[1, 2, 0, self.service, cid],
+            );
         }
     }
 }
@@ -342,6 +403,7 @@ mod tests {
             endpoint: Endpoint::Proxy(socket),
             input: Vec::new(),
             partial_deadline: None,
+            service: REMOTE,
             cid: Some(7),
         };
         assert!(transport.receive(Instant::now()).unwrap().is_none());
@@ -370,6 +432,7 @@ mod tests {
             endpoint: Endpoint::Proxy(socket),
             input: Vec::new(),
             partial_deadline: None,
+            service: REMOTE,
             cid: Some(7),
         };
         // Ordinary CTL SYNC is broadcast to live clients and keeps their CIDs.

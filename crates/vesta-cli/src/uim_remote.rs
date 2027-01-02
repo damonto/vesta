@@ -3,6 +3,7 @@
 mod direct_tests;
 mod endpoint;
 mod local;
+mod recovery;
 mod session;
 mod transport;
 mod wire;
@@ -12,8 +13,8 @@ use session::{Request, Session};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use transport::Transport;
 pub use transport::TransportMode;
+use transport::{next_transaction, Transport};
 #[cfg(test)]
 use vesta_ccid::ReaderCard;
 use vesta_host::cli_support::ReaderBackend;
@@ -48,32 +49,31 @@ pub(crate) fn serve(
     // Once an offer is accepted, a proxy outage must never trigger a direct CTL_SYNC.
     let mut accepted_mode = None;
     let mut delay = 1;
-    // A shared proxy can retain outstanding transactions after releasing a CID.
+    let mut recovery = recovery::Recovery::default();
     let mut transaction = 0u16;
     while !stop.load(Ordering::Relaxed) {
         if server.as_ref().is_some_and(|s| !s.same_device()) {
             return Err("Remote UIM device changed, refusing to reattach".into());
         }
         let next_mode = accepted_mode.unwrap_or(requested_mode);
-        let attempt = Instant::now();
-        let local_enabled = server.is_some();
+        let started = Instant::now();
+        let mut attempt = Attempt::new(device, slot);
         let mut result = Transport::open(device, next_mode).and_then(|mut transport| {
-            let mode = transport.mode();
-            run(
+            let result = run(
                 &mut transport,
                 &mut card,
-                slot,
                 server.as_mut(),
                 stop,
                 &mut transaction,
-                || {
-                    eprintln!("Remote UIM available on {device}, slot {slot} ({mode})");
-                    accepted_mode = Some(mode);
-                    if !local_enabled {
-                        delay = 1;
-                    }
-                },
-            )
+                &mut attempt,
+            );
+            if attempt.accepted() {
+                accepted_mode = Some(transport.mode());
+                if server.is_none() {
+                    delay = 1;
+                }
+            }
+            result
         });
         if let Some(server) = server.as_mut() {
             server.invalidate()?;
@@ -84,6 +84,9 @@ pub(crate) fn serve(
         if card.failed() {
             return Err("Remote UIM card storage failure".into());
         }
+        if let (Some(TransportMode::Proxy), Some(server)) = (accepted_mode, &server) {
+            recovery.observe(attempt.progress, device, server, stop)?;
+        }
         if let Err(e) = result {
             if stop.load(Ordering::Relaxed) {
                 return Err(format!("Remote UIM shutdown on {device}: {e}").into());
@@ -93,7 +96,7 @@ pub(crate) fn serve(
             }
             // A modem can repeatedly accept an offer without activating the
             // card. Keep backing off across those short-lived offers.
-            if attempt.elapsed() >= Duration::from_secs(60) {
+            if started.elapsed() >= Duration::from_secs(60) {
                 delay = 1;
             }
             eprintln!("Remote UIM on {device}: {e}. Reconnecting in {delay}s");
@@ -125,19 +128,65 @@ impl Pending {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Progress {
+    Connecting,
+    OfferDenied,
+    Accepted,
+    Activated,
+}
+
+struct Attempt<'a> {
+    device: &'a str,
+    slot: u32,
+    progress: Progress,
+}
+
+impl<'a> Attempt<'a> {
+    fn new(device: &'a str, slot: u32) -> Self {
+        Self {
+            device,
+            slot,
+            progress: Progress::Connecting,
+        }
+    }
+
+    fn accepted(&self) -> bool {
+        matches!(self.progress, Progress::Accepted | Progress::Activated)
+    }
+
+    fn check_reply(&mut self, sent: &Pending, body: &[u8]) -> io::Result<()> {
+        wire::check_result(body).map_err(|error| {
+            if self.progress == Progress::Connecting
+                && sent.message == wire::EVENT
+                && matches!(error, wire::ReplyError::Rejected(wire::ACCESS_DENIED))
+            {
+                self.progress = Progress::OfferDenied;
+            }
+            let error = io::Error::from(error);
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Remote UIM {:#06x} (transaction {}, {:?}): {error}",
+                    sent.message, sent.transaction, self.progress
+                ),
+            )
+        })
+    }
+}
+
 fn run(
     transport: &mut Transport,
     card: &mut impl ReaderBackend,
-    slot: u32,
     mut server: Option<&mut local::Server>,
     stop: &AtomicBool,
     transaction: &mut u16,
-    mut available: impl FnMut(),
+    attempt: &mut Attempt<'_>,
 ) -> io::Result<Option<local::Change>> {
+    let slot = attempt.slot;
     let mut session = Session::new(card, slot);
     session.local = server.is_some();
     let mut pending: Option<Pending> = None;
-    let mut offered = false;
     let mut request = Some(Request {
         message: wire::EVENT,
         body: wire::event(slot, Event::Available)?,
@@ -157,14 +206,14 @@ fn run(
                 request = session.next()?;
             }
             if let Some(req) = request.take() {
-                *transaction = transaction.wrapping_add(1).max(1);
-                transport.send(*transaction, req.message, &req.body)?;
+                let transaction = next_transaction(transaction);
+                transport.send(transaction, req.message, &req.body)?;
                 log::debug!(
                     "Remote UIM slot={slot} request={:#06x} transaction={transaction}",
                     req.message
                 );
                 pending = Some(Pending {
-                    transaction: *transaction,
+                    transaction,
                     message: req.message,
                     sent_at: Instant::now(),
                 });
@@ -182,14 +231,13 @@ fn run(
             ));
         }
         let deadline = request_deadline.map_or(now + POLL, |deadline| deadline.min(now + POLL));
-        if let Some(server) = server.as_deref_mut().filter(|_| offered) {
+        if let Some(server) = server.as_deref_mut().filter(|_| attempt.accepted()) {
             let busy = pending.is_some() || session.busy();
             match server.poll(transport, session.reader(), deadline, busy)? {
                 // Waiting for the first TPDU also blocks local APDUs. Only an
                 // in-flight QMI request should defer activation recovery.
                 local::Action::Continue if pending.is_none() && server.stalled(Instant::now()) => {
-                    *transaction = transaction.wrapping_add(1).max(1);
-                    withdraw(transport, slot, *transaction, false)?;
+                    withdraw(transport, slot, next_transaction(transaction), false)?;
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "card activation stalled after offer or power loss",
@@ -202,8 +250,9 @@ fn run(
                         server.finish(change, Err(local::Status::Busy));
                         continue;
                     }
-                    *transaction = transaction.wrapping_add(1).max(1);
-                    if let Err(error) = withdraw(transport, slot, *transaction, true) {
+                    if let Err(error) =
+                        withdraw(transport, slot, next_transaction(transaction), true)
+                    {
                         server.finish(change, Err(local::Status::Busy));
                         return Err(error);
                     }
@@ -222,7 +271,7 @@ fn run(
                 else {
                     continue;
                 };
-                if let Err(error) = wire::check_result(&frame.body) {
+                if let Err(error) = attempt.check_reply(sent, &frame.body) {
                     break Err(error);
                 }
                 log::debug!(
@@ -232,12 +281,16 @@ fn run(
                     sent.sent_at.elapsed().as_micros()
                 );
                 pending = None;
-                if !offered {
+                if !attempt.accepted() {
                     if let Some(server) = server.as_deref_mut() {
                         server.offered();
                     }
-                    available();
-                    offered = true;
+                    attempt.progress = Progress::Accepted;
+                    eprintln!(
+                        "Remote UIM available on {}, slot {slot} ({})",
+                        attempt.device,
+                        transport.mode()
+                    );
                 }
                 if frame.message == wire::APDU
                     && session.acknowledged()
@@ -246,6 +299,7 @@ fn run(
                     if let Some(server) = server.as_deref_mut() {
                         server.confirmed();
                     }
+                    attempt.progress = Progress::Activated;
                 }
             }
             4 => {
@@ -260,7 +314,7 @@ fn run(
                     continue;
                 }
                 // CONNECT may arrive before the modem acknowledges the initial offer.
-                if let Some(sent) = pending.take_if(|_| offered) {
+                if let Some(sent) = pending.take_if(|_| attempt.accepted()) {
                     log::debug!(
                         "Remote UIM slot={slot} indication superseded transaction={}",
                         sent.transaction
@@ -290,9 +344,13 @@ fn run(
         }
     };
     if stop.load(Ordering::Relaxed) || session.reader().failed() {
-        *transaction = transaction.wrapping_add(1).max(1);
         return drain_result
-            .and(withdraw(transport, slot, *transaction, false))
+            .and(withdraw(
+                transport,
+                slot,
+                next_transaction(transaction),
+                false,
+            ))
             .map(|_| None);
     }
     drain_result.map(|_| None)
@@ -326,7 +384,7 @@ fn withdraw(
             return Err(io::Error::other("modem activity during withdrawal"));
         }
         if frame.flags == 2 && frame.transaction == withdraw && frame.message == wire::EVENT {
-            return wire::check_result(&frame.body);
+            return wire::check_result(&frame.body).map_err(Into::into);
         }
     }
     Err(io::Error::new(

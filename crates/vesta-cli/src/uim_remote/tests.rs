@@ -1,5 +1,6 @@
 //! Drive the native QMUX stream as a proxy/modem peer, using a real redb card.
 mod provisioning;
+mod recovery;
 use super::*;
 use crate::reader_tests::{factory, open_reader};
 use std::io::{Read, Write};
@@ -15,7 +16,7 @@ struct Peer {
 const OK: &[u8] = &[2, 4, 0, 0, 0, 0, 0];
 
 impl Peer {
-    fn open(socket: UnixStream) -> (Self, Vec<u8>) {
+    fn allocate(socket: UnixStream, service: u8) -> Self {
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -26,8 +27,13 @@ impl Peer {
         peer.reply(&open, OK);
         let allocate = peer.request();
         assert_eq!(&allocate[8..10], &[0x22, 0]);
-        assert_eq!(wire::field(&allocate[12..], 1).unwrap(), [0x32]);
-        peer.reply(&allocate, &[OK, &[1, 2, 0, 0x32, 7]].concat());
+        assert_eq!(wire::field(&allocate[12..], 1).unwrap(), [service]);
+        peer.reply(&allocate, &[OK, &[1, 2, 0, service, 7]].concat());
+        peer
+    }
+
+    fn open(socket: UnixStream) -> (Self, Vec<u8>) {
+        let mut peer = Self::allocate(socket, 0x32);
         let offer = peer.request();
         assert_eq!(
             wire::field(&offer[13..], 1).unwrap(),
@@ -174,7 +180,7 @@ fn check_inventory(package: Option<&std::path::Path>) {
     let mut host = open_reader(&path);
     let (client, modem) = UnixStream::pair().unwrap();
     let stopped = AtomicBool::new(false);
-    let mut advertised = false;
+    let mut attempt = Attempt::new("/dev/test", 1);
     std::thread::scope(|scope| {
         scope.spawn(|| {
             let (mut peer, offer) = Peer::open(modem);
@@ -216,12 +222,17 @@ fn check_inventory(package: Option<&std::path::Path>) {
             peer.withdraw();
         });
         let mut transport = Transport::attach(client, "/dev/test").unwrap();
-        run(&mut transport, &mut host, 1, None, &stopped, &mut 0, || {
-            advertised = true
-        })
+        run(
+            &mut transport,
+            &mut host,
+            None,
+            &stopped,
+            &mut 0,
+            &mut attempt,
+        )
         .unwrap();
     });
-    assert!(advertised);
+    assert_eq!(attempt.progress, Progress::Activated);
 }
 
 #[derive(Default)]
@@ -284,11 +295,10 @@ fn power_up_without_a_first_command_still_times_out() {
         let err = run(
             &mut transport,
             &mut card,
-            1,
             Some(&mut server),
             &AtomicBool::new(false),
             &mut 0,
-            || {},
+            &mut Attempt::new("/dev/test", 1),
         )
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
@@ -320,11 +330,10 @@ fn storage_failure_withdraws_before_the_next_queued_apdu() {
         let err = run(
             &mut transport,
             &mut card,
-            1,
             None,
             &AtomicBool::new(false),
             &mut 0,
-            || {},
+            &mut Attempt::new("/dev/test", 1),
         )
         .unwrap_err();
         assert_eq!(err.to_string(), "card storage failure");
@@ -374,7 +383,15 @@ fn shutdown_delivers_the_response_acknowledged_after_stop() {
             peer.withdraw();
         });
         let mut transport = Transport::attach(client, "/dev/test").unwrap();
-        run(&mut transport, &mut card, 1, None, &stopped, &mut 0, || {}).unwrap();
+        run(
+            &mut transport,
+            &mut card,
+            None,
+            &stopped,
+            &mut 0,
+            &mut Attempt::new("/dev/test", 1),
+        )
+        .unwrap();
     });
     assert_eq!(card.calls, ["transmit", "delivered", "power off"]);
 }
@@ -399,11 +416,10 @@ fn reconnect_drops_unacknowledged_and_queued_commands_and_ignores_stale_replies(
         let failure = run(
             &mut transport,
             &mut card,
-            1,
             None,
             &stopped,
             &mut transaction,
-            || {},
+            &mut Attempt::new("/dev/test", 1),
         )
         .unwrap_err();
         assert_eq!(failure.kind(), io::ErrorKind::UnexpectedEof);
@@ -432,11 +448,10 @@ fn reconnect_drops_unacknowledged_and_queued_commands_and_ignores_stale_replies(
         run(
             &mut transport,
             &mut card,
-            1,
             None,
             &stopped,
             &mut transaction,
-            || {},
+            &mut Attempt::new("/dev/test", 1),
         )
         .unwrap();
     });
@@ -637,11 +652,10 @@ fn local_handoff(handoff: Handoff) {
         let result = run(
             &mut transport,
             &mut card,
-            1,
             Some(&mut server),
             &AtomicBool::new(false),
             &mut 0,
-            || {},
+            &mut Attempt::new("/dev/test", 1),
         );
         drop(transport);
         server.invalidate().unwrap();
@@ -685,4 +699,63 @@ fn multi_port_local_management_is_rejected_before_opening_the_modem() {
     )
     .unwrap_err();
     assert_eq!(err.to_string(), "local ES10 requires a single-port card");
+}
+
+#[test]
+fn only_access_denied_on_the_pending_offer_reports_offer_denied() {
+    const DENIED: &[u8] = &[2, 4, 0, 1, 0, 0x52, 0];
+
+    fn progress(reply: impl FnOnce(&mut Peer, &[u8]) + Send) -> Progress {
+        let (client, modem) = UnixStream::pair().unwrap();
+        let mut attempt = Attempt::new("/dev/test", 1);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let (mut peer, offer) = Peer::open(modem);
+                reply(&mut peer, &offer);
+                assert_eq!(&peer.request()[8..10], &[0x23, 0]); // Release CID.
+            });
+            let mut transport = Transport::attach(client, "/dev/test").unwrap();
+            run(
+                &mut transport,
+                &mut Card::default(),
+                None,
+                &AtomicBool::new(false),
+                &mut 0,
+                &mut attempt,
+            )
+            .unwrap_err();
+        });
+        attempt.progress
+    }
+
+    let denied = progress(|peer, offer| peer.reply(offer, DENIED));
+    assert_eq!(denied, Progress::OfferDenied);
+
+    let other = progress(|peer, offer| {
+        let mut stale = offer.to_vec();
+        stale[7] ^= 1;
+        peer.reply(&stale, DENIED);
+        let mut unrelated = offer.to_vec();
+        unrelated[9..11].copy_from_slice(&wire::APDU.to_le_bytes());
+        peer.reply(&unrelated, DENIED);
+        peer.reply(offer, &[2, 4, 0, 1, 0, 3, 0]);
+    });
+    assert_eq!(other, Progress::Connecting);
+
+    let reset = progress(|peer, offer| {
+        peer.reply(offer, OK);
+        peer.indicate(0x23, &[1, 4, 0, 1, 0, 0, 0]);
+        let reset = peer.request();
+        assert_eq!(&reset[9..11], &wire::EVENT.to_le_bytes());
+        peer.reply(&reset, DENIED);
+    });
+    assert_eq!(reset, Progress::Accepted);
+
+    let apdu = progress(|peer, offer| {
+        peer.accept_and_power_up(offer);
+        peer.command(&[0, 0x84, 0, 0, 8]);
+        let response = peer.response();
+        peer.reply(&response, DENIED);
+    });
+    assert_eq!(apdu, Progress::Accepted);
 }

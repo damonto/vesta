@@ -170,6 +170,29 @@ reconnects. With the Unix socket enabled, the reader allows 20 seconds for
 activation after an offer or interruption. If activation stalls, it withdraws
 the card and retries. An active card can remain idle indefinitely.
 
+A lost proxy connection can leave a modem rejecting new Remote UIM offers.
+With `--uim-remote-unix-socket` and a proxy connection, Vesta can request a
+**modem-wide reset** on any model that supports the required QMI operations.
+The running reader must have served an acknowledged APDU on this device and
+then received `AccessDenied` (`0x0052`) on three consecutive offers. An
+initial startup failure never triggers a reset.
+
+Vesta verifies the original control device node, queries WDS for a disconnected
+packet service and checks that DMS reports online. If either query fails or
+returns an unexpected value, Vesta continues the normal reconnect loop without
+changing the operating mode. Otherwise, it requests `offline` followed by
+`reset` through the proxy. An explicit rejection of `offline` ends the attempt.
+If a reply is lost or the reset fails, Vesta requests `online` only if the
+same device still reports offline. Another reset requires a new acknowledged
+APDU.
+
+The WDS check covers the queried connection. Other sessions may still be
+active. A reset interrupts all modem services and can change the QMI device
+path. After the modem accepts the reset, Vesta exits with status 1. Configure
+your supervisor to locate the modem again by a stable identifier such as its
+IMEI before restarting Vesta. If running manually, do the same before
+starting the reader again.
+
 On the tested QDC507, the modem kernel reported `MBN restart` during
 initialization of an enabled Profile. The USB device number can stay the
 same while the modem stops acknowledging responses. Vesta logs the missing

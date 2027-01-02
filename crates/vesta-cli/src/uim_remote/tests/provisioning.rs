@@ -371,11 +371,10 @@ fn discovery_cancel_disconnect_and_install_share_a_powered_modem() {
         let result = run(
             &mut transport,
             &mut card,
-            1,
             Some(&mut server),
             &stopped,
             &mut 0,
-            || {},
+            &mut Attempt::new("/dev/test", 1),
         );
         drop(transport);
         let receipts = task.join().unwrap();

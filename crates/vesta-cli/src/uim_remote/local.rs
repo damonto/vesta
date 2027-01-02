@@ -24,7 +24,7 @@ use vesta_host::{cli_support::ReaderBackend, Protocol};
 
 use Status::{Busy, Invalid, Stale};
 
-// EM12-G can acknowledge the offer and later leave a powered-down slot
+// A modem can acknowledge the offer and later leave a powered-down slot
 // uninitialized forever. Only a pending activation has a deadline. An
 // initialized SIM can remain idle indefinitely.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(20);
@@ -51,6 +51,7 @@ struct State {
     config: LocalManagement,
     device: String,
     rdev: u64,
+    filesystem: u64,
     inode: u64,
     slot: u8,
     token: [u8; 16],
@@ -112,6 +113,7 @@ impl Server {
             config,
             device: device.to_owned(),
             rdev: dev.rdev(),
+            filesystem: dev.dev(),
             inode: dev.ino(),
             slot: slot as u8,
             token: nonce()?,
@@ -171,8 +173,12 @@ impl Server {
     }
 
     pub fn same_device(&self) -> bool {
-        fs::metadata(&self.state.device)
-            .is_ok_and(|m| m.rdev() == self.state.rdev && m.ino() == self.state.inode)
+        fs::metadata(&self.state.device).is_ok_and(|m| {
+            m.file_type().is_char_device()
+                && m.dev() == self.state.filesystem
+                && m.ino() == self.state.inode
+                && m.rdev() == self.state.rdev
+        })
     }
 
     // Multiplex on the reader thread. A slow socket must never hold up a modem
@@ -508,6 +514,25 @@ mod tests {
         let replacement = listen(1).unwrap();
         assert!(replacement.path().exists());
         assert!(other.path().exists());
+    }
+
+    #[test]
+    fn a_retargeted_device_path_cannot_inherit_an_active_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = dir.path().join("modem");
+        std::os::unix::fs::symlink("/dev/null", &port).unwrap();
+        let server = Server::listen(
+            dir.path(),
+            port.to_str().unwrap(),
+            1,
+            LocalManagement::default(),
+        )
+        .unwrap();
+        assert!(server.same_device());
+        fs::remove_file(&port).unwrap();
+        assert!(!server.same_device());
+        std::os::unix::fs::symlink("/dev/zero", &port).unwrap();
+        assert!(!server.same_device());
     }
 
     #[test]

@@ -118,20 +118,45 @@ pub(super) fn parse_indication(id: u16, body: &[u8], slot: u32) -> io::Result<Op
     Ok(Some(indication))
 }
 
-/// Reject even a correctly correlated reply until its standard result TLV says success.
-pub(super) fn check_result(body: &[u8]) -> io::Result<()> {
+/// Only an explicit failure result establishes that the modem rejected a
+/// request. A malformed or missing reply leaves the outcome unknown.
+#[derive(Debug)]
+pub(super) enum ReplyError {
+    Rejected(u16),
+    Io(io::Error),
+}
+
+pub(super) const ACCESS_DENIED: u16 = 0x0052;
+
+impl From<io::Error> for ReplyError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<ReplyError> for io::Error {
+    fn from(error: ReplyError) -> Self {
+        match error {
+            ReplyError::Rejected(code) => {
+                io::Error::other(format!("QMI request rejected (error {code:#06x})"))
+            }
+            ReplyError::Io(error) => error,
+        }
+    }
+}
+
+pub(super) fn check_result(body: &[u8]) -> Result<(), ReplyError> {
     let fields = Fields::parse(body)?;
     let &[lo, hi, error_lo, error_hi] = fields.required(0x02)? else {
-        return Err(invalid("invalid QMI result length"));
+        return Err(invalid("invalid QMI result length").into());
     };
-    let result = u16::from_le_bytes([lo, hi]);
-    let error = u16::from_le_bytes([error_lo, error_hi]);
-    if result != 0 {
-        return Err(io::Error::other(format!(
-            "QMI request failed (result {result}, error {error:#06x})"
-        )));
+    match u16::from_le_bytes([lo, hi]) {
+        0 => Ok(()),
+        1 => Err(ReplyError::Rejected(u16::from_le_bytes([
+            error_lo, error_hi,
+        ]))),
+        _ => Err(invalid("invalid QMI result code").into()),
     }
-    Ok(())
 }
 
 fn put(out: &mut Vec<u8>, tag: u8, value: &[u8]) {
@@ -281,7 +306,14 @@ mod tests {
     fn acknowledges_only_a_well_formed_success() {
         let success = [2, 4, 0, 0, 0, 0, 0];
         assert!(check_result(&success).is_ok());
-        assert!(check_result(&[2, 4, 0, 1, 0, 3, 0]).is_err());
+        assert!(matches!(
+            check_result(&[2, 4, 0, 1, 0, 0x52, 0]),
+            Err(ReplyError::Rejected(ACCESS_DENIED))
+        ));
+        assert!(matches!(
+            check_result(&[2, 4, 0, 2, 0, 0x52, 0]),
+            Err(ReplyError::Io(_))
+        ));
         assert!(check_result(&success.repeat(2)).is_err());
         assert!(check_result(&[0x40, 1, 0, 0x01]).is_err());
     }
