@@ -1,21 +1,17 @@
 # Access rules on Linux
 
-Select the Access Rule Application Master (ARA-M) by AID `A00000015141434C00` on a logical channel. The rules a client reads depend on where the policy was installed.
+Select the Access Rule Application Master (ARA-M) by AID `A00000015141434C00` on a logical channel. The device's access control service reads these rules and decides whether to allow access.
 
-| Policy source | Ports that expose the rules |
+| Effective policy | Where it applies |
 | --- | --- |
-| Card-wide OMAPI override | Every port, including ports with no enabled Profile |
-| ARA-M installed in a Profile | The port on which that Profile is enabled, when no override is configured |
+| Card-wide OMAPI override | Every port, including those without an enabled profile. Takes precedence over all profile rules. |
+| Native or Java Card ARA-M in a profile | The port where that profile is enabled, when no override exists. Select ARA-M again after switching profiles. |
 
-A Profile can provide ARA-M through a native instance or a Java Card applet. Both use the same AID, so a Profile can have only one master. When an applet provides ARA-M, it handles the device APDUs and the host rejects an offline import of native Profile rules. A card-wide override takes precedence over either implementation.
-
-For the standard ARA-M package, class and instance identifiers, an `EA` parameter directs installation to the supplied Toolkit CAP. Without `EA`, the installer uses the native implementation. During Profile installation the native instance accepts `C9 01 FF` only immediately before a personalisation sequence with valid STORE DATA. [Instance validation](../../crates/vesta-profile/src/application/installation/link.rs)
-
-Select ARA-M again after switching Profiles. Disabling the selected Profile also ends the selection.
+Run the examples from the repository root with the [default RSP v2 build](../running.md#build-from-source). **Stop the process using the database before any import or removal.** Both import commands take a binary `FF40` object. Reimporting identical rules preserves the refresh tag.
 
 ## Configure a card-wide OMAPI policy
 
-Stop the host that owns the database before importing a binary FF40 object. This example creates an empty card and serves its rules over USB/IP.
+For a new database, create the card and import the [example policy](../../crates/vesta-testkit/fixtures/ara-omapi-policy.ber). For an existing database, skip `init`.
 
 ```sh
 target/debug/vesta init vesta.redb 89049032123451234512345678901235
@@ -23,31 +19,30 @@ target/debug/vesta ara-card-import vesta.redb crates/vesta-testkit/fixtures/ara-
 target/debug/vesta serve vesta.redb --listen-address 127.0.0.1:3240
 ```
 
-The [OMAPI example](../../crates/vesta-testkit/fixtures/ara-omapi-policy.ber) contains one rule. Its reference (E1) pairs the [Echo applet](java-card.md) AID `F0564553540101` (4F) with an illustrative 32-byte application signing certificate digest, `00 01 … 1F` (C1). Its access rule (E3) permits APDU access (D0 = 01). For an actual application, use the target applet's AID and the SHA-256 digest of the APK signing certificate. The device's access control enforcer reads the policy and checks access. The [carrier privilege example](../../crates/vesta-testkit/fixtures/ara-policy.ber) uses DB for Android carrier permissions. [Android OMAPI access rules](https://android.googlesource.com/platform/system/secure_element/+/refs/heads/android17-qpr2-release/omapi/README.md)
+The example allows APDU access to the [Echo applet](java-card.md#exercise-the-runtime) (`F0564553540101`) for an illustrative certificate digest (`00 01 … 1F`). For your application, use the target AID and the SHA-256 digest of the APK signing certificate. [Android OMAPI access rules](https://android.googlesource.com/platform/system/secure_element/+/refs/heads/android17-qpr2-release/omapi/README.md)
 
-Attach the exported reader using the [Linux USB/IP instructions](../reader.md). Run the following in another terminal. The checker negotiates SEAC 1.1, reads the FF40 object across multiple pages, compares it byte for byte with the file and checks that two DF20 refresh tags match.
+In another terminal, [attach the reader](../reader.md#attach-the-reader) and prepare the [private PC/SC driver](../reader.md#use-a-private-driver-match). Install `scriptor`, then run the checker.
 
 ```sh
 python3 crates/vesta-testkit/tools/check-ara.py crates/vesta-testkit/fixtures/ara-omapi-policy.ber --page-size 12
 ```
 
-Readers can also request a specific reference with FF50 and fetch subsequent pages with FF60. Card-wide rules are read-only over APDU. Reimporting identical rules preserves the refresh tag. Importing the three bytes `FF4000` publishes an empty card-wide policy on every port. To expose each port's Profile rules again, stop the host and run `vesta ara-card-import vesta.redb --remove`. [GlobalPlatform SE Access Control v1.1, chapter 4](https://globalplatform.org/wp-content/uploads/2014/10/GPD_SE_Access_Control_v1.1.pdf) · [OMAPI v3.3, chapter 8](https://globalplatform.org/wp-content/uploads/2016/11/GPD_Open_Mobile_API_Spec_v3.3_PublicRelease.pdf)
+Expect `ARA-M v1.1 verified via PC/SC`. The checker compares the complete paged policy with the file and verifies that two `DF20` reads return the same refresh tag.
 
-Rust hosts can pass a validated `CardAraPolicy` to `Card::set_card_ara`. Replacing an existing card-wide policy keeps ARA-M selected. A reader partway through FF40 or FF50 receives `6984` on its next FF60 after negotiating SEAC 1.1, or `6985` in legacy mode. It can restart the query on the same channel. Adding or removing the override changes the selected application, so the reader must select ARA-M again.
+An empty `FF 40 00` object keeps the override active with no rules. To expose profile policies again, stop Vesta and run `target/debug/vesta ara-card-import vesta.redb --remove`.
 
 ## Install and inspect Profile rules
 
-The controlled ARA order installs a native ARA-M instance. The recorded Linux test fetched a 41-byte FF40 object through PC/SC in 12-byte pages. Two DF20 reads returned the same refresh tag. Run the controlled checker at installation, then restart the host on the same card database, reattach the reader and run the reopen phase.
-
-```sh
-python3 crates/vesta-testkit/tools/check-controlled.py --lpac /path/to/lpac --order controlled-ara install --ca /path/to/CERT_S_SM_DP_TLS_NIST.pem
-python3 crates/vesta-testkit/tools/check-controlled.py --lpac /path/to/lpac --order controlled-ara reopen --euicc-go-reader /path/to/euicc-go-reader
-```
-
-To provision rules on an installed Profile, stop the host that owns the database and pass the target ICCID and binary FF40 object to the CLI.
+Each profile can have one ARA-M. A Java Card implementation handles its own APDUs and prevents offline import of native rules. For a native policy, supply the installed profile's ICCID and the rule file. The [sample policy](../../crates/vesta-testkit/fixtures/ara-policy.ber) uses `DB` for Android carrier permissions.
 
 ```sh
 target/debug/vesta ara-import vesta.redb 89000123456789012341 crates/vesta-testkit/fixtures/ara-policy.ber
 ```
 
-Importing identical rules preserves the refresh tag. Importing `FF4000` clears the rules and leaves the ARA-M instance selectable. Managed writes through CCID use an authenticated security domain session. Updating the rules invalidates old pagination state on another channel. In the recorded test, the stale page returned `6984` and a fresh selection after restart retrieved the committed rules. [ARA tests](../../crates/vesta-card/tests/ara.rs) · [Controlled-order runner](../../crates/vesta-testkit/tools/check-controlled.py)
+With the target profile enabled and no card-wide override, restart the reader and run the checker above with `ara-policy.ber` as the expected file. Importing `FF 40 00` clears the profile rules and leaves the native ARA-M selectable. Managed writes over CCID require an authenticated security domain session. Card-wide rules are read-only over APDU.
+
+## Read a policy across updates
+
+Use `FF40` for all rules or `FF50` for one reference. Read subsequent pages with `FF60`. If a Rust host replaces the override through [`Card::set_card_ara`](../../crates/vesta-card/src/ara.rs), a pending `FF60` returns `6984` under SEAC 1.1 or `6985` in legacy mode. Restart the query on the same channel. Adding or removing an override requires selecting ARA-M again.
+
+See [GlobalPlatform SE Access Control v1.1, chapter 4](https://globalplatform.org/wp-content/uploads/2014/10/GPD_SE_Access_Control_v1.1.pdf) and the [ARA tests](../../crates/vesta-card/tests/ara.rs).

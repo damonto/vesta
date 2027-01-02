@@ -1,10 +1,17 @@
-# Public SM-DP+ orders and TS.48 test Profiles
+# TS.48 test profiles
 
-The recorded sysmocom order used activation code `1$smdpp.test.rsp.sysmocom.de$TS48v2_SAIP2.1_NoBERTLV`. Use a fresh card and compare the server metadata, Profile directory and decoded EF.ICCID. [Public test service](https://test.rsp.sysmocom.de/) · [Linux procedure](../../design/interoperability.md)
+Check the ICCID against the source of the profile. Identically named packages can have different ICCIDs. After activation, compare the server metadata and profile directory with the decoded EF.ICCID.
 
-## Google comparison orders
+| Source | Matching ID | Expected ICCID |
+| --- | --- | --- |
+| [Local SM-DP+ walkthrough](../../download.md) | `VESTA` | `89000123456789012341` |
+| [sysmocom test service](https://test.rsp.sysmocom.de/) | `TS48v2_SAIP2.1_NoBERTLV` | `89000123456789012358` |
 
-These values identify the published online orders. The recorded Vesta attempt for SAIP2.1_NoBERTLV stopped during CI negotiation. The server rejected the proposed SGP.26 Variant O NIST CI before receiving a Matching ID. [Google test Profiles](https://source.android.com/docs/core/connect/esim-test-profiles)
+The sysmocom activation code is `1$smdpp.test.rsp.sysmocom.de$TS48v2_SAIP2.1_NoBERTLV`. Use a fresh card and [configure trust](../../configuration.md#download-identities) for that service.
+
+## Google test orders
+
+These are [published Google test orders](https://source.android.com/docs/core/connect/esim-test-profiles). Vesta has no verified download with these orders. During authentication for SAIP2.1_NoBERTLV, the server rejected the SGP.26 Variant O NIST CI before receiving a matching ID.
 
 | Profile | Online ICCID | Activation code |
 | --- | --- | --- |

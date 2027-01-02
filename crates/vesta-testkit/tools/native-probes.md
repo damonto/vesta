@@ -1,6 +1,6 @@
 # Verify a native reader on Windows or macOS
 
-Use [probe-native.py](probe-native.py) to record USB enumeration, PC/SC reader discovery and an ES10c GetEID on a target host. The recorded end-to-end runs used Linux. A native run requires a working virtual controller that exposes Vesta to the target OS. UDE/UdeCx on Windows and IOUSBHost on macOS are candidate backends awaiting validation. [Linux interoperability record](../../../docs/design/interoperability.md)
+Use [probe-native.py](probe-native.py) to record USB enumeration, PC/SC reader discovery and an ES10c GetEID on a target host. Start the [USB/IP exporter](../../../docs/running.md#start-or-reopen-the-card) and use a [USB/IP import client](../../../docs/reader.md#macos-and-windows) to attach and detach the reader between checks.
 
 ## Prepare the probe
 

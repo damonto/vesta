@@ -1,98 +1,68 @@
 # Java Card Classic runtime
 
-The Profile runtime links compact CAP packages and executes their applets. It targets Java Card Classic 3.0.5 and accepts compact 2.3 CAP components from the Java Card 3.1 format. Running the emulator with prebuilt fixtures requires no JDK.
-
-For a reader-level example, install the controlled `VESTA-JC` order through lpac, enable the Profile and select instance AID `F0564553540101` over PC/SC. Its Echo applet was built with Oracle Converter 3.1 targeting Classic 3.0.5. [Echo source](../../crates/vesta-testkit/fixtures/javacard/Echo.java) · [Linux procedure](interoperability.md)
+Vesta targets Java Card Classic 3.0.5 with `javacard.framework` 1.6. It also accepts compact CAP 2.3 components from the Java Card 3.1 format. The [prebuilt applets](../../crates/vesta-testkit/fixtures/javacard/) run without a JDK. Use the [opcode index](jcvm-3.0.5-opcodes.md) and [API inventory](jcvm-api-coverage.md) to check measured coverage. Formal Java Card TCK acceptance remains unverified.
 
 ## Load and execute an applet
 
-1. The installer validates CAP components, resolves package imports and checks class, method and field references against the available exports. Both stripped-CAP inference and the linker use the same decoder for instruction lengths, branch operands, switch tables and constant-pool references. [CAP components](../../crates/vesta-profile/src/cap/components.rs) · [Bytecode decoder](../../crates/vesta-profile/src/jcvm/bytecode.rs)
-2. During installation, the VM executes the applet's installer. Selection and APDU processing subsequently use the registered instance. The interpreter owns frames, exceptions and suspension. It dispatches Java Card, UICC and GlobalPlatform service calls to the native implementation. [Interpreter](../../crates/vesta-profile/src/jcvm/execute.rs) · [Native calls](../../crates/vesta-profile/src/jcvm/native.rs)
-3. Persistent VM state and committed GlobalPlatform operations survive a cold reopen. Restoration reconstructs the registered objects and aliases without invoking the installer again. Transient arrays follow their clear-on-reset or clear-on-deselect semantics. [Profile recovery](../../crates/vesta-profile/src/recovery.rs)
+1. The [CAP linker](../../crates/vesta-profile/src/cap/link.rs) validates the components, resolves imports and checks class, method and field references against available exports.
+2. The [installer](../../crates/vesta-profile/src/application/installation/installer.rs) runs `Applet.install` with the new applet selected. The instance becomes active for `JCSystem.isAppletActive` after `register()`. The install buffer holds three length-prefixed fields, up to 127 bytes in total, and is cleared on exit.
+3. The [interpreter](../../crates/vesta-profile/src/jcvm/execute.rs) handles selection, APDUs and exceptions. It delegates Java Card, UICC and GlobalPlatform services to [native implementations](../../crates/vesta-profile/src/jcvm/native.rs).
+4. On reopening, [recovery](../../crates/vesta-profile/src/recovery.rs) restores committed GlobalPlatform changes, registered objects and shared references from saved state. It skips the installer to preserve secrets and objects created during installation.
 
-During `Applet.install()`, the new applet is the currently selected applet. Calls to `UICCPlatform.getTheVolatileByteArray()` before and after `register()` return the same command array. A shareable method in the same package can access it. Calling a method in another package does not grant that package access. The VM prevents applets from retaining a global array reference in a field or another array. [Java Card RE §§6.2.2 and 11.2](https://docs.oracle.com/cd/E59935_01/JCCRE.pdf#page=91) · [ETSI TS 102 241 Annex A, UICCPlatform](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.05.01_60/ts_102241v170501p0.zip) · [Context tests](../../crates/vesta-profile/tests/static_fields.rs)
-
-The installer passes three length-prefixed fields in a buffer of at most 127 bytes and clears that buffer on exit. The new instance becomes active for `JCSystem.isAppletActive` only after registration. Standalone profile interpretation shares one volatile command array across installers unless the caller supplies one. Its contents have no guarantee across APDUs.
-
-[Uninstall callbacks](https://docs.oracle.com/cd/E59935_01/api/javacard/framework/AppletEvent.html#uninstall--) run with the target selected. When installation, uninstallation or deselection ends, or selection fails, the runtime clears the package's `CLEAR_ON_DESELECT` objects if no other channel still selects an instance in that package.
-
-A standalone UICC FileView can return the same file control parameters as terminal SELECT for transparent and record EFs. Directory PIN state, BER-TLV capacity and GSM file control information depend on the card. For offline installation with those services, pass `vesta_card::PersonalizationFileControl` in the session to `vesta_profile::interpret_with_session`. An explicit provider always decides the response. [Template comparison](../../crates/vesta-card/tests/applet_lifecycle.rs)
-
-An ordinary UICC FileView rooted at an ADF can select an EF linked to MF storage and read its file control parameters when both domains grant full access. The selection leaves the original scope in place for reading or updating the underlying contents. Administrative views use the original scope even for selection. [FileView checks](../../crates/vesta-profile/src/jcvm/file_view.rs)
-
-## Release 17 UICC API
-
-The [Release 17 applet](../../crates/vesta-testkit/fixtures/javacard/TerminalCapabilityApplet.java) uses the UICC API exports from [TS 102 241 v17.0.0 Annex B](../../crates/vesta-testkit/fixtures/standards/etsi-ts-102241-v17.0.0-annexes.zip). Compile it against the companion JAR, convert it for Java Card Classic 3.0.5 with package AID `F056455354` and applet AID `F05645535401`, then wrap the CAP with [package.py](../../crates/vesta-testkit/fixtures/javacard/package.py) and `--toolkit-priorities 01`.
-
-* [Staged installation](../../crates/vesta-host/src/rsp/bpp_failures.rs) passes the latest A9 value from the download port to the applet's installer. The [terminal capability tests](../../crates/vesta-card/tests/applet_lifecycle.rs) check the temporary read-only handler, private BER tags, port isolation and the exception before a command arrives. A T=0 test selects a TLV before sending the first response byte and reads its value after GET RESPONSE.
-* [Terminal application tests](../../crates/vesta-card/tests/terminal_applications.rs) check that a validated registry envelope reaches subscribers. [Resume tests](../../crates/vesta-host/src/restart_tests/suspension.rs) check that a successful resume discards queued capability changes and a failed resume delivers each original A9 in order. While awaiting resume, a port buffers up to 255 capability notifications for subscribers. A further command returns `6A84` without changing the saved value.
-* A polling subscriber can shorten the terminal's proposed interval. Longer requests are ignored. The [restart test](../../crates/vesta-host/src/restart_tests/toolkit.rs) checks that the negotiated interval and callback updates commit or roll back together.
-
-The [API inventory](jcvm-api-coverage.md) counts the UICC packages in SGP.22 Table 2. Vesta also implements `uicc.suspendresume` 1.0. The optional high-update array service and persistent-memory failure monitoring remain unsupported.
-
-### UICC suspension callbacks
-
-On a single interface with suspension enabled in EF.UMPC, the [card](../../crates/vesta-card/src/suspension.rs) asks every participating applet in the enabled Profile to evaluate the terminal's original time range. An exception, an unknown unit or a value below the minimum ends negotiation with `9864`. Otherwise the card passes the shortest permitted duration to each `suspendOperation` before saving the session. Only a successful restore triggers `resumeIndication`. Both notification phases continue after Java exceptions. [TS 102 241 §10.2](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.00.00_60/ts_102241v170000p.pdf#page=29) · [Cold restart and rollback tests](../../crates/vesta-host/src/restart_tests/suspension/applets.rs)
-
-Build [SuspensionApplet](../../crates/vesta-testkit/fixtures/javacard/SuspensionApplet.java) with the same Classic target and AIDs as the terminal capability applet. Use the corrected `suspendresume.exp` from [v17.5.1 Annex B](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.05.01_60/ts_102241v170501p0.zip) and pass `--additional-instance F0564553540102` to the packager. The v17.0.0 export differs by one AID byte. Table C.6 assigns `A0000000090005FFFFFFFF8917000000` to this package. The older export's `…8914000000` belongs to `uicc.scws` under [TS 102 588 Table C.1](https://www.etsi.org/deliver/etsi_ts/102500_102599/102588/17.00.00_60/ts_102588v170000p.pdf#page=12).
-
-## Toolkit subscriptions
-
-An explicit Toolkit Application Reference (TAR) list takes precedence. When the list is empty, Vesta reads bytes 13 through 15 of the Toolkit instance AID, leaving byte 16 for provider data. A shorter AID or a reserved value (zero or `Bxxxxx`) supplies no implicit TAR. The installer checks for conflicts with other applets, RAM and RFM before registering the instance. Recovery uses the same rule. [ETSI TS 102 226 §8.2.1.3.2.7](https://www.etsi.org/deliver/etsi_ts/102200_102299/102226/17.02.00_60/ts_102226v170200p.pdf#page=30) · [SIMalliance Stepping Stones R7, Annex A](https://trustedconnectivityalliance.org/wp-content/uploads/2020/01/SteppingStones_R7_v100.pdf#page=167)
-
-The File List overload of `ToolkitRegistry.registerFileEvent` stores paths using the MF and ADF identifiers in [ETSI TS 102 223 §8.18](https://www.etsi.org/deliver/etsi_ts/102200_102299/102223/18.00.00_60/ts_102223v180000p.pdf#page=164). Vesta also accepts the MF alone for updates to its immediate children. A subscription can cover an optional file that is absent from the Profile. The VM checks the nearest existing directory and rejects missing components with identifiers reserved by CREATE FILE. Registering a path neither creates the file nor grants access to it. The FileView overload requires a selection. Both reject terminated targets and enforce application boundaries. [File update tests](../../crates/vesta-card/tests/applet_lifecycle.rs)
-
-## Link libraries and applet callbacks
-
-SGP.22 v3.1 §2.4.11.1 Table 2 specifies Classic 3.0.5 and version 1.6 of `javacard.framework`. A library method executes in the calling applet's context. Its bytecode and exception handlers still refer to the Class and Import components of the library that defines the method. [GSMA package requirements](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.pdf) · [Java Card VM specification](https://docs.oracle.com/cd/E59935_01/JCVMS.pdf)
-
-| Contract | Regression coverage |
-| --- | --- |
-| Static, special and virtual invocation, VM §§7.5.55–57 | Calling `Applet.install` throws a catchable ISOException with reason `6A81`. A virtual call to `getShareableInterfaceObject` uses the receiver's override. A super call reaches the immediate superclass implementation. The framework default returns null. The tests also check a non-null result, an uncaught exception and a null receiver. [Applet API](https://docs.oracle.com/cd/E59935_01/api/javacard/framework/Applet.html) · [Test applet](../../crates/vesta-profile/tests/fixtures/AppletCalls.java) |
-| Constant pool and method descriptors, VM §§6.8 and 6.14 | The client and two libraries use different import tables. The tests pass an APDU through both libraries, check a framework reference array, call a peer applet's getter, and verify commit and abort on the client's byte array. A library load with an incompatible method kind or descriptor is rejected. [Library and client sources](../../crates/vesta-profile/tests/fixtures/framework-library/) |
-| Exceptions, exports and object creation, VM §§3.8, 6.13 and 7.5.70 | A library constructs and catches its package-visible exception subclass. The client keeps the instance through its public base type and also keeps a covariant array of those instances. Virtual calls read the constructor value before and after restoring the Profile. [Installation, APDU and restore tests](../../crates/vesta-profile/tests/static_fields.rs) |
-
-Oracle Converter 3.0.5 produced the four CAPs using the framework 1.6 export file. Oracle's off-card verifier accepted each CAP against its dependencies. The tests install these CAPs as SAIP Application elements. [Fixture packager](../../crates/vesta-testkit/fixtures/javacard/package.py)
-
-Run the four APDU and restore cases with `cargo test --locked -p vesta-profile --test static_fields -- applet_base_methods library_frames_use library_transactions_and_private library_shareable_lookup`.
-
-## GlobalPlatform secure channels
-
-An installed applet can call `SecureChannel.processSecurity` to submit an OCE certificate chain and start an SCP11a or SCP11c session with its associated Security Domain. Each logical channel has its own session and GET DATA continuation. When a certificate store exceeds 256 bytes, the applet catches `61xx`, sends 256 bytes from the APDU buffer, and rethrows the status. GET RESPONSE retrieves subsequent pages. The regression installs a CAP and checks the bytes returned across three APDUs. [Amendment F §4.7](https://globalplatform.org/specs-library/secure-channel-protocol-11-amendment-f/) · [Applet source](../../crates/vesta-testkit/fixtures/javacard/AppletChannel.java) · [Card regression](../../crates/vesta-card/src/security_domain/registry_tests.rs)
-
-## GlobalPlatform Global Services
-
-The Linux simulator sets applet privileges and the `CB` service list at installation. Later `INSTALL [for registry update]` commands requesting changes to either field return `6A80`. GP Card v2.3 §6.6.2 leaves post-install privilege changes to the card configuration.
-
-Within a Profile, an applet with the Global Service privilege (privilege 15) can register a unique two-byte service name or a whole service family. An optional CB install parameter lists the service names and families it may register. A client can call `GPSystem.getService(null, name)` for a unique registration or use a provider AID to look up a declared service. The VM calls the provider's shareable getter with the caller AID and parameter `80` and checks that the object implements `GlobalService`. Registrations follow applet transaction rollback and survive database reopening. [GlobalPlatform §§8.1.1–8.1.3](https://globalplatform.org/wp-content/uploads/2018/03/GPC_Specification_v2.3.pdf) · [Provider and cross-package client test](../../crates/vesta-profile/tests/gp_registry.rs)
-
-## Resume a SHA-2 digest
-
-`MessageDigest.getInitializedMessageDigestInstance(algorithm, false)` and `InitializedMessageDigest.OneShot.open(algorithm)` support SHA-224, SHA-256, SHA-384 and SHA-512. Shared access and other initialized algorithms raise `CryptoException.NO_SUCH_ALGORITHM`. Supply all eight intermediate words and a positive block-aligned byte count to `setInitialDigest`, both in big-endian order. A regular instance accepts multiple `update` calls across APDUs. A OneShot instance takes the remaining input in `doFinal`.
-
-After `doFinal`, explicit reset or a cold reopen, a regular instance starts with an empty message. Persistent references retain their type and aliases. Suspension requires a quiescent digest. Run `cargo test --locked -p vesta-profile --test ts48 initialized_sha` to exercise the [test applet](../../crates/vesta-profile/tests/fixtures/InitializedDigest.java) and its [compiled Profile element](../../crates/vesta-profile/tests/fixtures/initialized-digest.der).
+`CLEAR_ON_RESET` arrays follow the card reset cycle. The runtime clears a package's `CLEAR_ON_DESELECT` objects when installation, uninstallation or deselection ends, or selection fails, provided no other channel still selects an instance from that package.
 
 ## CAP loading and runtime error handling
 
-| Contract | Applet or loader behavior |
+A compact CAP may omit its Descriptor component. The [linker](../../crates/vesta-profile/src/cap/stripped_interfaces.rs) must still resolve the target and argument types for each callable method. It returns `Unsupported` for ambiguous signatures. For stripped local Shareable interfaces, the recoverable exported signatures currently use `int` arguments and `int` or `void` results. See the [CAP tests](../../crates/vesta-profile/src/cap/tests.rs) and [bytecode verifier](../../crates/vesta-profile/src/jcvm/verify.rs).
+
+| Failure | Effect on the applet |
 | --- | --- |
-| CAP components, VM §§6.5, 6.9 and 6.15 | A library containing only remote interfaces can supply a Class signature pool. Its exported interface offset includes the pool. An omitted Debug component with directory size zero loads successfully. An explicitly empty Debug component fails loading. [CAP tests](../../crates/vesta-profile/src/cap/tests.rs) |
-| Local interfaces without Descriptor, VM §6.9.2.4 | The [linker](../../crates/vesta-profile/src/cap/stripped_interfaces.rs) maps each interface method to the public virtual slot of the receiving class. Implementations must agree on argument and result types, and inherited methods must resolve to the same targets on each receiver. The linker scans reference copies once and reuses them as parameter and field types become known. The verifier checks each use of the inferred types, including those returned by SIM Toolkit handler factories. An inferred reference type alone cannot establish a cross-package method signature. |
-| Compact CAP without Descriptor, VM §§6.6, 6.8–6.10 and 6.13 | The installer resolves directly allocated applets and Object helpers from the relocation table. It derives argument and return categories from method bodies, tracks helper and byte-array references through fields, local variables and return values, and verifies the resulting calls. Package snapshots preserve shared helper objects and their primitive arrays. A local Shareable interface can export methods whose exact ABI is recoverable (currently int parameters and int or void returns). Callable methods with ambiguous signatures return `Unsupported`. For a method absent from the Applet entry points, virtual tables and constant pool targets, unused argument words reserve uninitialized locals. The verifier checks the entire body, rejects reads before assignment and still requires compatible argument types at every call. [CAP tests](../../crates/vesta-profile/src/cap/tests.rs) · [Verifier tests](../../crates/vesta-profile/src/jcvm/verify.rs) The counter fixture exercises a helper constructor, a static method, a virtual method and an independent client. [Counter source](../../crates/vesta-testkit/fixtures/javacard/CompactCounterApplet.java) · [APDU regression](../../crates/vesta-profile/tests/ts48.rs) · [Database reopen](../../crates/vesta-host/src/restart_tests/cap_linking.rs) |
-| Compact 2.1 field descriptors, VM §6.14.2 | The [linker](../../crates/vesta-profile/src/cap/descriptors.rs) accepts a layout that repeats the byte offset of each field word only when every instance field follows it and at least two differ from the standard class reference. Access checks use the declaring class. In this layout a non-exported static Object field can hold Object[] only when every constant pool use specifies Object[]. [Link tests](../../crates/vesta-profile/src/cap/tests.rs) |
-| GlobalPlatform callbacks without Descriptor | The loader binds `HTTPReportListener` to a single public virtual slot and verifies the short argument and void return. [Callback tests](../../crates/vesta-profile/tests/gp_registry.rs) |
-| Library FileView calls and native static fields | The library uses the caller's import slot for `uicc.access.FileView`. Static fields can retain the identity of a shared FileView, secret key or Cipher. The creating instance keeps the selection state and private bytes. A sibling can compare or forward a FileView reference but cannot operate on it. Restoration rejects missing or mismatched owners. [VM tests](../../crates/vesta-profile/src/jcvm/control_flow_tests.rs) · [Snapshot tests](../../crates/vesta-profile/src/application/tests.rs) |
-| Byte-array initializers in compact CAPs, VM §§7.5.13, 7.5.17 and 7.5.71 | After `newarray` and `dup`, each `bastore` consumes the duplicate, index and value. The loader tracks the surviving reference and infers `byte[]` only when all non-null writes have that type. The verifier still checks every array access and assignment. [Reference inference tests](../../crates/vesta-profile/src/cap/stripped_applets/references.rs) |
-| T=0 interruption, RE §9.4.1.3 and Classic APDU API | After a missing GET RESPONSE or command reissue, another `sendBytes` or `sendBytesLong` raises `APDUException.ILLEGAL_USE`. Input transfer, output setup and `setOutgoingAndSend` raise `APDUException.IO_ERROR`. [APDU API](https://docs.oracle.com/cd/E59935_01/api/javacard/framework/APDU.html) · [Method tests](../../crates/vesta-profile/src/jcvm/apdu_tests.rs) |
-| Common Service Format | In either T=0 error state, `BasicService.isProcessed` returns true. Reading the output length or status, marking the command processed, or reporting success or failure raises `ServiceException.CANNOT_ACCESS_OUT_COMMAND`. [Service implementation and tests](../../crates/vesta-profile/src/jcvm/basic_service.rs) |
-| AID output during a shareable call, RE §9.3 | A server method can call `AID.getBytes` and `AID.getPartialBytes` during the caller's transaction. If the commit buffer cannot cover the whole persistent destination range, the operation raises `TransactionException.BUFFER_FULL` and preserves the data and remaining capacity. [AID API](https://docs.oracle.com/cd/E59935_01/api/javacard/framework/AID.html) · [Shared-call regression](../../crates/vesta-profile/src/jcvm/shareable.rs) |
+| Interrupted T=0 output | After a missing GET RESPONSE or command reissue, further `sendBytes` or `sendBytesLong` calls raise `APDUException.ILLEGAL_USE`. Input transfer, output setup and `setOutgoingAndSend` raise `APDUException.IO_ERROR`. [APDU tests](../../crates/vesta-profile/src/jcvm/apdu_tests.rs) |
+| Common Service Format after a T=0 interruption | `BasicService.isProcessed` returns true. Accessing the outgoing command raises `ServiceException.CANNOT_ACCESS_OUT_COMMAND`. [Service implementation](../../crates/vesta-profile/src/jcvm/basic_service.rs) |
+| Insufficient commit space during a shareable AID copy | `AID.getBytes` and `getPartialBytes` raise `TransactionException.BUFFER_FULL` without modifying the destination or consuming capacity. [Shareable call tests](../../crates/vesta-profile/src/jcvm/shareable.rs) |
+
+## Link libraries and applet callbacks
+
+A library method runs in the calling applet's context while resolving bytecode and exception handlers through its own Class and Import components. A virtual call to `getShareableInterfaceObject` uses the receiver's override. A super call reaches the immediate superclass. Calling `Applet.install` from applet bytecode raises `ISOException` with reason `6A81`. See the [library and callback tests](../../crates/vesta-profile/tests/static_fields.rs).
+
+## Release 17 UICC API
+
+The [UICC API inventory](jcvm-api-coverage.md) covers the packages in SGP.22 Table 2. Vesta also implements `uicc.suspendresume` 1.0. High-update arrays and persistent-memory failure monitoring remain unsupported.
+
+- `UICCPlatform.getTheVolatileByteArray()` returns the same command array before and after registration. Applets cannot retain a global array in a field or another array. Treat the contents as undefined across APDUs.
+- For offline installation that needs directory PIN state, BER-TLV capacity or GSM file control information, pass `vesta_card::PersonalizationFileControl` in the session to `vesta_profile::interpret_with_session`. A [FileView](../../crates/vesta-profile/src/jcvm/file_view.rs) retains its original access scope even after selecting a linked file.
+- Installers receive the latest terminal capability value (`A9`) from the download port. While awaiting resume, a port queues up to 255 subscribed capability changes. A further command returns `6A84`. Successful resume discards the queue. Failed resume delivers the saved changes in order. [Lifecycle tests](../../crates/vesta-card/tests/applet_lifecycle.rs) · [Resume tests](../../crates/vesta-host/src/restart_tests/suspension.rs)
+
+### UICC suspension callbacks
+
+On a single interface with suspension enabled in EF.UMPC, the [card](../../crates/vesta-card/src/suspension.rs) asks participating applets to evaluate the terminal's proposed time range. An exception, unknown unit or duration below the minimum ends negotiation with `9864`. Otherwise the card passes the shortest permitted duration to each `suspendOperation` before saving the session. Only a successful restore triggers `resumeIndication`.
+
+For `uicc.suspendresume` use the corrected export from [TS 102 241 v17.5.1 Annex B](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.05.01_60/ts_102241v170501p0.zip). The package AID is `A0000000090005FFFFFFFF8917000000`. The v17.0.0 export uses the AID of `uicc.scws`.
+
+## Toolkit subscriptions
+
+An explicit Toolkit Application Reference (TAR) list takes precedence. Otherwise Vesta uses bytes 13–15 of the instance AID unless the AID is too short or the value is reserved (zero or `Bxxxxx`). Installation checks for conflicts with applets, RAM and RFM.
+
+`ToolkitRegistry.registerFileEvent` accepts a File List or a selected FileView. A File List may name an absent optional file or the MF for updates to immediate children. Registration neither creates a file nor grants access. Both forms respect application boundaries and reject terminated targets. See the [file event tests](../../crates/vesta-card/tests/applet_lifecycle.rs).
+
+## GlobalPlatform secure channels
+
+An applet can use `SecureChannel.processSecurity` to submit an OCE certificate chain and start SCP11a or SCP11c with its Security Domain. Each logical channel has its own session and GET DATA continuation. For a certificate store larger than 256 bytes, the [example applet](../../crates/vesta-testkit/fixtures/javacard/AppletChannel.java) sends the first page and rethrows `61xx`. The terminal retrieves the remaining pages with GET RESPONSE.
+
+## GlobalPlatform Global Services
+
+An applet with privilege 15 can register a unique two-byte service name or a service family within its profile. The optional `CB` installation parameter restricts eligible registrations. Changing privileges or `CB` through INSTALL for registry update returns `6A80`.
+
+Call `GPSystem.getService(null, name)` for a unique registration or specify a provider AID. The VM passes the caller AID and parameter `80` to the provider's shareable getter and checks for `GlobalService`. Registrations follow transaction rollback and survive reopening. [Provider and client tests](../../crates/vesta-profile/tests/gp_registry.rs)
+
+## Resume a SHA-2 digest
+
+`MessageDigest.getInitializedMessageDigestInstance(algorithm, false)` and `InitializedMessageDigest.OneShot.open(algorithm)` support SHA-224, SHA-256, SHA-384 and SHA-512. Other initialized algorithms and shared access raise `CryptoException.NO_SUCH_ALGORITHM`.
+
+Pass all eight intermediate words and a positive, block-aligned byte count to `setInitialDigest` in big-endian order. A regular instance accepts `update` across APDUs. A OneShot instance takes the remaining input in `doFinal`. After `doFinal`, reset or cold reopen, a regular instance starts with an empty message. Suspension requires a quiescent digest. [Digest tests](../../crates/vesta-profile/tests/ts48.rs)
 
 ## Exercise the runtime
 
-| Question | Where to look |
-| --- | --- |
-| Did the interpreter execute an opcode? | The [opcode index](jcvm-3.0.5-opcodes.md) records a test that reached each encoding. |
-| Does a compiled fixture call a particular API? | The [method inventory](jcvm-api-coverage.md) maps declarations to direct calls in CAP load blocks. |
-| What did an applet return, and which changes survived reopening? | Inspect the assertions in the named APDU and restore tests. The [fixtures](../../crates/vesta-testkit/fixtures/javacard/) include applet sources and compiled inputs. |
+Follow the [Linux download guide](../download.md) with order `VESTA-JC` in place of `VESTA`. Enable the profile and select the [Echo applet](../../crates/vesta-testkit/fixtures/javacard/Echo.java) by AID `F0564553540101` on logical channel 1. The [controlled-order client](../../crates/vesta-testkit/tools/check-controlled.py) checks that command `81 46 00 00 03 01 02 03 03` returns `01 02 03 90 00`.
 
-Formal Java Card TCK acceptance remains unverified.
+For offline verification, run the [installer tests](../../crates/vesta-profile/README.md#test-the-installer).

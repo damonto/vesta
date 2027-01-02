@@ -1,32 +1,29 @@
 # Vesta
 
-Vesta is a consumer eUICC emulator written in Rust. Use a Local Profile Assistant (LPA) to download, install and manage test eSIM profiles. It serves the card over USB/IP or, on Linux, directly to a Qualcomm modem using Remote UIM, and saves card state across restarts.
+Vesta is a consumer eUICC emulator written in Rust. Connect a Local Profile Assistant (LPA) to download, install and manage test eSIM profiles. Vesta keeps the card state in a local database so you can reopen the same card after a restart.
+
+Vesta exports a USB/IP reader on Linux, Windows and macOS. Linux also supports vpcd and Qualcomm Remote UIM. See [reader compatibility](docs/design/interoperability.md) for tested client configurations.
 
 ## Quick start
 
-Download the package for Linux x86_64, Linux ARM64, Windows x64 or Apple Silicon (macOS 15 or later) from [GitHub Releases](https://github.com/damonto/vesta/releases). Choose `rsp-v2` (SGP.22 v2.5) or `rsp-v3` (SGP.22 v3.1) for your test environment. [Installation guide](docs/running.md)
+[Download an `rsp-v2` release](https://github.com/damonto/vesta/releases) for your platform and extract it. This example uses SGP.22 v2.5 and a local USB/IP reader. For SGP.22 v3.1, use the [v3 initialization instructions](docs/running.md#initialize-a-card).
 
-Run these commands from the extracted release directory. For `rsp-v3`, add `--certification-data PLATFORM_LABEL DISCOVERY_BASE_URL` to `init` using your platform's DLOA information. [Certification settings](docs/configuration.md#certification-and-discovery)
+Run these commands from the extracted directory with a new database path and a 32-digit test EID. On Windows, use `.\vesta.exe` in PowerShell in place of `./vesta`.
 
 ```sh
 ./vesta init vesta.redb 89049032123451234512345678901235
 ./vesta serve vesta.redb --listen-address 127.0.0.1:3240
 ```
 
-Use a new database path and a 32-digit EID. Leave Vesta running, then follow the [reader guide](docs/reader.md) to attach it and connect your LPA. A new card starts with an empty profile list.
+Leave Vesta running. [Attach the reader](docs/reader.md#attach-the-reader) at bus ID `1-1` and open it in your LPA. The new card has an empty profile list. To reopen it later, run only the `serve` command.
 
-To download a test profile, follow the [controlled download walkthrough](docs/design/interoperability.md#controlled-download), which sets up a matching test identity, server and LPA.
-
-## Project status
-
-Recorded Linux runs cover test-profile download, installation, enablement and reading the enabled profile after a restart. A tester confirmed card access through the RSP v2 CCID reader on macOS 27.3. Full SGP.22 v3.1 conformance, Java Card TCK acceptance and native Windows reader operation remain unverified. [Interoperability results](docs/design/interoperability.md)
+Downloads require a signing identity and a matching server. Follow the [Linux download guide](docs/download.md) to install and enable a test profile. Keep card files private and use the supplied credentials only with test services.
 
 ## Documentation
 
-- [Run Vesta](docs/running.md) and [configure a card](docs/configuration.md).
-- [Use a Qualcomm modem with Remote UIM](docs/reader.md#offer-the-card-to-a-qualcomm-modem).
-- [Embed a card in a Rust program](crates/vesta-host/README.md) to exchange APDUs in process.
-- [Browse all documentation](docs/README.md) for usage guides, design and coverage.
-- [Contribute](CONTRIBUTING.md) for development conventions and required checks.
+- [Install or build Vesta](docs/running.md) and [configure a card](docs/configuration.md).
+- [Connect a reader or modem](docs/reader.md).
+- [Embed Vesta in a Rust application](crates/vesta-host/README.md).
+- [Browse the documentation](docs/README.md) or [contribute](CONTRIBUTING.md).
 
-The release archive includes this README; browse the [online documentation](https://github.com/damonto/vesta/tree/main/docs) for the linked guides.
+If you are reading this file in a release archive, open the [documentation on GitHub](https://github.com/damonto/vesta/tree/main/docs).

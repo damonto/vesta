@@ -1,186 +1,76 @@
-# Why Remote UIM uses a Unix socket for ES10
+# Remote UIM ES10 socket protocol
 
-A modem can use a remote USIM for network service and still fail to open
-the card's Profile management application (ISD-R). The two operations take
-different paths. Remote UIM lets the **modem** send commands to the card.
-An LPA using ordinary QMI UIM depends on the firmware routing its commands
-back to that same card.
-
-On an EM12-G A21, the modem acknowledged Remote UIM responses while a
-management channel open returned both a QMI error (`SIM_FILE_NOT_FOUND`)
-and a card status (`6985`). The trace could not establish which application
-held ISD-R. In a separate run the management channel failed after a Profile
-switch had already succeeded. Repeating the switch could have changed the
-card a second time.
-
-[`--uim-remote-unix-socket`](../reader.md#manage-profiles-over-a-unix-socket)
-gives a local profile assistant (LPA) a direct ES10 path to the reader that
-already owns the card. The modem keeps its normal Remote UIM connection.
-The reader can see both streams, protect unfinished exchanges and report
-when it is safe to manage the card. The QMI proxy handles ordinary QMI
-traffic and needs no knowledge of the LPA.
-
-```text
-Modem ─── QMI Remote UIM ───┐
-                            ├── Vesta CLI reader ── single-port card
-LPA ───── Unix socket ──────┘
-```
-
-## Sharing one card
-
-The [CLI reader loop](../../crates/vesta-cli/src/uim_remote.rs) schedules
-both streams on one reader. This keeps device discovery, priority and
-socket lifetimes in the CLI. The host and card continue to process normal
-terminal APDUs.
-
-**Why the modem has priority.** A QMI acknowledgement may cover only one
-step of a T=0 exchange. After `61xx` the modem still needs GET RESPONSE.
-An intervening command, even on a different logical channel, can discard
-those bytes. The [reader tracks continuations](../../crates/vesta-cli/src/uim_remote/session/continuity.rs),
-command chains, suspend/resume and proactive commands. It serves pending
-modem traffic first and returns busy to local requests that would interrupt
-an exchange.
-
-**Why channels are temporary.** An LPA may wait for a network response or
-user input between commands. Holding a card channel throughout that wait
-would tie up a scarce resource. Three identifiers have separate roles.
-
-| Identifier | Lifetime and purpose |
-| --- | --- |
-| QMI slot (`--slot`) | Selects the modem's Remote UIM slot for the reader process. |
-| Virtual channel 1 | Belongs to one socket connection from Open to Close or invalidation. Holds partial commands and unread response bytes. |
-| Card logical channel | The card assigns a free number for one ES10 segment. The CLI selects ISD-R, sends STORE DATA, collects all GET RESPONSE pages and closes the channel before polling again. |
-
-The [temporary channel](../../crates/vesta-cli/src/uim_remote/local/isdr.rs)
-can be unavailable even on an active card. The reader returns busy if
-ISD-R is already selected or no channel is free. Socket GET RESPONSE reads
-from the connection's buffer, so a slow LPA cannot leave a pending response
-on the card.
-
-**Why the socket owns ISD-R.** All logical channels on the port share
-provisioning state. With the socket enabled, the
-[modem command policy](../../crates/vesta-cli/src/uim_remote/session/management.rs)
-returns `6985` for modem attempts to select ISD-R or send STORE DATA on a
-restored ISD-R channel. The modem and LPA share terminal capabilities.
-If TERMINAL CAPABILITY includes A9/83, the reader sets the three ES10 bits
-in its first byte (`OR 0x07`) and preserves the remaining fields.
+The [local ES10 socket](../reader.md#manage-profiles-over-a-unix-socket) lets a Local Profile Assistant (LPA) manage a single-port card while a Qualcomm modem uses the USIM. Both clients reach the same [Vesta reader](../../crates/vesta-cli/src/uim_remote.rs). The LPA connects directly to Vesta, so modem firmware does not need to route management commands.
 
 ## Identifying the active card
 
-A device path can be reused after a USB reset. A socket file can survive
-a crashed process. Neither alone establishes which reader serves the card.
-
-1. Before opening QMI, the [socket server](../../crates/vesta-cli/src/uim_remote/local.rs)
-   locks `<rdev>-<slot>.lock` in `/run/vesta`. Readers use one fixed directory
-   so a second reader cannot take a separate lock for the same device and
-   slot. Clients look for sockets in that same directory. The server checks
-   the device number and inode again before processing socket traffic.
-2. A client locates candidate sockets using the device number and slot.
-   Verify the directory, socket permissions and peer credentials. Use
-   Describe to check the device path, number, slot, EID and any known
-   active ICCID. Stop on conflicting replies or loss of a known reader.
-   Falling back to ordinary QMI could address a different SIM.
-3. The modem must acknowledge the first complete APDU response before
-   Describe can report ready. A later modem exchange can still cause busy.
-   Open binds the current activation token and active ICCID to the connection.
-4. Reset, power loss, reconnect or an exclusive Profile change invalidates
-   the token. Obtain a fresh description and verify the card again before
-   opening a new channel.
-
-The 20-second activation deadline starts at an accepted offer or an
-interruption. Further power events during the wait do not extend it. If
-activation stalls, Vesta waits for outstanding requests, withdraws the
-card and reconnects on the same transport. Repeated short failures back
-off from one to 30 seconds. A confirmed activation has no idle deadline.
+1. Look under `/run/vesta` for `<rdev>-<slot>-<nonce>.sock`. Use the control device's `st_rdev` as 16 lowercase hexadecimal digits, the decimal modem slot and a 32-digit hexadecimal nonce. The [server](../../crates/vesta-cli/src/uim_remote/local.rs) locks `<rdev>-<slot>.lock` before opening QMI.
+2. Check the directory and socket ownership, permissions and peer credentials. The server accepts up to 16 connections from its effective UID or root.
+3. Send **Describe**. Wait for `ready=1`, which requires the modem to acknowledge a complete APDU response. Match the device path, device number, slot, EID and any known active ICCID. Stop if replies conflict or a known reader disappears. Falling back to ordinary QMI can address a different SIM.
+4. Send **Open** with the returned token. Vesta binds the connection to the current activation and active ICCID. After reset, power loss, reconnect or an exclusive profile change, close the stale channel and repeat identification before reopening.
 
 ## Socket protocol v1
 
-The [server](../../crates/vesta-cli/src/uim_remote/local.rs) accepts up to
-16 local streams from its effective UID or root. It creates
-`<rdev>-<slot>-<nonce>.sock` in `/run/vesta`.
-The device number uses 16 lowercase hexadecimal digits, the slot is decimal
-and the random suffix uses 32 hexadecimal digits.
-
-Each [frame](../../crates/vesta-cli/src/uim_remote/local/protocol.rs)
-starts with a four-byte big-endian length counting all subsequent bytes.
-The next two bytes are version `01` and the request opcode or response
-result. Request lengths outside 2–263 close the connection. Send one
-request at a time.
+Send one request at a time. Each [frame](../../crates/vesta-cli/src/uim_remote/local/protocol.rs) starts with a four-byte big-endian length counting all subsequent bytes. The next two bytes are version `01` and the request opcode or response result. The server closes the connection for request lengths outside 2–263 bytes.
 
 | Opcode | Request body | Success body |
 | --- | --- | --- |
-| 1 Describe | Empty | Slot (1 byte), ready (1), token (16), big-endian device number (8), EID (16, zero while unavailable), active ICCID (10, all FF if absent), UTF-8 device path |
+| 1 Describe | Empty | Card description in the field order below |
 | 2 Open | Current 16-byte token | Empty |
-| 3 Exchange | One short STORE DATA or GET RESPONSE APDU, at most 261 bytes | Response data and SW1/SW2 |
-| 4 Close | Empty | Empty. Releases the virtual channel even while the modem is busy. |
-| 5 Capabilities | Empty | One byte. Bit 0 indicates a configured identity for online RSP. On an open channel the reader also checks the activation, ICCID and competing provisioning sessions. |
+| 3 Exchange | One short STORE DATA or GET RESPONSE APDU, at most 261 bytes | Response data followed by SW1 and SW2 |
+| 4 Close | Empty | Empty. Releases the virtual channel even when the modem is busy. |
+| 5 Capabilities | Empty | One byte. Bit 0 indicates a configured download identity. |
 
-The [virtual channel](../../crates/vesta-cli/src/uim_remote/local/channel.rs)
-accepts `81 E2 P1 P2 Lc Data Le`. Use `11` for intermediate blocks and
-`91` for the final block. P2 starts at zero and increments per block.
-The CLI assembles a segment before checking its ES10 command and passing
-it to the card. Follow `61xx` with `81 C0 00 00 Le`. An Le of zero requests
-256 bytes. The endpoint excludes arbitrary APDUs, RPM and SGP.22 Device
-Change.
+The **Describe** response body has a 52-byte fixed part followed by the device path.
 
-Result 0 means the socket request succeeded. Check the card status words
-and ES10 result separately. For example, `00 00 00 04 01 00 69 85` is a
-successful Exchange carrying a card rejection. Other results are 1 invalid
-request, 2 stale activation, 3 busy, 4 unsupported and 5 failure or
-uncertain outcome.
+| Offset | Bytes | Field |
+| --- | --- | --- |
+| 0 | 1 | Modem slot |
+| 1 | 1 | Ready flag (`00` or `01`) |
+| 2 | 16 | Activation token |
+| 18 | 8 | Device number, big-endian |
+| 26 | 16 | EID, all zeros while unavailable |
+| 42 | 10 | Active ICCID, all `FF` if absent |
+| 52 | Remaining | UTF-8 device path |
 
-An open, current channel may idle for five minutes. Handshakes, partial
-frames, blocked writes and stale channels expire after ten seconds
-without progress.
+Result `0` means the socket request succeeded. Check the card status words and ES10 result separately. For example, `00 00 00 04 01 00 69 85` is a successful Exchange carrying the card rejection `6985`.
+
+| Error result | Client action |
+| --- | --- |
+| 1 Invalid request | Check framing, channel state and APDU block order. |
+| 2 Stale activation or session | Close the channel, verify the card again and start a fresh session. |
+| 3 Busy | Wait for the modem or competing operation to finish before retrying a read. |
+| 4 Unsupported | Check the requested command, RSP edition and download identity. |
+| 5 Failure or uncertain outcome | Verify the current state before attempting another write. |
+
+A current open channel can idle for five minutes. Handshakes, partial frames, blocked writes and stale channels expire after ten seconds without progress.
+
+## Sharing one card
+
+The [reader gives the modem priority](../../crates/vesta-cli/src/uim_remote/session/continuity.rs) until its T=0 exchange finishes. For example, after `61xx` the modem must collect its response before another command can run. Even a ready card can return busy when ISD-R is selected or all logical channels are in use.
+
+Each socket connection has one [virtual channel](../../crates/vesta-cli/src/uim_remote/local/channel.rs), numbered 1. It holds partial commands and unread responses. For each complete segment, Vesta opens a [temporary card channel](../../crates/vesta-cli/src/uim_remote/local/isdr.rs), selects ISD-R, exchanges the command, collects the response and closes the channel. Socket paging reads the buffered result.
+
+- Send STORE DATA as `81 E2 P1 P2 Lc Data Le`. Use P1 `11` for intermediate blocks and `91` for the final block. Start P2 at zero and increment it for each block. Each segment allows up to 256 blocks of 1–255 data bytes.
+- Follow `61xx` with GET RESPONSE (`81 C0 00 00 Le`) until the response ends. An Le of zero requests 256 bytes. Finish paging before the next STORE DATA.
+- The endpoint supports inventory, notifications, [online provisioning](#online-provisioning) and the [profile changes below](#why-profile-changes-interrupt-service). Arbitrary APDUs, RPM and SGP.22 Device Change are unsupported.
+
+With the socket enabled, the [modem command policy](../../crates/vesta-cli/src/uim_remote/session/management.rs) returns `6985` if the modem selects ISD-R or sends STORE DATA on a restored ISD-R channel. For TERMINAL CAPABILITY with A9/83, Vesta sets the three ES10 bits in the first byte and preserves the other fields.
 
 ## Online provisioning
 
-Inventory, notification handling, SM-DS discovery and installation can
-run while the modem uses the card. Check Capabilities on the open channel
-before discovery or download. A successful GetEuiccChallenge (`BF2E`)
-gives one connection control of the port's RSP session. Other connections
-can read metadata during that session.
+Check **Capabilities** on the open channel before SM-DS discovery or download. Vesta checks the activation, active ICCID and competing provisioning sessions. A successful GetEuiccChallenge (`BF2E`) reserves provisioning for this connection. Other clients can still read metadata.
 
-Both RSP editions accept `BF2E`, `BF38`, `BF21`, `BF36`, `BF41` and the
-associated bound profile package segments. Only v3 accepts `BF45`. Package
-headers can declare data arriving in later segments. The RSP decoder
-checks their order and completeness. Each command runs in a
-[host transaction](../../crates/vesta-host/src/runtime/transaction.rs)
-that finishes before the next network request or user prompt.
+Both RSP editions accept `BF2E`, `BF38`, `BF21`, `BF36`, `BF41` and bound profile package segments. Only v3 accepts `BF45`. Each command completes its [host transaction](../../crates/vesta-host/src/runtime/transaction.rs) before the next network request or user prompt.
 
-Installation, successful cancellation, Close, disconnect, expiry or reset
-releases the connection's ownership. The underlying
-[RSP state](../../crates/vesta-host/src/rsp.rs) belongs to the port and
-can survive a disconnect. A new connection must start with a fresh
-challenge. It cannot continue a partial download.
+Installation, successful cancellation, Close, disconnect, expiry or reset releases ownership. The port's [RSP state](../../crates/vesta-host/src/rsp.rs) can survive disconnect. A new connection must obtain a fresh challenge and cannot continue a partial download.
 
-The card commits the disabled Profile and signed receipt before returning
-the installation result. After a lost reply, check the EID, Profile list
-and pending notifications. If only receipt delivery failed, deliver the
-pending receipt and remove it by sequence number (`BF30`) after confirmation.
+The card commits the disabled profile and signed receipt before returning the installation result. After a lost reply, check the EID, profile list and pending notifications. If only receipt delivery failed, deliver the pending receipt and remove it by sequence number (`BF30`) after confirmation.
 
-## Why Profile changes interrupt service
+## Why profile changes interrupt service
 
-Enabling, disabling, deleting or renaming a Profile (`BF31`, `BF32`,
-`BF33` and `BF29`) can invalidate the modem's view of the card. The reader
-therefore withdraws the card for [exclusive access](../../crates/vesta-cli/src/uim_remote/local/handoff.rs).
-The request must fit in one short STORE DATA block. Enable and disable
-require an ICCID and `refresh=false` because the reader controls reactivation.
+Enable (`BF31`), disable (`BF32`), delete (`BF33`) and rename (`BF29`) can invalidate the modem's view of the card. Each request must fit in one short STORE DATA block. Enable and disable require an ICCID and `refresh=false` because Vesta controls reactivation.
 
-1. Wait for the modem to acknowledge withdrawal. A new command, connect,
-   reset or power-up during withdrawal aborts the change.
-2. End the modem's T=0 session. Check that the caller is still connected
-   and the device is unchanged. Power up in T=1 and recheck the active
-   ICCID because power-up itself can commit a pending switch.
-3. Issue the change once, verify a successful switch, power down and offer
-   the card again. Disabling a test Profile can restore the previous
-   operational Profile.
+Vesta withdraws the card for [exclusive access](../../crates/vesta-cli/src/uim_remote/local/handoff.rs). A modem command, connection, reset or power-up during withdrawal aborts the change. After acknowledgement, Vesta ends the T=0 session, verifies the caller and device, then powers up in T=1. It rechecks the active ICCID because power-up can commit a pending switch.
 
-A card commit, modem activation and network registration can each succeed
-or fail independently. After a timeout or disconnect, verify the state on
-a fresh channel before deciding whether another write is needed.
-
-See the [interoperability results](interoperability.md#recorded-results)
-for modem observations and isolated provisioning tests. The
-[public fixture instructions](../development/testing.md#run-all-tests-with-public-fixtures)
-cover the credentials and data needed for the reader tests.
+Vesta issues the change once, verifies a successful switch, powers down and offers the card again. Disabling a test profile can restore the previous operational profile. A successful write does not guarantee modem activation or network registration. After a timeout or disconnect, verify the state on a fresh channel before deciding whether to retry.

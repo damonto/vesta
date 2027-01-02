@@ -1,6 +1,6 @@
 # Contributing to Vesta
 
-To trace a terminal command, follow it from the CCID reader to card-side APDU dispatch, then to the profile or host service that handles the operation. [Architecture](docs/design/architecture.md) · [Design and specifications](docs/README.md)
+Use the [architecture guide](docs/design/architecture.md#trace-an-apdu) to trace a command from the reader to the card and host. Find the relevant crate below, then review the [implementation conventions](#implementation-conventions) and [verification steps](#verification).
 
 ## Where to make changes
 
@@ -48,7 +48,7 @@ Additional checks depend on the change.
 - For installation, persistence, or cross-component behavior, create an isolated lab directory using the [public fixture instructions](docs/development/testing.md#run-all-tests-with-public-fixtures). Set `VESTA_TEST_LAB` and `VESTA_TS48_DER`, then run `cargo test --locked --workspace -- --include-ignored`. Repeat with `--no-default-features --features rsp-v3` before the test argument separator. Report which tests ran and which were skipped.
 - For the card kernel, profile implementation, or their dependencies, check the embedded target on nightly with `rust-src` installed. Run `cargo +nightly check --locked -Zbuild-std=core,alloc --target thumbv6m-none-eabi -p vesta-card -p vesta-profile -p vesta-aka -p vesta-scp -p vesta-rsp --no-default-features --features rsp-v2,vesta-scp/scp81` and repeat with `rsp-v3,vesta-scp/scp81`.
 - For public API or rustdoc changes, run `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps`. Repeat for the v3 edition. For Markdown-only changes, verify the affected paths, anchors, and commands.
-- For changes affecting a reader connection, select the applicable Linux USB/IP, PC/SC, or LPA scenario from the [interoperability record](docs/design/interoperability.md) and report which layers you verified.
+- For changes affecting a reader connection, follow the [reader verification procedure](docs/design/interoperability.md#verify-a-reader-change) and report which layers you verified.
 
 ## Documentation conventions
 

@@ -1,10 +1,10 @@
 # CI and releases
 
-CI runs on branch pushes, pull requests, manual dispatch and published releases. It builds and tests both RSP editions natively on Linux x86_64, Linux ARM64, Windows x64 (MSVC) and Apple Silicon. [CI workflow](../../.github/workflows/ci.yml)
+The [CI workflow](../../.github/workflows/ci.yml) runs on pushes to branches, pull requests, manual dispatch and published releases. It checks formatting, then builds both RSP editions on each [release platform](../running.md#download-a-build).
 
-Each build job checks the SDK and workspace with Clippy, runs workspace tests, then builds and packages the release binary. Before upload, it unpacks the archive, checks the version, creates a card, reopens it with `serve` and requests the USB/IP device list over loopback. [PC/SC and LPA results](../design/interoperability.md)
+Each native job runs Clippy on the SDK and workspace, runs workspace tests and [packages the executable](../../.github/scripts/package.py). The [archive smoke test](../../.github/scripts/smoke-package.py) checks the version, initializes a card, reopens it and queries the USB/IP device list over loopback. On Apple Silicon it also verifies the ARM64 executable and macOS 15.0 deployment target. See [reader interoperability](../design/interoperability.md) for PC/SC and LPA coverage.
 
-The Apple Silicon jobs use `macos-latest` with `MACOSX_DEPLOYMENT_TARGET=15.0`. Before running the unpacked binary, the smoke test checks the target in `BUILD-INFO.txt` and verifies that the archive contains an ARM64 Mach-O executable with a minimum macOS version of 15.0.
+Development archives are available as workflow artifacts for 14 days. Their filenames contain the commit SHA.
 
 ## Build a desktop release locally
 
@@ -18,14 +18,14 @@ The executable is `target/release/vesta.exe` on Windows or `target/release/vesta
 
 ## Cross-compile from Linux
 
-For an optional Windows GNU build from Linux, install the MinGW-w64 x86_64 C compiler and binutils, then run the build from the repository root.
+Run from the repository root. For a Windows GNU build, install the MinGW-w64 x86_64 C compiler and binutils. Published Windows archives use MSVC.
 
 ```sh
 rustup target add x86_64-pc-windows-gnu
 cargo build -j 1 --locked --release -p vesta-cli --target x86_64-pc-windows-gnu
 ```
 
-For an optional Apple Silicon build from Linux, put Zig 0.17.1 on `PATH` and run the commands below from the repository root. `cargo-zigbuild` uses Zig and bundled macOS library stubs to link Vesta. To package and inspect the archive on Linux, install `file` and `llvm-otool`. [Zig downloads](https://ziglang.org/download/) · [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
+For Apple Silicon, put Zig 0.17.1 on `PATH`. To package and inspect the archive on Linux, install `file` and `llvm-otool`. [Zig downloads](https://ziglang.org/download/) · [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
 
 ```sh
 rustup target add aarch64-apple-darwin
@@ -36,7 +36,11 @@ cargo zigbuild -j 1 --locked --release -p vesta-cli --bin vesta --target aarch64
 
 The executables appear under `target/<target>/release/`. To build v3, add `--no-default-features --features rsp-v3`. Package or copy the first edition before building the second in the same directory.
 
-To inspect a packaged Apple Silicon build on Linux without running it, use `python3 .github/scripts/smoke-package.py "$archive" "$edition" "$version" --inspect-macos 15.0`.
+To inspect an Apple Silicon archive on Linux, supply the archive path, edition and Cargo version without the tag prefix.
+
+```sh
+python3 .github/scripts/smoke-package.py "$archive" rsp-v2 0.1.0 --inspect-macos 15.0
+```
 
 ## Publish a release
 

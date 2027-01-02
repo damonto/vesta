@@ -1,6 +1,6 @@
 # Standards and test profiles
 
-Vesta targets consumer remote SIM provisioning as described by SGP.21 and SGP.22 v3.1. The documents below identify the editions used to implement and test each interface. Follow the publisher links in each index for the specification text.
+Vesta supports two [consumer RSP editions](design/rsp-editions.md), SGP.22 v2.5 and v3.1. Use the indexes below to match each interface to its specification and test data.
 
 | Area | Editions and evidence |
 | --- | --- |

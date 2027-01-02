@@ -1,47 +1,45 @@
 # vesta-profile
 
-`vesta_profile::install` takes the DER bytes of an unprotected SAIP Profile Package and returns an in-memory `InstalledProfile`. The crate builds the file tree, personalizes applications and links supported Java Card CAPs. It uses `core` and `alloc`. During an RSP download the host checks the installed EF.ICCID against the SM-DP+ metadata, applies ES8+.StoreMetadata policy and persists the profile. [SAIP interpreter](src/saip.rs) · [Download procedure](../../docs/design/profile-download.md)
+`vesta-profile` builds an in-memory `InstalledProfile` from an unprotected SAIP Profile Package (UPP). It creates the file tree, personalizes applications and links Java Card CAPs using `core` and `alloc`. During an [RSP download](../../docs/design/profile-download.md), the host checks EF.ICCID against the SM-DP+ metadata, applies policy and persists the result.
 
-For a staged package, use [interpret_stream](src/stream.rs) with a bounded Profile Element buffer. Recover with `relink_profile_stream` and apply saved file and VM state before serving commands. [Linux recovery](../vesta-host/src/storage/profiles.rs)
+## Choose an entry point
 
-`InstalledFile::descriptor` stores the EF descriptor inline. Read it as a slice with `as_slice()`. A basic descriptor contains two bytes and a record descriptor contains four. The [file initializer](src/tree/definition.rs) resolves `FileDescriptor::Inherited` against the target before publishing a linked EF. The current record count is computed by SELECT.
-
-Follow [file placement](src/tree/placement.rs) for directory and template handling. For Java Card applications, start with [instance registration](src/application/installation.rs). Both installation and recovery [link the load files and allocate applet state](src/application/installation/link.rs). Only the [live installer](src/application/installation/installer.rs) runs constructors and personalization callbacks. [CAP linking](src/cap/link.rs) · [VM entry points](src/jcvm/entrypoints.rs)
+| Input | API |
+| --- | --- |
+| DER bytes in memory | [`vesta_profile::install`](src/saip.rs) uses the default applet session. Use `interpret_with_session` to supply a specific installation context. |
+| Authenticated package in staging storage | [`interpret_stream`](src/stream.rs) buffers one encoded Profile Element at a time. Keep the source stable and set `ProfileSource::element_limit` to your buffer budget. Discard the staged package on failure. |
+| Committed package after a restart | [`relink_profile`](src/recovery.rs) or `relink_profile_stream` reconstructs the package without rerunning applet installers. Follow the [recovery steps](#recovery) before serving commands. |
 
 ## Package acceptance
 
-A package needs a valid header, unique Profile Element identifiers and exactly one End element in the final position. The installer checks the services, file templates and applet libraries that the package requires. SAIP 2.x and 3.x encode the minor version as a UInt8. To decide whether a specific package will install, check its required elements and templates alongside the version. [Annex K installation results](../../docs/design/tca-annex-k.md)
+The [interpreter](src/saip.rs) requires a valid header and a single final End element. It checks required services, templates and libraries. Senders should assign unique element identifiers. Vesta uses the original identifiers for diagnostics and the elements' positions for ownership. Repeating an identifier alone does not cause rejection. Conflicting files, applications or domains still fail installation. See the [Annex K cases](../../docs/design/tca-annex-k.md#reproduce-the-installation-checks).
 
 | Input | Installer behavior |
 | --- | --- |
-| Unknown Profile Element | Reject a mandated element. Check the bounds of an optional element before skipping it. |
-| Unsupported file template | Abort on MF, DF.CD, DF.TELECOM or base IoT. Report a warning for other unsupported optional templates. |
-| File templates and Generic File Management | Create and personalize DFs and EFs. Each linked file has its own FID, SFI and access rules and shares its target's contents. |
-| Security domains, RAM and RFM | Validate TARs and access domains. An RFM instance with no explicit TAR uses bytes 13–15 of its AID. CAT-TP limits belong to the MNO-SD. |
-| PINs and network credentials | Create profile- and application-specific records. Runtime coverage varies by service, including USIM MBMS. [SIM application coverage](../../docs/design/sim-coverage.md) |
-| PE-Application | Personalize the built-in ARA-M or install a supported compact CAP under the supplied instance AID. [Access rules](../../docs/design/ara-m.md) · [Java Card runtime](../../docs/design/java-card.md) |
+| Unknown element | Reject a mandated element. Validate the bounds of an optional element before skipping it. |
+| Unsupported template | Reject MF, DF.CD, DF.TELECOM or base IoT. Report a warning for other unsupported optional templates. |
+| [File templates and Generic File Management](src/tree/placement.rs) | Create and personalize DFs and EFs. A linked file shares its target's contents and retains its own FID, SFI and access rules. |
+| Security domains, RAM and RFM | Validate TARs and access domains. An RFM instance without an explicit TAR uses bytes 13–15 of its AID. |
+| PINs and network credentials | Create records scoped to the profile or application. See [SIM application coverage](../../docs/design/sim-coverage.md) for runtime support. |
+| [PE-Application](src/application/installation.rs) | Personalize native [ARA-M](../../docs/design/ara-m.md) or install a supported [Java Card CAP](../../docs/design/java-card.md) under the supplied instance AID. |
 
 ## Edition-dependent file defaults
 
-An instance FCP can override template defaults. The following differences affect what a terminal reads after installation. [Templates](src/templates.rs) · [File tests](tests/ts48.rs) · [Cold reopen tests](../vesta-host/src/restart_tests/profile_templates.rs)
+File control parameters in the package can override these [template defaults](src/templates.rs).
 
 | Template | Effect |
 | --- | --- |
 | CSIM and optional CSIM | SAIP 2.x accepts both editions. Edition 2 changes the default EF.ARR records for EF.SP and EF.MAXPUZL. |
-| DF.5GS | Edition 2 creates 57-byte NAS security context records. Edition 3 uses 62 bytes and defaults to two records. Edition 4 retains this layout and changes the EF.Routing_Indicator default to `F0FF0000`. |
+| DF.5GS | Edition 2 creates 57-byte NAS security context records. Edition 3 uses 62 bytes and defaults to two records. Edition 4 also sets the EF.Routing_Indicator default to `F0FF0000`. |
 | Optional USIM, DF.SNPN and DF.5G_ProSe | Optional USIM edition 3 uses eight-byte EF.OPL records and can create a one-byte EF.eAKA. SAIP 3.x supports the SNPN and 5G ProSe directories under USIM. |
-| IoT Minimal Profile | PE-IoT supplies MF and USIM defaults. The header initializes EF.ICCID. RID and PIX form the USIM AID in EF.DIR. PE-OPT-IoT creates optional USIM, 5GS and SAIP files. |
+| IoT Minimal | PE-IoT supplies MF and USIM defaults. The header initializes EF.ICCID. RID and PIX form the USIM AID in EF.DIR. PE-OPT-IoT creates optional USIM, 5GS and SAIP files. |
 
 ## Recovery
 
-On reopen, the host relinks the original package and restores the saved file layout. It replays the committed GlobalPlatform journal, restores VM snapshots and applies saved file contents. Relinking skips applet installers so that secrets and objects created at install time survive a restart. SGP.22 §3.4.3 reserves MF/EF.ENV-CLASSES (`2F07`) for the eUICC. Installation ignores package edits to this file and recovery rejects stored overrides. The same FID under another directory follows ordinary personalization rules. [Recovery implementation](src/recovery.rs) · [Factory file tests](../vesta-host/src/restart_tests/factory_config.rs)
+Relink the original UPP, restore the saved file layout and pass the committed GlobalPlatform journal and complete VM snapshots to [`InstalledProfile::restore_applet_state`](src/recovery.rs). This preserves objects and secrets created during installation. See [host recovery](../vesta-host/src/storage/profiles.rs) for the persistent implementation.
+
+SGP.22 §3.4.3 reserves MF/EF.ENV-CLASSES (`2F07`) for the eUICC. Installation ignores package edits to this file and recovery rejects stored overrides. The same FID under another directory follows ordinary personalization rules.
 
 ## Test the installer
 
-Install Info-ZIP `unzip` so the tests can read the four archived TS.48 v2 packages. Run from the workspace root.
-
-```sh
-cargo test --locked -p vesta-profile
-```
-
-For individual acceptance and rejection cases, see the [TCA response tests](tests/tca_responses.rs) and their [fixtures](../vesta-testkit/fixtures/tca).
+Install Info-ZIP `unzip` for the archived TS.48 packages. From the workspace root, run `cargo test --locked -p vesta-profile`. See the [TS.48 file tests](tests/ts48.rs), [TCA response tests](tests/tca_responses.rs) and [host restart tests](../vesta-host/src/restart_tests/profile_templates.rs) for expected results.

@@ -22,20 +22,11 @@ Use the [public fixture instructions](../../../../docs/development/testing.md#ru
 | ETSI TS 102 241 v17.0.0 and TS 131 130 v9.4.0 annexes | The API checker reads the UICC and USIM Javadoc and export files. | [TS 102 241 annexes](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.00.00_60/ts_102241v170000p0.zip) · [TS 131 130 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/09.04.00_60/ts_131130v090400p0.zip) |
 | GlobalPlatform Card API 1.6 JAR | The API checker inspects the class declarations and the matching export file. | [GlobalPlatform catalogue](https://globalplatform.org/specs-library/globalplatform-card-api-org-globalplatform/) · [Pinned release mirror](https://github.com/OpenJavaCard/globalplatform-exports/tree/13284a6afc8f6ed6905059172645c1e0e175953a/org.globalplatform-1.6) |
 
-`GSMA_TS48_eSIM_GTP_Profile_Package-v7.0.zip` is the byte-for-byte nested archive
-`TS48 V7.0 eSIM_GTP_SAIP2.3.zip` from the supplied GSMA v7.1 companion download.
-Only the outer filename has been normalized. GSMA identifies v7.1 as an Annex F
-editorial update; the Profile data remains v7.0. The four variants combine
-`BERTLV_SUCI` or `NoBERTLV` with and without RAM/RFM. They contain native
-USIM/ISIM/CSIM applications and EF-TEST, but no Java Card CAP. Annex C describes
-an optional test applet; these fixtures do not implement that applet.
+## TS.48 v7.0 packages
 
-These regressions cover offline installation, native application/file access,
-EF-TEST permissions and persistence, activation, and failed-write recovery.
-They check BER-TLV presence and RFM configuration differences; they do not
-constitute complete BER-TLV, SUCI, RFM, online download or device certification tests.
+The GSMA v7.1 companion download contains the v7.0 package archive. The repository preserves the inner archive byte for byte as `GSMA_TS48_eSIM_GTP_Profile_Package-v7.0.zip`. Its four variants combine `BERTLV_SUCI` or `NoBERTLV` with or without RAM/RFM. Each contains native USIM, ISIM and CSIM applications and EF-TEST. The optional Annex C Java Card applet is absent.
 
-Run the four-variant regressions from the repository root:
+Run the offline tests from the repository root. Expect four profile cases and four restart cases per RSP edition. They cover installation, activation, file access, EF-TEST permissions and recovery after failed writes.
 
 ```sh
 cargo test --locked -p vesta-testkit --test ts48_v7

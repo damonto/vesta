@@ -1,58 +1,57 @@
 # Supporting specifications
 
-These references follow a terminal operation from CCID power-on to Profile installation and access to the enabled network application. The publisher links identify the editions used in the source review. Use the original figures and tables to check byte layouts and capability conditions. [GSMA baseline](../gsma/README.md) · [SGP.22 normative references](sgp22-normative-references.md)
+For RSP, see the [GSMA editions](../gsma/README.md) and [numbered SGP.22 references](sgp22-normative-references.md). For security domains, card content management and access rules, see the [GlobalPlatform index](globalplatform/README.md).
 
-## Protocol and implementation baselines
+## Reader and UICC interface
 
-Start with USB CCID 1.1 for reader descriptors and message framing. Follow the APDU through ETSI TS 102 221 for channel and file access, SGP.22 for RSP and the TCA Profile Package specification for installation. Java Card Classic 3.0.5 is the API and VM baseline for SGP.22 Table 2. Check the declared export version separately from the publication date of its annex.
-
-- [T-REC-X.680](https://www.itu.int/rec/T-REC-X.680/en)
-- [T-REC-X.690](https://www.itu.int/rec/T-REC-X.690/en)
-- [3GPP TS 23.003 v17.11.0](https://www.3gpp.org/ftp/Specs/archive/23_series/23.003/23003-hb0.zip)
-- [3GPP TS 29.002 v17.4.0](https://www.3gpp.org/ftp/Specs/archive/29_series/29.002/29002-h40.zip)
-- [S.R0048-A_v4.0_050630.pdf](https://www.3gpp2.org/Public_html/Specs/S.R0048-A_v4.0_050630.pdf)
-- [Oracle 3.0.5 API](https://docs.oracle.com/cd/E59935_01/api/overview-summary.html)
-- [Oracle RE](https://docs.oracle.com/cd/E59935_01/JCCRE.pdf)
-- [Oracle VM](https://docs.oracle.com/cd/E59935_01/JCVMS.pdf)
-- [Oracle AID](https://docs.oracle.com/cd/E59935_01/api/javacard/framework/AID.html)
-- [Oracle BCDUtil](https://docs.oracle.com/cd/E59935_01/api/javacardx/framework/math/BCDUtil.html)
-- [Throwable](https://docs.oracle.com/cd/E59935_01/api/java/lang/Throwable.html)
-- [Exception](https://docs.oracle.com/cd/E59935_01/api/java/lang/Exception.html)
-- [RuntimeException](https://docs.oracle.com/cd/E59935_01/api/java/lang/RuntimeException.html)
-- [Oracle CardException](https://docs.oracle.com/cd/E59935_01/api/javacard/framework/CardException.html)
-- [Oracle CardRuntimeException](https://docs.oracle.com/cd/E59935_01/api/javacard/framework/CardRuntimeException.html)
-- [3GPP TS 31.130 v9.4.0](https://www.3gpp.org/ftp/Specs/archive/31_series/31.130/31130-940.zip)
-- [ETSI TS 131 130 v9.4.0 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/09.04.00_60/ts_131130v090400p0.zip)
-- [3GPP TS 31.130 v10.4.0](https://www.3gpp.org/ftp/Specs/archive/31_series/31.130/31130-a40.zip)
-- [ETSI TS 131 130 v13.3.0 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/13.03.00_60/ts_131130v130300p0.zip)
-- [CT6#64 CR 0062](https://www.3gpp.org/ftp/tsg_ct/WG6_Smartcard_Ex-T3/CT6-64/Docs/C6-120272.zip)
-- [CT6#64 CR 0061](https://www.3gpp.org/ftp/tsg_ct/WG6_Smartcard_Ex-T3/CT6-64/Docs/C6-120274.zip)
-- [ETSI TS 131 130 v12.0.0 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/12.00.00_60/ts_131130v120000p0.zip)
-- [ETSI TS 131 130 v17.3.0 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/17.03.00_60/ts_131130v170300p0.zip)
-- [ETSI TS 102 671 v17.0.0](https://www.etsi.org/deliver/etsi_ts/102600_102699/102671/17.00.00_60/ts_102671v170000p.pdf)
-- [Java Card 3.1 Virtual Machine Specification](https://docs.oracle.com/en/java/javacard/3.1/jc-vm-spec/F12650_05.pdf)
-- [Oracle ArrayLogic](https://docs.oracle.com/en/java/javacard/3.1/jc_api_srvc/api_classic/javacardx/framework/util/ArrayLogic.html)
-- [Java Card 3.1 Runtime Environment Specification](https://docs.oracle.com/javacard/3.1/related-docs/JCCRE/JCCRE.pdf)
-- [Oracle API](https://docs.oracle.com/en/java/javacard/3.1/jc_api_srvc/api_classic/index.html)
 - [USB Device Class Specification for CCID 1.1](https://www.usb.org/sites/default/files/DWG_Smart-Card_CCID_Rev110.pdf)
 - [ETSI TS 102 221 v17.4.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102221/17.04.00_60/ts_102221v170400p.pdf)
 - [ETSI TS 102 222 v17.1.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102222/17.01.00_60/ts_102222v170100p.pdf)
 - [ETSI TS 102 223 v17.7.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102223/17.07.00_60/ts_102223v170700p.pdf)
+- [ETSI TS 102 671 v17.0.0](https://www.etsi.org/deliver/etsi_ts/102600_102699/102671/17.00.00_60/ts_102671v170000p.pdf)
+
+## Profile packages and encoding
+
+- [ITU-T X.680 (ASN.1)](https://www.itu.int/rec/T-REC-X.680/en)
+- [ITU-T X.690 (BER, CER and DER)](https://www.itu.int/rec/T-REC-X.690/en)
+- [SIMalliance eUICC Profile Package Interoperable Format Technical Specification v2.3.1 and ASN Module](https://trustedconnectivityalliance.org/wp-content/uploads/2020/06/SIMalliance-eUICC-Profile-Package-Interoperable-Format-Technical-Specification-v2.3.1-and-ASN-Module.zip)
+- [eUICC Profile Package v3.2](https://trustedconnectivityalliance.org/wp-content/uploads/2021/07/eUICC-Profile-Package-v3.2.zip)
+- [TCA eUICC Profile Package v3.3.1](https://trustedconnectivityalliance.org/wp-content/uploads/2023/04/eUICC-Technical-Specification-v3.3.1.zip)
+- [eUICC Interop Profile Test Specification v3.3.1.2](https://trustedconnectivityalliance.org/wp-content/uploads/2025/01/eUICC-Interop-Profile-Test-Specification-v3.3.1.2.zip)
+
+## Java Card and UICC APIs
+
+- [Java Card 3.0.5 API](https://docs.oracle.com/cd/E59935_01/api/overview-summary.html)
+- [Java Card 3.0.5 runtime environment](https://docs.oracle.com/cd/E59935_01/JCCRE.pdf)
+- [Java Card 3.0.5 virtual machine](https://docs.oracle.com/cd/E59935_01/JCVMS.pdf)
+- [ETSI TS 102 241 v9.2.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/09.02.00_60/ts_102241v090200p.pdf)
+- [ETSI TS 102 241 v9.2.0 annexes](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/09.02.00_60/ts_102241v090200p0.zip)
+- [ETSI TS 102 241 v17.0.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.00.00_60/ts_102241v170000p.pdf)
+- [ETSI TS 102 241 v17.0.0 annexes](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.00.00_60/ts_102241v170000p0.zip)
+- [3GPP TS 31.130 v9.4.0](https://www.3gpp.org/ftp/Specs/archive/31_series/31.130/31130-940.zip)
+- [ETSI TS 131 130 v9.4.0 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/09.04.00_60/ts_131130v090400p0.zip)
+- [3GPP TS 31.130 v10.4.0](https://www.3gpp.org/ftp/Specs/archive/31_series/31.130/31130-a40.zip)
+- [ETSI TS 131 130 v13.3.0 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/13.03.00_60/ts_131130v130300p0.zip)
+- [ETSI TS 131 130 v12.0.0 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/12.00.00_60/ts_131130v120000p0.zip)
+- [ETSI TS 131 130 v17.3.0 annexes](https://www.etsi.org/deliver/etsi_ts/131100_131199/131130/17.03.00_60/ts_131130v170300p0.zip)
+
+## Java Card 3.1 extensions
+
+- [Java Card 3.1 Virtual Machine Specification](https://docs.oracle.com/en/java/javacard/3.1/jc-vm-spec/F12650_05.pdf)
+- [Java Card 3.1 Runtime Environment Specification](https://docs.oracle.com/javacard/3.1/related-docs/JCCRE/JCCRE.pdf)
+- [Java Card 3.1 API](https://docs.oracle.com/en/java/javacard/3.1/jc_api_srvc/api_classic/index.html)
+
+## Mobile network and messaging
+
+- [3GPP TS 23.003 v17.11.0](https://www.3gpp.org/ftp/Specs/archive/23_series/23.003/23003-hb0.zip)
+- [3GPP TS 29.002 v17.4.0](https://www.3gpp.org/ftp/Specs/archive/29_series/29.002/29002-h40.zip)
+- [3GPP2 S.R0048-A v4.0](https://www.3gpp2.org/Public_html/Specs/S.R0048-A_v4.0_050630.pdf)
 - [3GPP TS 23.040 v17.3.0](https://www.3gpp.org/ftp/Specs/archive/23_series/23.040/23040-h30.zip)
 - [3GPP TS 23.038 v17.0.0](https://www.3gpp.org/ftp/Specs/archive/23_series/23.038/23038-h00.zip)
 - [3GPP TS 23.041 v17.7.0](https://www.3gpp.org/ftp/Specs/archive/23_series/23.041/23041-h70.zip)
 - [3GPP TS 24.008 v17.9.0](https://www.3gpp.org/ftp/Specs/archive/24_series/24.008/24008-h90.zip)
 - [3GPP TS 31.102 v17.18.0](https://www.3gpp.org/ftp/Specs/archive/31_series/31.102/31102-hi0.zip)
 - [ETSI TS 131 102 v17.18.0](https://www.etsi.org/deliver/etsi_ts/131100_131199/131102/17.18.00_60/ts_131102v171800p.pdf)
-- [ETSI TS 102 226 v17.2.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102226/17.02.00_60/ts_102226v170200p.pdf)
-- [ETSI TS 102 241 v9.2.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/09.02.00_60/ts_102241v090200p.pdf)
-- [ETSI TS 102 241 v9.2.0 annexes](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/09.02.00_60/ts_102241v090200p0.zip)
-- [ETSI TS 102 241 v17.0.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.00.00_60/ts_102241v170000p.pdf)
-- [ETSI TS 102 241 v17.0.0 annexes](https://www.etsi.org/deliver/etsi_ts/102200_102299/102241/17.00.00_60/ts_102241v170000p0.zip)
-- [SIMalliance eUICC Profile Package Interoperable Format Technical Specification v2.3.1 and ASN Module](https://trustedconnectivityalliance.org/wp-content/uploads/2020/06/SIMalliance-eUICC-Profile-Package-Interoperable-Format-Technical-Specification-v2.3.1-and-ASN-Module.zip)
-- [eUICC Profile Package v3.2](https://trustedconnectivityalliance.org/wp-content/uploads/2021/07/eUICC-Profile-Package-v3.2.zip)
-- [eUICC-Technical-Specification-v3.3.1.zip](https://trustedconnectivityalliance.org/wp-content/uploads/2023/04/eUICC-Technical-Specification-v3.3.1.zip)
-- [eUICC Interop Profile Test Specification v3.3.1.2](https://trustedconnectivityalliance.org/wp-content/uploads/2025/01/eUICC-Interop-Profile-Test-Specification-v3.3.1.2.zip)
 
 ## Classic SIM and USAT
 
@@ -85,23 +84,6 @@ Check the relevant Toolkit application, file access domain, terminal capabilitie
 - [ARIB_STD-T64-C.S0023-Cv2.0.pdf](https://www.arib.or.jp/english/html/overview/doc/STD-T64v6_30/Specification/ARIB_STD-T64-C.S0023-Cv2.0.pdf)
 - [ARIB_STD-T64-C.S0023-Dv2.0.pdf](https://www.arib.or.jp/english/html/overview/doc/Specification/ARIB_STD-T64-C.S0023-Dv2.0.pdf)
 
-## Edition selection
-
-Compare the release required by a normative reference with any later release used to exercise an optional feature. Record both when they differ.
-
-- [102221](https://www.etsi.org/deliver/etsi_ts/102200_102299/102221/)
-- [102223](https://www.etsi.org/deliver/etsi_ts/102200_102299/102223/)
-- [131102](https://www.etsi.org/deliver/etsi_ts/131100_131199/131102/)
-- [Annex K，K.1](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.23-1-v3.1.3_Annex-K-2025_03_21.pdf)
-- [technology-library-sim-specifications](https://trustedconnectivityalliance.org/technology-library-sim-specifications/)
-
-## GlobalPlatform security domains and card content management
-
-Use the cited Card Specification and amendment editions for the registry, application lifecycle, security domain privileges and secure messaging. [Version index](globalplatform/README.md)
-
-- [card-specification](https://globalplatform.org/specs-library/card-specification/)
-- [specs-library](https://globalplatform.org/specs-library/)
-- [UICC Configuration v2.0](https://globalplatform.org/specs-library/uicc-configuration-v2/)
 ## Network service specifications
 
 - [3GPP TS 22.011 v17.0.0](https://www.3gpp.org/ftp/Specs/archive/22_series/22.011/22011-h00.zip)
@@ -160,11 +142,9 @@ TS 51.017 covers the classic SIM. TS 102 230-2 covers the physical, electrical a
 - [ETSI TS 102 230-2 v17.3.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/10223002/17.03.00_60/ts_10223002v170300p.pdf)
 - [3GPP TS 31.122 v18.7.0](https://www.3gpp.org/ftp/Specs/archive/31_series/31.122/31122-i70.zip)
 - [3GPP TS 31.122 v19.0.0](https://www.3gpp.org/ftp/Specs/archive/31_series/31.122/31122-j00.zip)
-- [stepping-stones-for-java-card-applet-developers](https://trustedconnectivityalliance.org/technology_library/stepping-stones-for-java-card-applet-developers/)
 
 ## Secured packets and remote application management
 
-TS 102 225 covers secured packets, the security parameter indicator and counters. TS 102 226 covers remote management. TS 102 127 specifies the CAT-TP bearer. Record the editions on each side of a cross-release test.
-
+- [ETSI TS 102 226 v17.2.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102226/17.02.00_60/ts_102226v170200p.pdf)
 - [ETSI TS 102 225 v17.0.0](https://www.etsi.org/deliver/etsi_ts/102200_102299/102225/17.00.00_60/ts_102225v170000p.pdf)
-- [102127](https://www.etsi.org/deliver/etsi_ts/102100_102199/102127/)
+- [ETSI TS 102 127 (CAT-TP)](https://www.etsi.org/deliver/etsi_ts/102100_102199/102127/)

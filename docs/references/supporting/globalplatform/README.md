@@ -15,7 +15,7 @@ Choose the edition from the specification that cites it. For example, SGP.22 v3.
 | ETSI TS 102 226 v17.2.0 | 19 | [Remote Application Management over HTTP, Amendment B v1.1.3](https://globalplatform.org/wp-content/uploads/2018/06/GPC_2.2_B_Remote_Application_Mgmt_over_HTTP_v1.1.3.pdf) |
 | ETSI TS 102 226 v17.2.0 | 24 | [Security Upgrade, Amendment E v1.0.1](https://globalplatform.org/wp-content/uploads/2018/06/GPC_2.2_E_SecurityUpgrade_v1.0.1.pdf) |
 
-TCA Profile Package v3.2 §8.6.2 cites UICC Configuration v2.0 §3.2 for the MNO-SD. Section 8.7.3 cites Common Implementation Configuration v2.0 §3.3.2 for security domain personalization and specifies the lifecycle state supplied in the Profile Package. The historical review had access to catalogue entries for these editions. [UICC Configuration](https://globalplatform.org/specs-library/uicc-configuration-v2/) · [Common Implementation Configuration](https://globalplatform.org/product/common-implementation-configuration-v2-0/)
+TCA Profile Package v3.2 §8.6.2 cites UICC Configuration v2.0 §3.2 for the MNO-SD. Section 8.7.3 cites Common Implementation Configuration v2.0 §3.3.2 for security domain personalization and specifies the lifecycle state supplied in the Profile Package. [UICC Configuration](https://globalplatform.org/specs-library/uicc-configuration-v2/) · [Common Implementation Configuration](https://globalplatform.org/product/common-implementation-configuration-v2-0/)
 
 The Contactless Extension v2.0 has its own applicability conditions. Annex A.2 requires at least org.globalplatform 1.6 and a SecureChannelx2 implementation when that extension is declared. [Contactless Extension](https://globalplatform.org/wp-content/uploads/2018/06/GPC_ContactlessExtn_v2.0_MemberRls.pdf#page=18)
 

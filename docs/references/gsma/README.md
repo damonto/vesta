@@ -1,6 +1,6 @@
 # GSMA consumer RSP specifications
 
-Start with SGP.21 for the consumer RSP architecture and SGP.22 for message formats and procedures. For a test case, match the SGP.23 edition to its target: card, device or server. [GSMA specification catalogue](https://www.gsma.com/solutions-and-impact/technologies/esim/esim-specification/)
+Start with SGP.21 for the consumer RSP architecture and SGP.22 for message formats and procedures. Choose the SGP.23 edition for the card, device or server under test. [GSMA specification catalogue](https://www.gsma.com/solutions-and-impact/technologies/esim/esim-specification/)
 
 | Edition | Use | Publisher |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ SGP.24 Annex C v3.2.2 lists the applicable Consumer eUICC packages in Table C.1.
 
 SGP.23-1 Annex H references the separate archive `SGP.23_AnnexH_Icons.zip`. Tests comparing icon bytes need the corresponding card edition, including O10. [SGP.23-1 release](https://www.gsma.com/solutions-and-impact/technologies/esim/gsma_resources/sgp-23-1-v3-1-3/)
 
-The SGP.26 companion archive supplies public test identities. Vesta generates its lab CRLs separately. Record the certificate variant, validity dates, test clock and fixture digest when reproducing a run. [SGP.26 companion archive](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.26_v3.0.2-2026_files_v2.zip) · [TS.48 Profiles](../ts48/README.md)
+The SGP.26 companion archive supplies public test identities. Vesta generates its lab CRLs separately. [SGP.26 companion archive](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2025/01/SGP.26_v3.0.2-2026_files_v2.zip) · [TS.48 Profiles](../ts48/README.md)
 
 Use the publisher's source to check ASN.1, field ordering, figures and applicability tables. [SGP.22 Word edition](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.docx) · [Normative references](../supporting/sgp22-normative-references.md)
 
@@ -32,7 +32,7 @@ Use the publisher's source to check ASN.1, field ordering, figures and applicabi
 
 The [Variant O NIST test identity](sgp26-test-identity/) contains the eUICC, EUM and CI certificates, the public laboratory signing key for the eUICC, and both SM-DP+ certificate pins from the SGP.26 companion archive. Use these credentials only with a test server configured for the matching GSMA test certificates.
 
-From the repository root, create a new test card with the EID from the eUICC certificate. Replace `localhost:18443` with the address of your test SM-DP+.
+Use the [default v2.5 build](../../running.md#build-from-source). From the repository root, create a new card with the EID from the eUICC certificate. Replace `localhost:18443` with the address of your test SM-DP+.
 
 ```sh
 target/debug/vesta init sgp26-card.redb 89049032123451234512345678901235

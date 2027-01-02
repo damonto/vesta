@@ -1,36 +1,37 @@
 # Card interface
 
-For a persistent card, the [host SDK](../../crates/vesta-host/README.md) supplies the backend, database recovery and physical session.
-
-A card-kernel embedding supplies a `CardBackend` for host services and drives the card through power and APDU events. Single-port, MEP-B, MEP-A1 and MEP-A2 cards share the same APDU entry point. [Card implementation](../../crates/vesta-card/src/lib.rs)
+The [host SDK](../../crates/vesta-host/README.md) manages a persistent card, its backend and the physical session. To embed `vesta-card` directly, supply a [`CardBackend`](../../crates/vesta-card/src/backend.rs) and drive the following events.
 
 | Event | Call | Result |
 | --- | --- | --- |
-| Power applied | `Card::power_on()` | Answer to reset (ATR) |
-| Command | `Card::transmit_with(raw, backend)` | Response data followed by status bytes SW1 and SW2 |
-| Power removed | `Card::power_off()` | End the card's power session |
+| Power on or warm reset | `Card::power_on()` | Reset all ports and return the answer to reset (ATR). The contact protocol starts at T=0. |
+| Protocol negotiation | `Card::set_transport(transport)` | Apply the reader's selected protocol for subsequent commands. |
+| Command | `Card::transmit_with(raw, backend)` | Return response data followed by SW1 and SW2. |
+| Power off | `Card::power_off()` | End the physical session and clear transient state. |
 
-Pass one complete command APDU per call. The CCID reader, the in-process Rust session and the CLI's vpcd adapter share `T0Transport`. vpcd passes complete T=1 APDUs directly to the host runtime. [CCID adapter](../../crates/vesta-ccid/README.md)
-
-`Card::atr_for_reset(cold, with_lsi)` previews the selected port's ATR without changing power, channels or pending Profile switches. `cold` selects installed cold historical bytes when applicable; `with_lsi` advertises MANAGE LSI on a physical interface. Actual power-on and logical resets use the same ATR construction after applying their state changes. The vpcd adapter caches the activation ATR for presence polling and advertises only its configured contact protocol.
+For T=1, pass complete APDUs. For T=0, the [reader's `T0Transport`](../../crates/vesta-ccid/README.md) converts a complete command into the necessary card exchanges. Reset the adapter when the card resets or loses power.
 
 ## Channels and reset
 
-The basic channel is available after power-on. Reset clears supplemental channels, incomplete APDU fragments and unread responses. The ATR capability object `73 F6 21 57` advertises extended Lc/Le and card-assigned logical channels. The terminal can open channels 1–3 initially and 4–19 after announcing extended channel support. A channel retains its own selected file and application. Under MEP, the logical SE also forms part of the channel identity. [Port and reset handling](architecture.md#esim-ports-and-profile-assignment)
+The basic channel is available after power-on. A terminal can open channels 1–3 initially and 4–19 after announcing extended channel support. Each channel keeps its own selected file and application. Reset clears supplemental channels, incomplete command fragments and unread responses.
+
+For [multiple ports](architecture.md#esim-ports-and-profile-assignment), call `power_on_with_lsi` on a physical interface supporting MANAGE LSI. Use `reset_port` for a warm reset of the selected logical secure element. To preview the ATR without applying pending switches or changing session state, use [`atr_for_reset(cold, with_lsi)`](../../crates/vesta-card/src/power.rs). A cold preview can include installed historical bytes.
 
 ## Host services
 
-Supply a backend for operations that use Profile credentials, host storage, network authentication, message delivery or security domain services. The card reassembles ES10 fragments before passing objects to the RSP backend. Reset and power-off end the backend's power-scoped sessions. [Backend interfaces](../../crates/vesta-card/src/backend.rs)
+The backend supplies credentials, storage, network authentication, messaging and security domain services. The card reassembles ES10 fragments before passing objects to the RSP backend. Clear the backend's power-scoped sessions on reset and power-off.
 
-When persisting a switch, commit the Profile directory, pending REFRESH and previous operational ICCID together. Restore the installed Profiles before restoring the pending switch and powering on. Ordinary operational switches enqueue the disabled Profile's notification before the enabled Profile's. Switches involving a test Profile suppress both enable and disable notifications. Memory Reset applies the deleted Profile's notification subscription. [Restart coverage](../../crates/vesta-host/src/restart_tests/)
+- For a **direct OTA receipt**, pass the delivered response to [`direct_receipt_delivered`](../../crates/vesta-card/src/rfm/receipt.rs). When it returns true, call `finish_direct_receipt` in a new transaction. Call `interrupt_direct_receipt` if the transport abandons the response. See the [host adapter](../../crates/vesta-host/src/runtime/reader.rs).
+- When **switching profiles**, commit the profile directory, port assignments, pending REFRESH and displaced operational ICCID together. Restore the installed profiles before restoring a pending switch and powering on.
+- For **notifications**, an operational switch queues the disable event before the enable event. Switches involving a test profile suppress both notifications. Memory reset follows the deleted profile's notification subscription.
 
 ## Inspect terminal behavior
 
-- Select a directory or application and read the FCP before choosing a binary, record or BER-TLV operation. The active Profile and application determine available services. PIN state and access rules determine which operations the terminal may perform.
-- Supply TERMINAL PROFILE before exercising toolkit services. FETCH returns the pending proactive command and TERMINAL RESPONSE completes it. The active network application and its service table determine how the card handles an ENVELOPE.
-- Exercise transport, logical channels, response chaining and power loss through the CCID integration tests. For the full download path, compare the ICCID in GetProfilesInfo with EF.ICCID, inspect the selected USIM and repeat the read after reopening the database. [Integration tests](../../crates/vesta-testkit/tests/) · [Linux interoperability](interoperability.md)
+For file access, select a directory or application and read the file control parameters before choosing a binary, record or BER-TLV operation. Check the selected application's service table, PIN state and access rules.
 
-Run the card tests from the workspace root.
+For toolkit services, send TERMINAL PROFILE first. FETCH retrieves the pending proactive command and TERMINAL RESPONSE completes it. The active network application and its service table determine how the card handles an ENVELOPE.
+
+From the workspace root, run the card and CCID tests. For an [end-to-end download](../download.md), compare the ICCID in GetProfilesInfo with EF.ICCID and repeat the read after reopening the database.
 
 ```sh
 cargo test --locked -p vesta-card
