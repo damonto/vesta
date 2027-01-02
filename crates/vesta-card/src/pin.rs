@@ -172,6 +172,10 @@ fn administrative(reference: u8) -> bool {
     matches!(reference, 10..=14 | 138..=142)
 }
 impl Code {
+    fn permanently_blocked(&self) -> bool {
+        self.maximum == 0
+    }
+
     fn check(&mut self, value: &[u8]) -> Result<()> {
         if self.remaining == 0 {
             return Err(Sw(0x6983));
@@ -185,11 +189,11 @@ impl Code {
     }
 }
 impl PinSet {
-    pub fn load(image: &InstalledProfile) -> core::result::Result<Self, PeStatus> {
-        let mut set = Self::validated(image)?;
-        // The temporary PIN view used for install-time FCPs only exposes status.
-        // Generate the permanent, blocked ADM1 before the card publishes this set.
-        if let Some(pin) = set.pins.iter_mut().find(|pin| pin.code.maximum == 0) {
+    pub(super) fn load(image: &InstalledProfile) -> core::result::Result<Self, PeStatus> {
+        let (mut set, implicit_adm) = Self::validated(image)?;
+        // Generate the missing IoT ADM1 only after validation, never on recovery.
+        if let Some(index) = implicit_adm {
+            let pin = &mut set.pins[index];
             let failure = || PeStatus {
                 offset: Some(pin.fields_offset),
                 ..PeStatus::for_error(&ProfileError::Unsupported, Some(pin.identification))
@@ -201,13 +205,15 @@ impl PinSet {
     }
 
     pub(super) fn from_snapshot(image: &InstalledProfile, state: &[u8]) -> Result<Self> {
-        let mut pins = Self::validated(image).map_err(|_| Sw::DATA)?;
+        let (mut pins, _) = Self::validated(image).map_err(|_| Sw::DATA)?;
         pins.restore(state)?;
         Ok(pins)
     }
 
-    pub(super) fn validated(image: &InstalledProfile) -> core::result::Result<Self, PeStatus> {
-        let set = Self::from_records(image.file_tree())?;
+    fn validated(
+        image: &InstalledProfile,
+    ) -> core::result::Result<(Self, Option<usize>), PeStatus> {
+        let (set, implicit_adm) = Self::decode(image.file_tree())?;
         if let Some(pin) = set.pins.iter().find(|p| {
             p.puk
                 .is_some_and(|r| !set.puks.iter().any(|k| k.reference == r))
@@ -254,11 +260,19 @@ impl PinSet {
                 });
             }
         }
-        Ok(set)
+        Ok((set, implicit_adm))
     }
+
     pub(super) fn from_records(
         image: vesta_profile::ProfileFiles<'_>,
     ) -> core::result::Result<Self, PeStatus> {
+        // Installer FCPs need only the status of each code.
+        Self::decode(image).map(|(set, _)| set)
+    }
+
+    fn decode(
+        image: vesta_profile::ProfileFiles<'_>,
+    ) -> core::result::Result<(Self, Option<usize>), PeStatus> {
         let mut set = Self {
             iccid: vesta_profile::swap_iccid_nibbles(image.iccid),
             pins: vec![],
@@ -279,6 +293,7 @@ impl PinSet {
             }
             set.load_record(image, record).map_err(failure)?;
         }
+        let mut implicit_adm = None;
         if let Some(iot) = image
             .provisioning()
             .iter()
@@ -295,6 +310,7 @@ impl PinSet {
                     continue;
                 }
                 let code = if reference == 10 {
+                    implicit_adm = Some(set.pins.len());
                     Code {
                         reference,
                         value: [0; 8],
@@ -320,7 +336,7 @@ impl PinSet {
                 });
             }
         }
-        Ok(set)
+        Ok((set, implicit_adm))
     }
 
     fn load_record(
@@ -409,7 +425,8 @@ impl PinSet {
             if !fields.is_empty() {
                 return Err(ProfileError::Unsupported);
             }
-            if attributes & !7 != 0 || code.maximum == 0 || code.remaining > code.maximum {
+            // TCA §8.5, RQ8.1.5.17: both nibbles can be zero (already blocked).
+            if attributes & !7 != 0 || code.remaining > code.maximum {
                 return Err(ProfileError::Conflict);
             }
             if pin {
@@ -542,6 +559,7 @@ impl PinSet {
         let i = self.index(scope, c.p2).ok_or(Sw::UNKNOWN)?;
         let pin = &mut self.pins[i];
         let unblock = c.ins == 0x2c;
+        let cannot_unblock = unblock && pin.code.permanently_blocked();
         let code = if unblock {
             self.puks
                 .iter_mut()
@@ -560,7 +578,8 @@ impl PinSet {
         if replacing && !administrative(c.p2) && !digits(&c.data[8..]) {
             return Err(Sw::DATA);
         }
-        if code.remaining == 0 {
+        // UNBLOCK must not verify a PIN that cannot regain retries.
+        if code.remaining == 0 || cannot_unblock {
             return Err(Sw(0x6983));
         }
         let enabled = pin.attributes & 1 != 0;
@@ -656,7 +675,7 @@ impl PinSet {
             .any(|(p, v)| {
                 v[0] > p.code.maximum
                     || v[1] > 1
-                    || (p.code.maximum == 0 && v[1] != 1)
+                    || (p.code.permanently_blocked() && v[1] != (p.attributes & 1))
                     || (!administrative(p.code.reference) && !digits(&v[2..]))
             })
             || self.puks.iter().zip(puks).any(|(p, v)| *v > p.maximum)
@@ -697,9 +716,7 @@ impl Card {
 
     /// Check a durable PIN snapshot without generating a new ADM code.
     pub fn validate_pin_state(image: &InstalledProfile, bytes: &[u8]) -> Result<()> {
-        PinSet::validated(image)
-            .map_err(|_| Sw::DATA)?
-            .restore(bytes)
+        PinSet::from_snapshot(image, bytes).map(|_| ())
     }
 
     pub fn pin_state(&self, iccid: [u8; 10]) -> Option<Vec<u8>> {

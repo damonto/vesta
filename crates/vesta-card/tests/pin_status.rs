@@ -2253,6 +2253,9 @@ fn classic_status_ts_51017_procedure() {
     assert_eq!(&gsm[18..22], &[0x83, 0x8a, 0x83, 0x8a]);
 }
 
+#[path = "pin_status/retry_counters.rs"]
+mod retry_counters;
+
 #[path = "pin_status/classic_chv.rs"]
 mod classic_chv;
 

@@ -20,10 +20,15 @@ ROOT = TOOLS.parents[2]
 
 
 def build(project, edition, side):
-    target = "queue_card_replay" if side == "card" else "vesta"
+    if side == "card":
+        target = "queue_card_replay"
+        selector = ["--test", target]
+    else:
+        target = "vesta_host"
+        selector = ["--lib"]
     command = ["cargo", "test", "--locked", "--offline", "--no-run", "--message-format=json",
                "-p", "vesta-" + side, "--no-default-features", "--features",
-               f"rsp-v{edition},local-replay", "--test" if side == "card" else "--bin", target]
+               f"rsp-v{edition},local-replay", *selector]
     env = dict(os.environ, CARGO_PROFILE_TEST_DEBUG="0", CARGO_TARGET_DIR=str(project / "target"))
     result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE)
     binary = None
