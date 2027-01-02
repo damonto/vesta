@@ -10,7 +10,7 @@ pub struct Metadata {
     pub lpr: Option<vesta_card::LprConfiguration>,
     pub rpm_configuration: Option<vesta_card::RpmConfiguration>,
     pub vendor_services: Option<Vec<u8>>,
-    pub android_carrier_rules: Option<Vec<u8>>,
+    pub bf76: Option<vesta_card::Bf76Metadata>,
     pub dp_proprietary_data: Option<Vec<u8>>,
     pub hri_server_address: Option<String>,
     pub service_description: Option<vesta_card::ServiceDescription>,
@@ -194,10 +194,10 @@ impl Metadata {
             // SGP.22 §5.5.3 leaves the estimate unbounded and discards it after receipt.
             crate::der::unsigned_magnitude(next(&mut f, 0x9f21)?.value)?;
         }
-        let android_carrier_rules = if f.starts_with(&[0xbf, 0x76]) {
-            let records = next(&mut f, 0xbf76)?.value;
-            vesta_profile::ara::validate_carrier_records(records).map_err(|_| Reason::Input)?;
-            Some(records.to_vec())
+        let bf76 = if f.starts_with(&[0xbf, 0x76]) {
+            Some(vesta_card::Bf76Metadata::parse(
+                next(&mut f, 0xbf76)?.value,
+            )?)
         } else {
             None
         };
@@ -207,7 +207,7 @@ impl Metadata {
         Ok(Self {
             iccid,
             vendor_services,
-            android_carrier_rules,
+            bf76,
             rpm_configuration,
             device_change,
             lpr,
@@ -241,25 +241,44 @@ mod tests {
         Metadata::parse(&wrap(0xbf25, &data))
     }
 
-    #[test]
-    fn android_carrier_privileges_in_store_metadata() {
+    fn stored_bf76(value: &[u8]) -> InstallResult<vesta_card::Bf76Metadata> {
+        let meta = with_optional_fields(&wrap(0xbf76, value))?;
+        Ok(meta.bf76.expect("StoreMetadata dropped BF76"))
+    }
+
+    fn android_rule() -> Vec<u8> {
         let reference = wrap(0xe1, &wrap(0xc1, &[0x42; 20]));
         let permission = wrap(0xe3, &wrap(0xdb, &1u64.to_be_bytes()));
-        let record = wrap(0xe2, &[reference, permission].concat());
-        let rules = wrap(0xbf76, &record);
-        let metadata = with_optional_fields(&rules).unwrap();
-        assert_eq!(
-            metadata.android_carrier_rules.as_deref(),
-            Some(record.as_slice())
-        );
-        assert_eq!(
-            with_optional_fields(&[rules.clone(), rules].concat()).err(),
-            Some(Reason::Input)
-        );
-        assert_eq!(
-            with_optional_fields(&wrap(0xbf76, &[0xe2, 0])).err(),
-            Some(Reason::Input)
-        );
+        wrap(0xe2, &[reference, permission].concat())
+    }
+
+    #[test]
+    fn android_carrier_privileges_in_store_metadata() {
+        let record = android_rule();
+        assert_eq!(stored_bf76(&record).unwrap().as_bytes(), record);
+        assert_eq!(stored_bf76(&[0xe2, 0]).err(), Some(Reason::Input));
+        let duplicate = wrap(0xbf76, &record).repeat(2);
+        assert_eq!(with_optional_fields(&duplicate).err(), Some(Reason::Input));
+    }
+
+    #[test]
+    fn proprietary_bf76_is_distinct_from_android_rules() {
+        let value = [0x80, 1, 2, 0x81, 1, 1, 0x82, 3, 0x12, 0x34, 0x56];
+        assert_eq!(stored_bf76(&value).unwrap().as_bytes(), value);
+        assert!(vesta_profile::ara::validate_carrier_records(&value).is_err());
+
+        let rule = android_rule();
+        for invalid in [
+            value[..10].to_vec(),
+            vec![0x80, 1, 2, 0x81, 1, 1, 0x82, 2, 0x12, 0x34],
+            vec![0x81, 1, 1, 0x80, 1, 2, 0x82, 3, 0x12, 0x34, 0x56],
+            [value.as_slice(), &rule].concat(),
+            [rule.as_slice(), &value].concat(),
+        ] {
+            assert_eq!(stored_bf76(&invalid).err(), Some(Reason::Input));
+        }
+        let duplicate = wrap(0xbf76, &value).repeat(2);
+        assert_eq!(with_optional_fields(&duplicate).err(), Some(Reason::Input));
     }
 
     #[test]
@@ -270,9 +289,9 @@ mod tests {
                 0xe2,
                 &[wrap(0xe1, &reference), wrap(0xe3, &wrap(0xdb, &[0; 8]))].concat(),
             );
-            let result = with_optional_fields(&wrap(0xbf76, &record));
+            let result = stored_bf76(&record);
             if size <= 127 {
-                assert_eq!(result.unwrap().android_carrier_rules, Some(record));
+                assert_eq!(result.unwrap().as_bytes(), record);
             } else {
                 assert_eq!(result.err(), Some(Reason::Input));
             }
@@ -289,14 +308,11 @@ mod tests {
             |access: &[u8]| wrap(0xe2, &wrap(0xe1, &[reference.as_slice(), access].concat()));
         let embedded = nested(&permission);
         assert!(vesta_profile::ara::validate_records(&embedded).is_err());
-        let stored = |records: &[u8]| {
-            with_optional_fields(&wrap(0xbf76, records)).map(|meta| meta.android_carrier_rules)
-        };
-        assert_eq!(stored(&embedded), Ok(Some(embedded.clone())));
+        assert_eq!(stored_bf76(&embedded).unwrap().as_bytes(), embedded);
         let sibling = wrap(0xe2, &[wrap(0xe1, &reference), permission.clone()].concat());
         assert_eq!(
-            stored(&[embedded.clone(), sibling].concat()),
-            Err(Reason::Input)
+            stored_bf76(&[embedded.clone(), sibling].concat()).err(),
+            Some(Reason::Input)
         );
         let both = wrap(
             0xe2,
@@ -306,19 +322,22 @@ mod tests {
             ]
             .concat(),
         );
-        assert_eq!(stored(&both), Err(Reason::Input));
+        assert_eq!(stored_bf76(&both).err(), Some(Reason::Input));
         let valid = wrap(
             0xe2,
             &[wrap(0xe1, &wrap(0xc1, &[0x63; 32])), permission].concat(),
         );
         let mixed = [embedded, valid.clone()].concat();
-        assert_eq!(stored(&mixed), Ok(Some(mixed.clone())));
-        assert_eq!(stored(&[valid.clone(), valid].concat()), Err(Reason::Input));
+        assert_eq!(stored_bf76(&mixed).unwrap().as_bytes(), mixed);
         assert_eq!(
-            stored(&nested(&wrap(0xe3, &wrap(0xdb, &[1])))),
-            Err(Reason::Input)
+            stored_bf76(&[valid.clone(), valid].concat()).err(),
+            Some(Reason::Input)
         );
-        assert_eq!(stored(&nested(&[])), Err(Reason::Input));
+        assert_eq!(
+            stored_bf76(&nested(&wrap(0xe3, &wrap(0xdb, &[1])))).err(),
+            Some(Reason::Input)
+        );
+        assert_eq!(stored_bf76(&nested(&[])).err(), Some(Reason::Input));
     }
 
     #[test]

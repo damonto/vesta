@@ -1,5 +1,6 @@
 //! SGP.22 §5.4.1. Validate an entire metadata update before publishing any edit.
 use super::*;
+use alloc::boxed::Box;
 
 use wire::field;
 
@@ -52,6 +53,25 @@ pub fn validate_dp_proprietary_data(raw: &[u8]) -> Result<()> {
         wire::skip_der_object(&mut items)?;
     }
     Ok(())
+}
+
+/// Validated contents of BF76, returned verbatim to the local LPA by GetProfilesInfo.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Bf76Metadata(Box<[u8]>);
+
+impl Bf76Metadata {
+    /// Accept Android carrier rules or the three fixed-width issuer fields.
+    /// The issuer fields are opaque and grant no access rights.
+    pub fn parse(value: &[u8]) -> Result<Self> {
+        if !matches!(value, [0x80, 1, _, 0x81, 1, _, 0x82, 3, _, _, _]) {
+            vesta_profile::ara::validate_carrier_records(value).map_err(|_| Sw::DATA)?;
+        }
+        Ok(Self(value.into()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 /// The explicitly tagged open type encloses one vendor-defined TLV (§2.4a.1.8).

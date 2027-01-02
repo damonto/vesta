@@ -1452,6 +1452,48 @@ fn enterprise_reference_transfer_is_atomic_and_survives_reopen() {
     std::fs::remove_file(path).unwrap();
 }
 
+fn database_with_bf76(value: &[u8]) -> std::path::PathBuf {
+    let path = database_with_upp("bf76", OPERATIONAL_PROFILE_1, None);
+    let id = wire_iccid(&profile_image(OPERATIONAL_PROFILE_1).unwrap());
+    Store::open(&path)
+        .unwrap()
+        .execute(profile_records::INSERT_PROFILE_BF76, fields![id, value])
+        .unwrap();
+    path
+}
+
+#[test]
+fn get_profiles_info_returns_stored_bf76_only_on_request() {
+    let value = [0x80, 1, 1, 0x81, 1, 0, 0x82, 3, 0x21, 0x43, 0x65];
+    let path = database_with_bf76(&value);
+    let mut host = Host::open(&path, None).unwrap();
+    open_isdr(&mut host);
+    let default = chained_command(&mut host, 0xbf2d, &[]);
+    let mut info = default.as_slice();
+    for tag in [0xbf2d, 0xa0, 0xe3] {
+        info = der::single(info, tag).unwrap();
+    }
+    while !info.is_empty() {
+        assert_ne!(der::take(&mut info).unwrap().tag, 0xbf76);
+    }
+    let query = der::wrap(0x5c, &[0xbf, 0x76]);
+    let entry = der::wrap(0xe3, &der::wrap(0xbf76, &value));
+    assert_eq!(
+        chained_command(&mut host, 0xbf2d, &query),
+        der::wrap(0xbf2d, &der::wrap(0xa0, &entry))
+    );
+    drop(host);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn cold_open_rejects_malformed_bf76() {
+    let path = database_with_bf76(&[0x80, 1, 1]);
+    assert!(matches!(Host::open(&path, None), Err(err)
+        if err.to_string().contains("invalid stored BF76 metadata")));
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 #[ignore = "requires the generated VESTA-RAM-METADATA UPP"]
 fn vendor_metadata_capacity_survives_update_and_reopen() {

@@ -47,8 +47,7 @@ pub struct ProfileDetails {
     pub lpr: Option<LprConfiguration>,
     pub rpm_configuration: Option<RpmConfiguration>,
     pub vendor_services: Option<Vec<u8>>,
-    /// E2 carrier privilege records from the Android BF76 profile metadata.
-    pub android_carrier_rules: Option<Vec<u8>>,
+    pub bf76: Option<Bf76Metadata>,
     /// Complete B8 object from ES8+.ConfigureISDP.
     pub dp_proprietary_data: Option<Vec<u8>>,
     pub application_history: ApplicationHistory,
@@ -210,9 +209,6 @@ impl Card {
         }
         for (_, address) in &profile.details.subscriptions {
             Addresses::validate_name(address)?;
-        }
-        if let Some(records) = &profile.details.android_carrier_rules {
-            vesta_profile::ara::validate_carrier_records(records).map_err(|_| Sw::DATA)?;
         }
         if let Some(raw) = &profile.details.dp_proprietary_data {
             validate_dp_proprietary_data(raw)?;

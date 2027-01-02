@@ -22,6 +22,7 @@ fn replay() {
     }
     let class = meta.class;
     let iccid = meta.iccid;
+    let bf76 = meta.bf76.clone();
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("replay.redb");
     init(
@@ -123,6 +124,7 @@ fn replay() {
     let p = &host.card.profiles()[0];
     assert!(crate::runtime::wire_iccid(&p.image) == iccid);
     assert_eq!(p.class, class);
+    assert!(p.details.bf76 == bf76);
     assert!(p.details.dp_proprietary_data.as_deref().unwrap_or_default() == dp);
     assert_eq!(inventory(&p.image), counts);
     crate::storage::schema::check_format(&host.db).unwrap();

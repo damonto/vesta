@@ -599,7 +599,8 @@ table!(PIN_STATE, "pin_state",
     check |row| true
 );
 
-table!(PROFILE_ANDROID_CARRIER_RULES, "profile_android_carrier_rules",
+// Keep the original on-disk name for both BF76 encodings.
+table!(PROFILE_BF76, "profile_android_carrier_rules",
     ["iccid": Bytes, "records": Bytes],
     key &["iccid"], None, unique &[],
     owners [("profiles", &["iccid"], &["iccid"], true)],
@@ -1067,7 +1068,7 @@ pub(super) const TABLES: &[&Definition] = &[
     &PACKAGE_STATIC_FIELDS,
     &PENDING_MEMORY_RESET,
     &PIN_STATE,
-    &PROFILE_ANDROID_CARRIER_RULES,
+    &PROFILE_BF76,
     &PROFILE_BER_LIMITS,
     &PROFILE_DEVICE_CHANGE_CONFIGURATION,
     &PROFILE_DP_DATA,

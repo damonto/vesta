@@ -173,12 +173,15 @@ fn read_profile(
     let application_history = vesta_card::ApplicationHistory::restore(&image, history)
         .map_err(|_| "invalid stored application selection history")?;
     let ara_client_registry = ara::load_registry(db, &iccid, ara.as_ref(), &image)?;
-    let android_carrier_rules: Option<Vec<u8>> = db
-        .request(profile_records::PROFILE_ANDROID_CARRIER_RULES_RECORDS)
-        .query_row([iccid.as_slice()], |r| r.get(0))
-        .optional()?;
-    let metadata_bytes = vendor_services.as_ref().map_or(0, Vec::len)
-        + android_carrier_rules.as_ref().map_or(0, Vec::len);
+    let bf76 = db
+        .request(profile_records::READ_PROFILE_BF76)
+        .query_row([iccid.as_slice()], |r| r.get::<_, Vec<u8>>(0))
+        .optional()?
+        .as_deref()
+        .map(vesta_card::Bf76Metadata::parse)
+        .transpose()
+        .map_err(|_| "invalid stored BF76 metadata")?;
+    let metadata_bytes = crate::runtime::metadata_bytes(vendor_services.as_deref(), bf76.as_ref());
     let client_storage = ara_client_registry.association_bytes()
         + ara.as_ref().map_or(0, |rules| rules.client_storage());
     let isdp_aid: Vec<u8> = record.get("aid")?;
@@ -206,7 +209,7 @@ fn read_profile(
                 enterprise_modified: false,
                 operator_metadata_modified: false,
                 vendor_services,
-                android_carrier_rules,
+                bf76,
                 dp_proprietary_data,
                 hri_server_address,
                 service_description,

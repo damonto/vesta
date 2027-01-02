@@ -88,7 +88,7 @@ pub use files::{ApplicationHistory, InstallerFileControl, PersonalizationFileCon
 pub use lpr::LprConfiguration;
 pub use metadata::{
     parse_subscriptions, profile_metadata_text, validate_dp_proprietary_data,
-    validate_vendor_services, UpdateMetadataError,
+    validate_vendor_services, Bf76Metadata, UpdateMetadataError,
 };
 pub use naa::suci_service_table;
 pub use naa::{CdmaSmsDownload, CsimPacketData, CsimPacketKey};

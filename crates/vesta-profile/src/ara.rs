@@ -166,8 +166,8 @@ pub fn validate_records(records: &[u8]) -> Result<()> {
     validate_policy(records, &mut BTreeSet::new())
 }
 
-/// Check the BF76 bytes stored for GetProfilesInfo. The eUICC returns these
-/// records verbatim. Only the terminal interprets their carrier permissions.
+/// Validate Android E2 carrier privilege records. Only the terminal interprets
+/// their carrier permissions.
 pub fn validate_carrier_records(mut rest: &[u8]) -> Result<()> {
     if rest.len() > u16::MAX as usize {
         return Err(Error::Limit);

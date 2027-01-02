@@ -103,8 +103,8 @@ impl Backend<'_> {
             };
             return self.failure(iccid, 5, reason);
         }
-        let metadata_size = data.vendor_services.as_ref().map_or(0, Vec::len)
-            + data.android_carrier_rules.as_ref().map_or(0, Vec::len);
+        let metadata_size =
+            crate::runtime::metadata_bytes(data.vendor_services.as_deref(), data.bf76.as_ref());
         let Some(profile_pool) = (self.free_nvm_bytes as usize).checked_sub(metadata_size) else {
             return self.failure(iccid, 5, Reason::InsufficientMemory);
         };
@@ -217,7 +217,7 @@ impl Backend<'_> {
                     enterprise_modified: false,
                     operator_metadata_modified: false,
                     vendor_services: data.vendor_services,
-                    android_carrier_rules: data.android_carrier_rules,
+                    bf76: data.bf76,
                     dp_proprietary_data: data.dp_proprietary_data,
                     hri_server_address: data.hri_server_address,
                     service_description: data.service_description,
@@ -301,11 +301,11 @@ impl Backend<'_> {
                 fields![data.iccid.as_slice(), config.as_bytes()],
             ))?;
         }
-        if let Some(records) = &data.android_carrier_rules {
+        if let Some(value) = &data.bf76 {
             self.tx.card_result(execute_one(
                 &self.tx,
-                profile_records::INSERT_PROFILE_ANDROID_CARRIER_RULES,
-                fields![data.iccid.as_slice(), records],
+                profile_records::INSERT_PROFILE_BF76,
+                fields![data.iccid.as_slice(), value.as_bytes()],
             ))?;
         }
         if let Some(services) = &data.vendor_services {

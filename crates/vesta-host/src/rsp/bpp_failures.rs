@@ -277,12 +277,11 @@ fn vendor_metadata_and_domain_reservations_share_installation_space() {
     let image = crate::runtime::profile_image(&upp).unwrap();
     let charge = image.profile_memory_charge();
     assert!(charge.nonvolatile > 0);
-    let vendor = wrap(
-        0xbf22,
-        &wrap(0x30, &[0x80, 3, 0x88, 0x37, 16, 0xa1, 2, 5, 0]),
-    );
+    let vendor = wrap(0x30, &[0x80, 3, 0x88, 0x37, 16, 0xa1, 2, 5, 0]);
     let transient = wrap(0xbf23, &wrap(0x30, &[0x80, 1, 42, 0xa1, 3, 4, 1, 5]));
-    check_installation_space(&lab, &upp, &[vendor, transient].concat(), "vendor");
+    let bf76 = [0x80, 1, 2, 0x81, 1, 1, 0x82, 3, 0x12, 0x34, 0x56];
+    let fields = [wrap(0xbf22, &vendor), transient, wrap(0xbf76, &bf76)].concat();
+    check_installation_space(&lab, &upp, &fields, vendor.len() + bf76.len());
 }
 
 #[test]
@@ -290,7 +289,7 @@ fn vendor_metadata_and_domain_reservations_share_installation_space() {
 fn base_version_consumer_profile_fits_its_measured_installation_budget() {
     let lab = PathBuf::from(std::env::var_os("VESTA_TEST_LAB").unwrap());
     let upp = include_bytes!("../../../vesta-testkit/fixtures/tca/8.2.3.17-v2.der");
-    check_installation_space(&lab, upp, &[], "base");
+    check_installation_space(&lab, upp, &[], 0);
 }
 
 #[test]
@@ -329,10 +328,10 @@ fn compact_iot_profile_fits_the_advertised_capacity_boundary() {
     assert_eq!(image.profile_memory_charge(), Default::default());
     // Both editions retain the legacy admission policy for a Profile without an MNO-SD.
     assert!(image.security_domains().next().is_none());
-    check_installation_space(&lab, &upp, &[], "iot");
+    check_installation_space(&lab, &upp, &[], 0);
 }
 
-fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], case: &str) {
+fn check_installation_space(lab: &std::path::Path, upp: &[u8], fields: &[u8], stored_bytes: usize) {
     let image = crate::runtime::profile_image(upp).unwrap();
     let charge = image.profile_memory_charge();
     let raw = wrap(
@@ -341,16 +340,15 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
             wrap(0x5a, &crate::runtime::wire_iccid(&image)),
             wrap(0x91, b"Vesta"),
             wrap(0x92, b"Quota"),
-            vendor.to_vec(),
+            fields.to_vec(),
         ]
         .concat(),
     );
     let metadata = || Metadata::parse(&raw).unwrap();
-    let vendor_size = metadata().vendor_services.as_ref().map_or(0, Vec::len);
     let required =
-        (upp.len() + vendor_size) as u32 + image.file_tree().file_growth() + charge.nonvolatile;
-    let path =
-        std::env::temp_dir().join(format!("vesta-{case}-capacity-{}.redb", std::process::id()));
+        (upp.len() + stored_bytes) as u32 + image.file_tree().file_growth() + charge.nonvolatile;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capacity.redb");
     init(
         &path,
         parse_eid("89049032123451234512345678901235").unwrap(),
@@ -408,11 +406,11 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
     let host = Host::open(&path, None).unwrap();
     assert!(!host.card.installation_receipt_available);
     assert_eq!(host.card.profiles().len(), 1);
-    assert_eq!(
-        host.card.profiles()[0].details.vendor_services,
-        metadata().vendor_services
-    );
-    assert_eq!(host.card.profiles()[0].details.size, required);
+    let details = &host.card.profiles()[0].details;
+    let stored = metadata();
+    assert_eq!(details.vendor_services, stored.vendor_services);
+    assert!(details.bf76 == stored.bf76);
+    assert_eq!(details.size, required);
     assert_eq!(
         host.card.free_nvm_bytes,
         crate::runtime::PROFILE_CAPACITY - required
@@ -421,8 +419,6 @@ fn check_installation_space(lab: &std::path::Path, upp: &[u8], vendor: &[u8], ca
         host.card.free_ram_bytes,
         crate::runtime::RAM_CAPACITY - charge.volatile
     );
-    drop(host);
-    fs::remove_file(path).unwrap();
 }
 
 #[test]

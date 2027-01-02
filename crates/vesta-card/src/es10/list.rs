@@ -277,8 +277,8 @@ impl Card {
                 wire::put_der_uint(&mut fields, 0x9f25, u64::from(entry.details.size));
             }
             if manager.is_none() && include(0xbf76, false) {
-                if let Some(records) = &entry.details.android_carrier_rules {
-                    write_tlv(&mut fields, 0xbf76, records);
+                if let Some(value) = &entry.details.bf76 {
+                    write_tlv(&mut fields, 0xbf76, value.as_bytes());
                 }
             }
             write_tlv(&mut list, 0xe3, &fields);

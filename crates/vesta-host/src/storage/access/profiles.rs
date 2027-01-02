@@ -131,8 +131,8 @@ insertion!(
 );
 
 insertion!(
-    INSERT_PROFILE_ANDROID_CARRIER_RULES,
-    PROFILE_ANDROID_CARRIER_RULES,
+    INSERT_PROFILE_BF76,
+    PROFILE_BF76,
     &["iccid", "records"],
     Conflict::Reject
 );
@@ -471,12 +471,7 @@ pub(crate) const APPLICATION_HISTORY_AID: Operation = Operation::read(1, |store,
     )
 });
 
-projection!(
-    PROFILE_ANDROID_CARRIER_RULES_RECORDS,
-    PROFILE_ANDROID_CARRIER_RULES,
-    &["iccid"],
-    &["records"]
-);
+projection!(READ_PROFILE_BF76, PROFILE_BF76, &["iccid"], &["records"]);
 
 pub(crate) const HAS_PROFILE_EMPTY_NOTIFICATION_CONFIG: Operation =
     Operation::read(1, |store, args| {

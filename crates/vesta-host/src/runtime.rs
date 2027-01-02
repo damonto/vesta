@@ -15,7 +15,7 @@ use vesta_profile::InstalledProfile;
 #[cfg(test)]
 pub(crate) use resources::free_profile_space;
 pub(crate) use resources::{
-    available_profile_space, available_ram, PROFILE_CAPACITY, RAM_CAPACITY,
+    available_profile_space, available_ram, metadata_bytes, PROFILE_CAPACITY, RAM_CAPACITY,
 };
 
 pub(crate) fn monotonic_micros() -> u64 {
